@@ -123,6 +123,11 @@ check('recovery answers with the way back before it restarts', answer.status ===
 check('it asks for the moment as a date', seen.at instanceof Date && seen.bookmark === 'bookmark-then');
 await new Promise((resolve) => setTimeout(resolve, 1200));
 check('then it restarts', seen.aborted);
+const wayBack = await handleCloudRoutes(
+  new Request('https://hrm.test/api/admin/recover', { method: 'POST', headers: { 'x-import-key': 'k'.repeat(40) }, body: JSON.stringify({ bookmark: answered.undo }) }),
+  { db, env: { IMPORT_KEY: 'k'.repeat(40) }, api, ctx },
+);
+check('the way back it gave can be used', wayBack.status === 200 && seen.bookmark === 'bookmark-undo', seen);
 check('a time that is not a date is refused', (await recover('yesterday')).status === 400);
 
 console.log('');

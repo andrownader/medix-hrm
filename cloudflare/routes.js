@@ -59,9 +59,14 @@ export async function handleCloudRoutes(request, { db, env, api, ctx }) {
     if (state === 'missing') return json(404, { error: { code: 'not_found', message: 'Unknown endpoint' } });
     if (state !== 'ok') return json(403, { error: { code: 'forbidden', message: 'Wrong import key' } });
     try {
-      const at = new Date((await request.json()).time);
-      if (Number.isNaN(at.getTime())) return json(400, { error: { code: 'bad_request', message: 'time must be a date' } });
-      const bookmark = await ctx.storage.getBookmarkForTime(at);
+      const body = await request.json();
+      // Either the `undo` value an earlier recovery returned, or a moment in time.
+      let bookmark = typeof body.bookmark === 'string' ? body.bookmark : null;
+      if (!bookmark) {
+        const at = new Date(body.time);
+        if (Number.isNaN(at.getTime())) return json(400, { error: { code: 'bad_request', message: 'time must be a date' } });
+        bookmark = await ctx.storage.getBookmarkForTime(at);
+      }
       const undo = await ctx.storage.onNextSessionRestoreBookmark(bookmark);
       // The restore happens at the next start. Answer first: the undo bookmark is the way back.
       setTimeout(() => ctx.abort('restoring an earlier moment'), 1000);

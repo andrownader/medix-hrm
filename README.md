@@ -98,7 +98,9 @@ Deploy outside working hours: it restarts the system for a moment.
 
 - The owner downloads everything as one JSON file from `/api/admin/backup`.
 - Cloudflare keeps 30 days of history. `/api/admin/recover` returns to a chosen moment; it works only
-  while the `IMPORT_KEY` secret is set.
+  while the `IMPORT_KEY` secret is set. Send `{ "time": "..." }`; the answer holds an `undo` value that
+  can be sent back as `{ "bookmark": "..." }`. The moment is approximate: changes made shortly before it
+  can be lost too, so check afterwards. History starts a minute or two after the first data is loaded.
 
 ## Rules for this repository
 

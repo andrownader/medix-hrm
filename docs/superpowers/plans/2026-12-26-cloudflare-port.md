@@ -413,11 +413,12 @@ The current system is in daily use, so the data moves on a chosen evening, not b
 
 - [x] Batches 1 and 1b reviewed 2026-12-26. The data move was rehearsed on a local Worker: all 43 tables
   loaded, payroll and leave totals identical.
-- [ ] **ASK FIRST:** deploy the empty system to the customer's account with `SESSION_SECRET` and
+- [x] Done 2026-12-26, tested online with made-up data in a separate space. Deploy the empty system to the customer's account with `SESSION_SECRET` and
   `IMPORT_KEY` set. Check health, that setup is refused and nobody can sign in, and that
   `/api/admin/recover` works on this account.
 - [ ] **ASK FIRST, switch evening (Claude + owner):** staff stop using the old system; download a fresh
   copy from it; prepare it with `scripts/prepare-cloud-data.mjs` outside the project; load it once;
   compare row counts, payroll totals, leave balances and one payslip; delete `IMPORT_KEY` and the
   export; the customer hands out the temporary passwords; the old system is switched off.
-- [ ] Read the CPU time of a payroll run and a payslip from the logs. Take the first backup.
+- [ ] Take a backup file right after loading: Cloudflare keeps no history for the first minute or two.
+- [ ] If a custom domain is added, switch on "Always Use HTTPS" for it.
