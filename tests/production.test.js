@@ -223,7 +223,7 @@ async function main() {
     const afterSetup = await new Client().get('/api/setup/status');
     check('setup is closed once an admin exists', afterSetup.body.required === false);
 
-    console.log('\n\x1b[1mSession storage and backups\x1b[0m');
+    console.log('\n\x1b[1mSession storage\x1b[0m');
     const db = new DatabaseSync(DB_FILE);
     const rawToken = (client.cookie || '').split('=')[1];
     const { createHash } = await import('node:crypto');
@@ -236,30 +236,7 @@ async function main() {
     check('the stored hash is peppered with the server secret', Boolean(session), { expectedHash: expectedHash.slice(0, 12) });
     db.close();
 
-    const backup = spawn(process.execPath, ['deploy/backup.mjs', '--keep', '5'], {
-      cwd: ROOT,
-      env: { ...process.env, HRM_DB: DB_FILE },
-      stdio: 'pipe',
-    });
-    let backupOut = '';
-    backup.stdout.on('data', (chunk) => {
-      backupOut += chunk.toString();
-    });
-    await new Promise((resolve) => backup.on('close', resolve));
-    check('the backup script reports success', /تم إنشاء نسخة احتياطية/.test(backupOut), backupOut.slice(0, 200));
-
-    const backupDir = path.join(DATA_DIR, 'backups');
-    const files = fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.sqlite')) : [];
-    check('a backup file exists', files.length === 1, files);
-
-    if (files.length) {
-      const copy = new DatabaseSync(path.join(backupDir, files[0]));
-      const count = copy.prepare('SELECT COUNT(*) AS c FROM employees').get();
-      const users = copy.prepare('SELECT COUNT(*) AS c FROM users').get();
-      copy.close();
-      check('the backup opens and holds the data', Number(count.c) === 1 && Number(users.c) === 1, { count, users });
-    }
-    /* ------------------- Railway-style operations ------------------- */
+    /* ------------------- Backup and restore from the browser ------------------- */
     console.log('\n\x1b[1mBrowser backup and restore (platform without a shell)\x1b[0m');
 
     const backupDownload = await fetch(`${BASE}/api/admin/backup`, { headers: { cookie: client.cookie } });

@@ -14,7 +14,7 @@ function DatabaseSync(...args) {
  *
  * Restore: the live database cannot be swapped under an open handle, so an
  * uploaded backup is validated and staged beside the database, then applied on
- * the next start (a restart, or a Railway redeploy/restart). That keeps the
+ * the next start (a restart). That keeps the
  * restore path honest instead of pretending to hot-swap the file.
  */
 

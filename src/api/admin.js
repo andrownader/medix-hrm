@@ -10,7 +10,7 @@ const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 
 /**
  * Owner-only database operations that work from a browser, which is the only
- * shell a platform like Railway gives you. Both are audited.
+ * shell some hosts give you. Both are audited.
  */
 export function registerAdminRoutes(router) {
   /** Downloads a consistent copy of the live database. */

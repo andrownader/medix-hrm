@@ -122,7 +122,7 @@ check('undefined parameter throws like node:sqlite', threw(() => run(db, 'INSERT
 **Files:** modify `cloudflare/sqlite-adapter.js`, `tests/helpers/fake-storage.js`,
 `tests/cloud-adapter.test.js`.
 
-- [ ] The adapter lets `undefined` through; today only the fake refuses it, so the test proves
+- [x] The adapter lets `undefined` through; today only the fake refuses it, so the test proves
   nothing about Cloudflare. Failing test with a storage that accepts anything:
 
 ```js
@@ -130,11 +130,11 @@ check('the adapter itself refuses undefined', threw(() => overAcceptingStorage.p
 check('several statements in one exec all run', tableNames.join() === 'a,b');   // CREATE a; CREATE b;
 ```
 
-- [ ] The adapter throws a `TypeError` for `undefined` and boolean parameters, as `node:sqlite` does.
-- [ ] `fakeStorage()` runs every statement of a multi-statement string. Today it silently runs only
+- [x] The adapter throws a `TypeError` for `undefined` and boolean parameters, as `node:sqlite` does.
+- [x] `fakeStorage()` runs every statement of a multi-statement string. Today it silently runs only
   the first, which would make Task 4 pass with one table.
-- [ ] `run` and `exec` read their cursor to the end, so `INSERT ... RETURNING` completes.
-- [ ] PASS, suite, commit.
+- [x] `run` and `exec` read their cursor to the end, so `INSERT ... RETURNING` completes.
+- [x] PASS, suite, commit.
 
 ### Task 3: Export and import
 
@@ -146,7 +146,7 @@ check('several statements in one exec all run', tableNames.join() === 'a,b');   
 - `Dump = { format: 'medix-export', version: 1, tables: { [name]: { columns: string[], rows: any[][] } } }`,
   BLOB cells as `{ "$b64": "..." }`. Table names starting `sqlite_`, `_cf_` or `__cf_` are never read.
 
-- [ ] Write the failing test. Seed a demo database with `seedDatabase`, add one document BLOB, then:
+- [x] Write the failing test. Seed a demo database with `seedDatabase`, add one document BLOB, then:
 
 ```js
 check('round trip keeps every row', sameRows(source, target), diff);
@@ -156,11 +156,11 @@ check('a bad row near the end changes nothing', threw && sameRows(emptyBefore, e
 check('the same round trip works through the adapter', sameRows(source, adapterDb));
 ```
 
-- [ ] Implement. `importDatabase` refuses when `users` has rows, then inside `transaction()` runs
+- [x] Implement. `importDatabase` refuses when `users` has rows, then inside `transaction()` runs
   `PRAGMA defer_foreign_keys = ON`, deletes every table and inserts row by row. An unknown table or
   column throws. If the Durable Object rejects that PRAGMA (checked in Task 10), insert tables in
   foreign-key order instead.
-- [ ] Tests PASS, suite, commit.
+- [x] Tests PASS, suite, commit.
 
 ### Task 4: Cloud schema file
 
@@ -170,7 +170,7 @@ check('the same round trip works through the adapter', sameRows(source, adapterD
 **Produces:** `cloudSchema(): string`, the `CREATE TABLE` then `CREATE INDEX` statements of
 `openDatabase(':memory:')`. Running the script writes `cloudflare/schema.sql`.
 
-- [ ] Failing test:
+- [x] Failing test:
 
 ```js
 check('cloudflare/schema.sql is up to date', readFile('cloudflare/schema.sql') === cloudSchema());
@@ -178,7 +178,7 @@ check('it applies to an empty adapter database', appliedWithoutError);
 check('approval requests accept loans', /request_type[^)]*'loan'/s.test(cloudSchema()));
 ```
 
-- [ ] Implement, generate, PASS, suite, commit.
+- [x] Implement, generate, PASS, suite, commit.
 
 ### Task 5: Files without a filesystem
 
@@ -191,13 +191,13 @@ check('approval requests accept loans', /request_type[^)]*'loan'/s.test(cloudSch
 - Names: `assets/pdf/IBMPlexSansArabic-Regular.map.json`, `assets/pdf/IBMPlexSansArabic-Regular.ttf`,
   `public/assets/logo-print.png`, `public/templates/employee-import.xlsx`.
 
-- [ ] Failing test: a provided name is returned instead of the disk file; with the four real files
+- [x] Failing test: a provided name is returned instead of the disk file; with the four real files
   provided, a payslip PDF (fixed `generatedAt`) is byte-identical to the one built from disk.
-- [ ] Route font, map, logo and template reads through `readBundled` (no `readdirSync`). The
+- [x] Route font, map, logo and template reads through `readBundled` (no `readdirSync`). The
   template route sends `ctx.res.end(bytes)` with the same headers.
-- [ ] No module may call `fileURLToPath(import.meta.url)` or read a file at import time unless it
+- [x] No module may call `fileURLToPath(import.meta.url)` or read a file at import time unless it
   is guarded, so the bundle loads when `import.meta.url` is not a file URL.
-- [ ] PASS, suite, commit.
+- [x] PASS, suite, commit.
 
 ### Task 6: Changes a public address and the free plan need
 
@@ -209,7 +209,7 @@ check('approval requests accept loans', /request_type[^)]*'loan'/s.test(cloudSch
 **Produces:** `temporaryPassword(): string` (10 characters, `crypto.randomInt`, no look-alike
 characters) in `src/auth.js`; `config.randomTempPasswords` from `HRM_RANDOM_TEMP_PASSWORDS`.
 
-- [ ] Failing test, server started with `HRM_RANDOM_TEMP_PASSWORDS=1`:
+- [x] Failing test, server started with `HRM_RANDOM_TEMP_PASSWORDS=1`:
 
 ```js
 check('a long Arabic name is found', found.body.total === 1, found.body);      // 30+ letters
@@ -219,14 +219,14 @@ check('each new account gets its own password', new Set(passwords).size === pass
 check('the temporary password signs in and must be changed', login.body.user.mustChangePassword === true);
 ```
 
-- [ ] Name search in both files: `instr(lower(column), lower(?)) > 0`, parameter without `%`.
-- [ ] `MAX_DOCUMENT_BYTES = 7 * 1024 * 1024`; update the message, `dict.js` `doc.tooBig`, the
+- [x] Name search in both files: `instr(lower(column), lower(?)) > 0`, parameter without `%`.
+- [x] `MAX_DOCUMENT_BYTES = 7 * 1024 * 1024`; update the message, `dict.js` `doc.tooBig`, the
   screen check and the existing test to 7.
-- [ ] With the flag on and no password sent, `/api/employees/roster` and
+- [x] With the flag on and no password sent, `/api/employees/roster` and
   `/api/imports/employees/accounts` give each account its own password and return it as
   `created[].password`. The import screen lists username and password once, after creation.
   With the flag off, behaviour is unchanged.
-- [ ] PASS, suite, commit.
+- [x] PASS, suite, commit.
 
 ### Task 7: Shared request handling and the request adapter
 
@@ -239,7 +239,7 @@ modify `server.js`.
   error handling moved out of `server.js`.
 - `runNodeHandler(handler, request: Request, { ip }) -> Promise<Response>`
 
-- [ ] Failing test: build a `createApi` over the adapter on `fakeStorage()` with seeded demo data
+- [x] Failing test: build a `createApi` over the adapter on `fakeStorage()` with seeded demo data
   and drive it with `new Request(...)`:
 
 ```js
@@ -251,11 +251,11 @@ check('setup is refused when switched off', setup.status === 403);
 check('security headers are present', health.headers.get('content-security-policy') !== null);
 ```
 
-- [ ] With `setupAllowed: false`, `POST /api/setup` returns 403 `setup_disabled`,
+- [x] With `setupAllowed: false`, `POST /api/setup` returns 403 `setup_disabled`,
   `/api/setup/status` reports `required: false`, and there is no 409 `setup_required` gate.
-- [ ] The adapter **overwrites** `x-forwarded-for` with `ip` and sets `socket.encrypted = true`.
+- [x] The adapter **overwrites** `x-forwarded-for` with `ip` and sets `socket.encrypted = true`.
   `server.js` uses `createApi`; its behaviour does not change.
-- [ ] PASS, suite, commit.
+- [x] PASS, suite, commit.
 
 ### Task 8: Yearly work
 
@@ -267,7 +267,7 @@ check('security headers are present', health.headers.get('content-security-polic
 as `app_meta` key `year_start.<year>`, inside one transaction, in this order: `grantLeaveYear`,
 `ensureShiftEntitlements`, `backfillLeaveBalances`, `ensureHolidayCalendar(db, [year + 1])`.
 
-- [ ] Failing test on demo data with some employees taken off every shift, `now` = 2 Jan next year:
+- [x] Failing test on demo data with some employees taken off every shift, `now` = 2 Jan next year:
 
 ```js
 check('every active employee has next year balances', without.length === 0, without);
@@ -277,7 +277,7 @@ check('a second run does nothing', second.ran === false && counts() === after);
 check('a deleted holiday stays deleted', stillDeleted);
 ```
 
-- [ ] Implement, PASS, suite, commit.
+- [x] Implement, PASS, suite, commit.
 
 ### Task 9: Worker, Durable Object and static files
 
@@ -289,20 +289,20 @@ modify `package.json` (dev dependency `wrangler`).
 **Produces:** `startCloud({ port, vars }) -> { base, stop() }` (runs `wrangler dev` with a fresh
 `--persist-to` folder; on Windows `stop` kills the whole process tree). Class `Hrm`.
 
-- [ ] `wrangler.jsonc`: name `medix-hrm`, main `cloudflare/worker.js`, compatibility date
+- [x] `wrangler.jsonc`: name `medix-hrm`, main `cloudflare/worker.js`, compatibility date
   `2026-12-26`; `Hrm` bound as `HRM`, declared in `exports` with SQLite storage;
   `assets`: `./public`, binding `ASSETS`, `run_worker_first: ["/api/*"]`,
   `not_found_handling: "single-page-application"`, `html_handling: "none"`; a `Data` rule for
   `**/*.ttf`, `**/*.png`, `**/*.xlsx` with `fallthrough: true`; vars `NODE_ENV=production`,
   `HRM_DEMO=0`, `COOKIE_SECURE=1`, `HRM_OBJECT_NAME=main`, `HRM_RANDOM_TEMP_PASSWORDS=1`;
   observability on. Secrets (not in the file): `SESSION_SECRET`, `IMPORT_KEY`.
-- [ ] Worker: `env.HRM.getByName(env.HRM_OBJECT_NAME, { locationHint: 'weur' }).fetch(request)`.
-- [ ] Object constructor, inside `blockConcurrencyWhile`: if there is no `app_meta` table, apply
+- [x] Worker: `env.HRM.getByName(env.HRM_OBJECT_NAME, { locationHint: 'weur' }).fetch(request)`.
+- [x] Object constructor, inside `blockConcurrencyWhile`: if there is no `app_meta` table, apply
   `cloudflare/schema.sql`. `fetch` uses `createApi(db, { setupAllowed: false })` through
   `runNodeHandler`.
-- [ ] `_headers`: the headers of `SECURITY_HEADERS`, HSTS, and `Content-Disposition` for
+- [x] `_headers`: the headers of `SECURITY_HEADERS`, HSTS, and `Content-Disposition` for
   `/templates/employee-import.xlsx`.
-- [ ] Failing test, then implement until it passes:
+- [x] Failing test, then implement until it passes:
 
 ```js
 check('health', (await get('/api/health')).status === 200);
@@ -313,7 +313,7 @@ check('assets carry the security headers', page.headers.get('x-frame-options') =
 check('setup is refused', setup.status === 403);
 ```
 
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 10: Import, backup and the sign-in limit
 
@@ -332,7 +332,7 @@ check('setup is refused', setup.status === 403);
   returns the undo bookmark. Same 404 and 403 rules as import. It cannot run locally, so only the
   key check is tested here.
 
-- [ ] Failing test on a running cloud build, loading a demo `Dump`:
+- [x] Failing test on a running cloud build, loading a demo `Dump`:
 
 ```js
 check('wrong key is refused', wrong.status === 403);
@@ -347,7 +347,7 @@ check('recovery needs the key', recoverNoKey.status === 403);
 check('without a key the import does not exist', noKey.status === 404);
 ```
 
-- [ ] Implement, PASS, commit.
+- [x] Implement, PASS, commit.
 
 ### Task 11: The timer
 
@@ -357,7 +357,7 @@ check('without a key the import does not exist', noKey.status === 404);
 `deliverQueued` for `email` and `whatsapp`, `runYearStart`, then `grantLeaveYearIfDue` (today's
 server runs this daily). Each step catches and logs its own error.
 
-- [ ] Failing test in Node over the adapter:
+- [x] Failing test in Node over the adapter:
 
 ```js
 check('a new employee on a shift gets balances on the next tick', added > 0);
@@ -365,23 +365,23 @@ check('a failing notification step does not stop the leave work', yearRan);
 check('runTick never rejects', !rejected);
 ```
 
-- [ ] Object: the constructor sets an alarm only when `getAlarm()` is null. `alarm()` runs
+- [x] Object: the constructor sets an alarm only when `getAlarm()` is null. `alarm()` runs
   `runTick` and always sets the next alarm 30 minutes ahead, in a `finally`.
-- [ ] PASS, suite, commit.
+- [x] PASS, suite, commit.
 
 ### Task 12: Whole-system check on the local cloud build
 
 **Files:** create `tests/cloud-flow.test.js`.
 
-- [ ] Load demo data through the import, then check in order: forced password change; search with
+- [x] Load demo data through the import, then check in order: forced password change; search with
   a long Arabic name; check-in; a leave through every approval level; a payroll run, approval, and a
   refused recompute; payslip PDF starts `%PDF`; Excel export opens; a 6 MB document uploads and
   downloads byte-for-byte; a new employee has leave balances; with three such documents, backup
   then import into a second object name gives identical tables.
-- [ ] Export the cloud data, import it into a Node database, run `openDatabase` and
+- [x] Export the cloud data, import it into a Node database, run `openDatabase` and
   `ensureReferenceData`, and compare. The only differences allowed are those in spec part 4. Report
   any other: it is a startup step the cloud build still needs.
-- [ ] PASS, suite, commit and push.
+- [x] PASS, suite, commit and push.
 
 ### Task 13: Data preparation script
 
@@ -390,11 +390,11 @@ check('runTick never rejects', !rejected);
 **Produces:** `node scripts/prepare-cloud-data.mjs <source.sqlite> <out-dir>` writes
 `<out-dir>/export.json` and `<out-dir>/passwords.csv`, and prints counts only.
 
-- [ ] Steps, on a temporary copy that is deleted afterwards: startup upgrade as `server.js` does it;
+- [x] Steps, on a temporary copy that is deleted afterwards: startup upgrade as `server.js` does it;
   delete sessions; delete attendance corrections whose day is gone; give every account whose
   password is `12345` its own `temporaryPassword()` with `must_change_password = 1`; set
   `year_start.<current year>`; fail if `PRAGMA foreign_key_check` returns anything; export.
-- [ ] Failing test on a demo database with two `12345` accounts and one orphan correction:
+- [x] Failing test on a demo database with two `12345` accounts and one orphan correction:
 
 ```js
 check('the source file is untouched', sha256(source) === before);
@@ -405,19 +405,19 @@ check('an output folder inside the project is refused', refused);
 check('nothing personal is printed', !stdout.includes(sampleName));
 ```
 
-- [ ] Implement, PASS, suite, commit and push.
+- [x] Implement, PASS, suite, commit and push.
 
 ### Task 14: Go live
 
-- [ ] Claude has reviewed Batch 1.
-- [ ] **ASK FIRST (Grok Build):** `wrangler deploy` to the customer's account, outside working hours. Set `SESSION_SECRET`
-  and `IMPORT_KEY` (long random values, typed into Wrangler's prompt, never written to a file in
-  the repository). Confirm: health 200, setup 403, sign-in refused (no users yet). While
-  it is still empty, try one `/api/admin/recover` to prove point-in-time recovery works on this
-  account.
-- [ ] **ASK FIRST (Claude + owner, not Grok Build):** run Task 13 on the real `data/hrm.sqlite`
-  into a folder outside the project, send `export.json` once to `/api/admin/import`, compare row
-  counts table by table, delete the `IMPORT_KEY` secret and `export.json`.
-- [ ] Online checks with the owner: November payroll totals, leave balances, one payslip, `12345`
-  signs nobody in, setup refused. Read the CPU time of a payroll run and a payslip from the logs.
-- [ ] Take the first backup.
+The current system is in daily use, so the data moves on a chosen evening, not before.
+
+- [x] Batches 1 and 1b reviewed 2026-12-26. The data move was rehearsed on a local Worker: all 43 tables
+  loaded, payroll and leave totals identical.
+- [ ] **ASK FIRST:** deploy the empty system to the customer's account with `SESSION_SECRET` and
+  `IMPORT_KEY` set. Check health, that setup is refused and nobody can sign in, and that
+  `/api/admin/recover` works on this account.
+- [ ] **ASK FIRST, switch evening (Claude + owner):** staff stop using the old system; download a fresh
+  copy from it; prepare it with `scripts/prepare-cloud-data.mjs` outside the project; load it once;
+  compare row counts, payroll totals, leave balances and one payslip; delete `IMPORT_KEY` and the
+  export; the customer hands out the temporary passwords; the old system is switched off.
+- [ ] Read the CPU time of a payroll run and a payslip from the logs. Take the first backup.
