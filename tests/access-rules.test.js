@@ -243,6 +243,20 @@ try {
     ? await namedManager.post(`/api/approvals/${approvalId}/decide`, { decision: 'approve' })
     : { status: 0 };
   check('the named one signs', namedDecide.status === 200, { status: namedDecide.status, body: namedDecide.body });
+
+  const users = await owner.get('/api/users');
+  const hrAccount = (users.body.items || []).find((item) => item.email === 'hr@smarthrm.local');
+  const trimmed = (hrAccount?.pages || []).filter((key) => key !== 'employees');
+  const saved = await owner.patch(`/api/users/${hrAccount.id}/pages`, { pages: trimmed });
+  const hrAgain = new Client();
+  await hrAgain.login('hr@smarthrm.local', 'Hr@12345');
+  const plain = await hrAgain.get('/api/employees');
+  const doubled = await hrAgain.get('/api//employees');
+  check(
+    'with a page unticked, both /api/employees and /api//employees are refused',
+    saved.status === 200 && plain.status >= 400 && doubled.status >= 400,
+    { saved: saved.status, plain: plain.status, doubled: doubled.status },
+  );
 } finally {
   server.kill();
 }

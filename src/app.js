@@ -79,6 +79,19 @@ export function createApi(db, { setupAllowed = true } = {}) {
   let setupRequired = setupAllowed ? needsSetup(db) : false;
 
   async function handleApi(req, res, url) {
+    let rawPath = String(req.url || '');
+    if (/^https?:\/\//i.test(rawPath)) {
+      try {
+        rawPath = new URL(rawPath).pathname;
+      } catch {
+        /* keep the raw value */
+      }
+    }
+    rawPath = rawPath.split('?')[0];
+    if (rawPath.includes('//') || String(url.pathname || '').includes('//')) {
+      sendJson(res, 404, { error: { code: 'not_found', message: 'Unknown endpoint' } });
+      return;
+    }
     if (!setupAllowed && url.pathname === '/api/setup' && req.method === 'POST') {
       sendJson(res, 403, {
         error: { code: 'setup_disabled', message: 'Setup is switched off on this install.' },

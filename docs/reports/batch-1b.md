@@ -155,7 +155,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `85a13bd` Accept only real calendar dates and refuse ranges longer than 366 days.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -194,6 +194,57 @@ Result: 6 passed, 0 failed
 
 ```
 65 passed, 3 failed, 19 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F5: Page gate
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/access-rules.test.js`: unticks the employees page for HR and checks that both `/api/employees` and `/api//employees` are refused.
+- `src/app.js`: a request whose path contains `//` is answered with 404 before routing.
+
+### Tests
+- New test, failing first: `node tests/access-rules.test.js`
+
+```
+  ✗ with a page unticked, both /api/employees and /api//employees are refused — {"saved":200,"plain":403,"doubled":200}
+
+Result: 9 passed, 1 failed
+```
+
+- New test, after the work: `node tests/access-rules.test.js`
+
+```
+  ✓ HR sending a role gets an employee
+  ✓ HR gets 403 on the owner PIN route
+  ✓ HR gets 403 on the owner active route
+  ✓ HR gets 403 on the owner archive route
+  ✓ the three named printer accounts are created
+  ✓ the three named accounts still print
+  ✓ a new employee with such an email is refused
+  ✓ another department's manager gets 403 and an empty inbox
+  ✓ the named one signs
+  ✓ with a page unticked, both /api/employees and /api//employees are refused
+
+Result: 10 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 28 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```
