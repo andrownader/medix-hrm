@@ -19,6 +19,7 @@ import { currentEmployee } from './attendance.js';
 import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
 import { accountProblem, normalizeAccount } from '../bank.js';
+import { employeeEmailProblem } from '../payslip-access.js';
 
 function employeeRole(db) {
   return get(db, "SELECT id FROM roles WHERE key = 'employee'");
@@ -635,6 +636,8 @@ export function registerEmployeeRoutes(router) {
       // An empty value clears the address; the record keeps no placeholder.
       const email = String(body.email || '').trim();
       if (email) {
+        const problem = employeeEmailProblem(ctx.db, email);
+        if (problem) throw badRequest(problem, { field: 'email' });
         const taken = get(ctx.db, 'SELECT id FROM employees WHERE lower(email) = lower(?) AND id <> ?', [email, id]);
         if (taken) throw conflict(`البريد ${email} مستخدم لموظف تاني`, { field: 'email' });
       }
@@ -894,6 +897,8 @@ export async function createEmployeeRecord(ctx, body) {
   // not have an address for everyone. Nothing is stored in its place.
   const email = body.email ? String(body.email).trim() : null;
   if (email) {
+    const problem = employeeEmailProblem(ctx.db, email);
+    if (problem) throw badRequest(problem, { field: 'email' });
     const emailTaken = get(ctx.db, 'SELECT id FROM employees WHERE lower(email) = lower(?)', [email]);
     if (emailTaken) throw conflict('An employee with this email already exists');
   }

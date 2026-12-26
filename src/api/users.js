@@ -3,6 +3,7 @@ import { all, get, run } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
 import { hashPassword } from '../auth.js';
 import { PAGES, PAGE_KEYS, defaultPagesForRole, pagesForPermissions } from '../pages.js';
+import { employeeEmailProblem } from '../payslip-access.js';
 
 /**
  * Accounts.
@@ -158,6 +159,10 @@ export function registerUserRoutes(router) {
     if (email) {
       const taken = get(ctx.db, 'SELECT id FROM users WHERE lower(email) = ?', [email]);
       if (taken) throw conflict('الإيميل مستخدم بالفعل', { field: 'email' });
+      if (roleKey === 'employee') {
+        const problem = employeeEmailProblem(ctx.db, email);
+        if (problem) throw badRequest(problem, { field: 'email' });
+      }
     }
     if (employeeId) {
       const employee = get(ctx.db, 'SELECT id FROM employees WHERE id = ?', [employeeId]);
@@ -394,6 +399,10 @@ export function registerUserRoutes(router) {
     if (body.role) {
       const role = get(ctx.db, 'SELECT * FROM roles WHERE key = ?', [String(body.role)]);
       if (!role) throw badRequest('الدور غير معروف', { field: 'role' });
+      if (role.key === 'employee' && row.email) {
+        const problem = employeeEmailProblem(ctx.db, row.email);
+        if (problem) throw badRequest(problem, { field: 'email' });
+      }
       run(ctx.db, 'UPDATE users SET role_id = ? WHERE id = ?', [role.id, row.id]);
       changes.role = role.key;
     }

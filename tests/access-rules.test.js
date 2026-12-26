@@ -80,6 +80,13 @@ class Client {
     return this.json('PATCH', url, body);
   }
 
+  async file(url) {
+    const headers = { 'x-requested-with': 'fetch' };
+    if (this.cookie) headers.cookie = this.cookie;
+    const response = await fetch(`${BASE}${url}`, { headers });
+    return { status: response.status };
+  }
+
   login(email, password) {
     return this.post('/api/auth/login', { email, password });
   }
@@ -138,6 +145,76 @@ try {
   check('HR gets 403 on the owner PIN route', pin.status === 403, { status: pin.status });
   check('HR gets 403 on the owner active route', active.status === 403, { status: active.status });
   check('HR gets 403 on the owner archive route', archive.status === 403, { status: archive.status });
+
+  const taha = await owner.post('/api/users', {
+    username: 'mr.taha',
+    password: 'Taha@12345',
+    role: 'finance_manager',
+  });
+  const ramy = await owner.post('/api/users', {
+    username: 'dr.ramy',
+    password: 'Ramy@12345',
+    role: 'finance_manager',
+  });
+  const namedOwner = await owner.post('/api/users', {
+    email: 'andrownader@gmail.com',
+    password: 'Owner@12345',
+    role: 'super_admin',
+  });
+  check('the three named printer accounts are created', taha.status === 200 && ramy.status === 200 && namedOwner.status === 200, {
+    taha: taha.status,
+    ramy: ramy.status,
+    owner: namedOwner.status,
+  });
+
+  const runCreated = await owner.post('/api/payroll/runs', { year: 2026, month: 12 });
+  const runId = runCreated.body?.run?.id;
+  if (runId) await owner.post(`/api/payroll/runs/${runId}/approve`, {});
+  const detail = runId ? await owner.get(`/api/payroll/runs/${runId}`) : { body: {} };
+  const lineId = (detail.body.lines || [])[0]?.id;
+
+  const tahaClient = new Client();
+  const ramyClient = new Client();
+  const namedOwnerClient = new Client();
+  await tahaClient.login('mr.taha', 'Taha@12345');
+  await ramyClient.login('dr.ramy', 'Ramy@12345');
+  await namedOwnerClient.login('andrownader@gmail.com', 'Owner@12345');
+  const tahaPrint = lineId ? await tahaClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
+  const ramyPrint = lineId ? await ramyClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
+  const ownerPrint = lineId ? await namedOwnerClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
+  check('the three named accounts still print', tahaPrint.status === 200 && ramyPrint.status === 200 && ownerPrint.status === 200, {
+    taha: tahaPrint.status,
+    ramy: ramyPrint.status,
+    owner: ownerPrint.status,
+    lineId,
+  });
+
+  const usernameEmail = await hr.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'بريد',
+    first_name_en: 'Mail',
+    last_name_en: 'Sample',
+    department_id: department.id,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    email: 'dr.ramy',
+    pin: '482916',
+  });
+  const bareEmail = await hr.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'بدون',
+    first_name_en: 'Bare',
+    last_name_en: 'Mail',
+    department_id: department.id,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    email: 'not-an-email',
+    pin: '482917',
+  });
+  check('a new employee with such an email is refused', usernameEmail.status >= 400 && bareEmail.status >= 400, {
+    usernameEmail: usernameEmail.status,
+    bareEmail: bareEmail.status,
+  });
 } finally {
   server.kill();
 }

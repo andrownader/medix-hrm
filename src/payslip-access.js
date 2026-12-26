@@ -30,10 +30,31 @@ export function printerList(db) {
 /** The names an account can be recognised by. */
 export function accountKeys(db, user) {
   if (!user) return [];
-  const row = get(db, 'SELECT username, email FROM users WHERE id = ?', [user.id]);
-  return [row?.username, row?.email, user.email]
-    .filter(Boolean)
-    .map((value) => String(value).trim().toLowerCase());
+  const row = get(
+    db,
+    `SELECT u.username, u.email, r.key AS role_key
+     FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?`,
+    [user.id],
+  );
+  const keys = [];
+  if (row?.username) keys.push(row.username);
+  // An employee login is the employee code; the email on that account is not a
+  // printer name, even when it happens to match one.
+  if (row?.role_key && row.role_key !== 'employee' && row.email) keys.push(row.email);
+  return keys.map((value) => String(value).trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * An employee email has to look like an address and must not copy a login name,
+ * so it cannot be used to sit on a printer username.
+ */
+export function employeeEmailProblem(db, email) {
+  const value = String(email || '').trim();
+  if (!value) return null;
+  if (!value.includes('@')) return 'Employee email must contain @';
+  const taken = get(db, 'SELECT id FROM users WHERE username = ? COLLATE NOCASE', [value]);
+  if (taken) return 'Employee email cannot match an existing username';
+  return null;
 }
 
 /** True for the three accounts that may print anyone's payslip. */

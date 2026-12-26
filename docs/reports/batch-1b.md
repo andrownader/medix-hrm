@@ -4,7 +4,7 @@
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `b92175a` Keep employee-screen accounts as employees and refuse HR on owner account actions.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -38,6 +38,58 @@ Result: 4 passed, 0 failed
 
 ```
 64 passed, 3 failed, 16 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F2: Payslip printers
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/access-rules.test.js`: creates the three named printer accounts, prints a payslip with each, and checks that a new employee whose email is a printer username or has no `@` is refused.
+- `src/payslip-access.js`: a printer match uses the account username, or the email only when the account role is not employee. Employee emails must contain `@` and must not equal an existing username.
+- `src/api/employees.js`: create and edit refuse an employee email that fails that check.
+- `src/api/users.js`: creating an employee-role account, or changing a role to employee, applies the same email check.
+
+### Tests
+- New test, failing first: `node tests/access-rules.test.js`
+
+```
+  ✓ the three named printer accounts are created
+  ✓ the three named accounts still print
+  ✗ a new employee with such an email is refused — {"usernameEmail":200,"bareEmail":200}
+
+Result: 6 passed, 1 failed
+```
+
+- New test, after the work: `node tests/access-rules.test.js`
+
+```
+  ✓ HR sending a role gets an employee
+  ✓ HR gets 403 on the owner PIN route
+  ✓ HR gets 403 on the owner active route
+  ✓ HR gets 403 on the owner archive route
+  ✓ the three named printer accounts are created
+  ✓ the three named accounts still print
+  ✓ a new employee with such an email is refused
+
+Result: 7 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+64 passed, 3 failed, 26 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```
