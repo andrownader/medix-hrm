@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { all, get, run, transaction } from '../db.js';
+import { readBundled } from '../files.js';
 import { badRequest, conflict, notFound } from '../http.js';
 import { requirePerm } from './core.js';
 import { hashPassword } from '../auth.js';
@@ -8,7 +7,6 @@ import { previewRows, rowsFromWorkbook } from '../imports.js';
 import { buildXlsx } from '../xlsx.js';
 import { createEmployeeRecord } from './employees.js';
 import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
-import { PUBLIC_DIR } from '../http.js';
 
 /**
  * Bulk employee import in three separate steps: preview what the sheet would do,
@@ -25,10 +23,9 @@ export function registerImportRoutes(router) {
    * The file is the same one, now with the spreadsheet type and a filename.
    */
   router.get('/api/imports/employees/template', (ctx) => {
-    const filePath = path.join(PUBLIC_DIR, 'templates', 'employee-import.xlsx');
-    let stat;
+    let bytes;
     try {
-      stat = fs.statSync(filePath);
+      bytes = readBundled('public/templates/employee-import.xlsx');
     } catch {
       throw notFound('القالب غير موجود على السيرفر');
     }
@@ -36,10 +33,10 @@ export function registerImportRoutes(router) {
     ctx.res.writeHead(200, {
       'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'content-disposition': `attachment; filename="MEDIX-employee-import-template.xlsx"; filename*=UTF-8''${arabic}`,
-      'content-length': stat.size,
+      'content-length': bytes.length,
       'cache-control': 'no-store',
     });
-    fs.createReadStream(filePath).pipe(ctx.res);
+    ctx.res.end(bytes);
     return undefined;
   });
 

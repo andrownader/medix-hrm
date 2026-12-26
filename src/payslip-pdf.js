@@ -1,7 +1,6 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { PdfDocument, A4 } from './pdf/document.js';
 import { DICT } from '../public/js/dict.js';
+import { readBundled } from './files.js';
 
 /**
  * The official payslip, as a PDF file.
@@ -14,9 +13,7 @@ import { DICT } from '../public/js/dict.js';
  * The Arabic strings come from the app's own dictionary, not from a copy of it.
  */
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.join(HERE, '..');
-const LOGO = path.join(ROOT, 'public', 'assets', 'logo-print.png');
+const LOGO = 'public/assets/logo-print.png';
 
 export const SIGNATURE = 'إدارة الموارد البشرية';
 
@@ -246,7 +243,7 @@ function drawFooter(page, { index, total, printedBy, generatedAt }) {
 export function buildPayslipsPdf(payslips, options = {}) {
   if (!payslips.length) throw new Error('no payslips to print');
   const doc = new PdfDocument();
-  doc.addImage('logo', LOGO);
+  doc.addImage('logo', readBundled(LOGO));
   for (const payslip of payslips) {
     const page = doc.addPage();
     drawPayslip(page, payslip, options);

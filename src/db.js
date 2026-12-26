@@ -4,8 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const ROOT = path.join(__dirname, '..');
+function moduleDir() {
+  try {
+    return path.dirname(fileURLToPath(import.meta.url));
+  } catch {
+    return '';
+  }
+}
+
+const __dirname = moduleDir();
+export const ROOT = __dirname ? path.join(__dirname, '..') : '';
 
 export function defaultDatabasePath() {
   return process.env.HRM_DB || path.join(ROOT, 'data', 'hrm.sqlite');

@@ -33,7 +33,7 @@ function hex(hexColor) {
 
 /** Decodes an 8-bit PNG into raw RGB pixels, composited on white. */
 export function readPng(file) {
-  const data = fs.readFileSync(file);
+  const data = Buffer.isBuffer(file) ? file : fs.readFileSync(file);
   if (data.subarray(0, 8).toString('binary') !== '\x89PNG\r\n\x1a\n') throw new Error('not a png');
   let offset = 8;
   let width = 0;

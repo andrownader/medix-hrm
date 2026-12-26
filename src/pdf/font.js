@@ -1,6 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readBundled } from '../files.js';
 
 /**
  * The one font the PDF writer uses, and the Arabic shaping it needs.
@@ -70,13 +68,9 @@ function joiningClass(cp) {
 }
 
 export class PdfFont {
-  constructor(directory) {
-    this.directory = directory;
-    const files = fs.readdirSync(directory);
-    const mapFile = files.find((name) => name.endsWith('.map.json'));
-    if (!mapFile) throw new Error(`no font map in ${directory}`);
-    this.map = JSON.parse(fs.readFileSync(path.join(directory, mapFile), 'utf8'));
-    this.bytes = fs.readFileSync(path.join(directory, this.map.file));
+  constructor() {
+    this.map = JSON.parse(readBundled('assets/pdf/IBMPlexSansArabic-Regular.map.json').toString('utf8'));
+    this.bytes = readBundled(`assets/pdf/${this.map.file}`);
     this.unitsPerEm = this.map.unitsPerEm;
     this.spaceWidth = this.widthOf(this.glyphOf(0x20));
     this.cache = new Map();
@@ -259,7 +253,6 @@ let cachedFont = null;
 /** The shipped font, loaded once per process. */
 export function payslipFont() {
   if (cachedFont) return cachedFont;
-  const directory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'pdf');
-  cachedFont = new PdfFont(directory);
+  cachedFont = new PdfFont();
   return cachedFont;
 }
