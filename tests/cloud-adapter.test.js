@@ -62,6 +62,45 @@ check(
 
 check('all returns the inserted rows', all(db, 'SELECT v FROM t WHERE v IS NOT NULL ORDER BY id').length >= 1);
 
+function overAccepting() {
+  const inner = fakeStorage();
+  return {
+    sql: {
+      exec(query, ...params) {
+        return inner.sql.exec(
+          query,
+          ...params.map((value) => (value === undefined || typeof value === 'boolean' ? null : value)),
+        );
+      },
+    },
+    transactionSync: (fn) => inner.transactionSync(fn),
+    close: () => inner.close(),
+  };
+}
+
+const accepting = createSqliteAdapter(overAccepting());
+accepting.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+check(
+  'the adapter itself refuses undefined',
+  threw(() => accepting.prepare('INSERT INTO t (v) VALUES (?)').run(undefined)),
+);
+check(
+  'the adapter itself refuses a boolean',
+  threw(() => accepting.prepare('INSERT INTO t (v) VALUES (?)').run(true)),
+);
+
+const multi = createSqliteAdapter(fakeStorage());
+multi.exec('CREATE TABLE a (id INTEGER); CREATE TABLE b (id INTEGER);');
+const tableNames = all(multi, "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('a','b') ORDER BY name").map(
+  (row) => row.name,
+);
+check('several statements in one exec all run', tableNames.join() === 'a,b', tableNames);
+
+multi.exec('CREATE TABLE ret (id INTEGER PRIMARY KEY, v TEXT)');
+const returned = multi.prepare('INSERT INTO ret (v) VALUES (?) RETURNING id, v').run('kept');
+const kept = get(multi, 'SELECT v FROM ret WHERE id = 1');
+check('INSERT RETURNING completes through run', kept?.v === 'kept', { returned, kept });
+
 console.log('');
 console.log(`Result: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

@@ -26,6 +26,59 @@ function cursor(rows) {
   };
 }
 
+function splitStatements(sql) {
+  const statements = [];
+  let current = '';
+  let quote = null;
+  const text = String(sql);
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        if (text[i + 1] === quote) {
+          current += text[i + 1];
+          i += 1;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '-' && text[i + 1] === '-') {
+      while (i < text.length && text[i] !== '\n') {
+        current += text[i];
+        i += 1;
+      }
+      current += text[i] ?? '';
+      continue;
+    }
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed) statements.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const trimmed = current.trim();
+  if (trimmed) statements.push(trimmed);
+  return statements;
+}
+
+function runStatement(db, query, params) {
+  if (TRANSACTION_SQL.test(String(query).trim())) {
+    throw new Error(`${String(query).trim().split(/\s+/)[0].toUpperCase()} is not allowed`);
+  }
+  const statement = db.prepare(query);
+  return statement.all(...params).map(rowWithArrayBuffers);
+}
+
 /**
  * A Durable Object storage stand-in over in-memory node:sqlite.
  * Cursors expose toArray(), BLOBs come back as ArrayBuffer, and BEGIN /
@@ -37,11 +90,14 @@ export function fakeStorage() {
   return {
     sql: {
       exec(query, ...params) {
-        if (TRANSACTION_SQL.test(String(query).trim())) {
-          throw new Error(`${String(query).trim().split(/\s+/)[0].toUpperCase()} is not allowed`);
+        const statements = splitStatements(query);
+        if (statements.length <= 1) {
+          return cursor(runStatement(db, statements[0] ?? query, params));
         }
-        const statement = db.prepare(query);
-        const rows = statement.all(...params).map(rowWithArrayBuffers);
+        let rows = [];
+        for (const statement of statements) {
+          rows = runStatement(db, statement, []);
+        }
         return cursor(rows);
       },
     },
