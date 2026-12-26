@@ -316,7 +316,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `57d1e71` Add once-a-year leave balances, shift entitlements, and holidays.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 13, as the plan asks.
 
 ### What changed
 - `src/services/year-start.js`: `runYearStart(db, now)`, once per year, in one transaction.
@@ -355,7 +355,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `a79b6e2` Run notification, yearly, and leave-grant work on a Durable Object alarm.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 13, as the plan asks.
 
 ### What changed
 - `cloudflare/tick.js`: `runTick` runs notification rules, email, WhatsApp, year start, then the daily leave grant; each step catches its own error.
@@ -393,7 +393,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `ed6691f` Fit search, uploads, and new-account passwords to a public free-plan address.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 13, as the plan asks.
 
 ### What changed
 - `src/auth.js`: `temporaryPassword()`.
@@ -443,7 +443,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `e4a6fc7` Check the local cloud build end to end, including backup of large documents.
-- **Pushed:** no. Task 12 asks to commit and push; the batch also asks to push after Task 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 13.
 
 ### What changed
 - `tests/cloud-flow.test.js`: demo import, password change, search, check-in, leave chain, payroll, payslip, Excel, 6 MB documents, balances, backup into a second object, Node startup compare.
@@ -524,7 +524,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `54e5d6a` Prepare a demo database copy for cloud import without touching the source.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 13, as the plan asks.
 
 ### What changed
 - `scripts/prepare-cloud-data.mjs`: copies the source, upgrades it, deletes sessions and orphan corrections, replaces `12345` passwords, sets `year_start.<year>`, checks foreign keys, writes `export.json` and `passwords.csv`, prints counts only. Refuses an output folder inside the project.
