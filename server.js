@@ -37,9 +37,8 @@ if (config.demo && setupRequired) {
 const api = createApi(db);
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-
   try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
       await api(req, res);
       return;

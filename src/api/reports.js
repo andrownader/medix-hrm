@@ -4,6 +4,7 @@ import { requirePerm, scopeFor } from './core.js';
 import { addDays, eachDate, localParts, rangeProblem, toDateString, weekdayOf } from '../time.js';
 import { buildXlsx } from '../xlsx.js';
 import { can } from '../auth.js';
+import { csvEscape } from '../csv.js';
 
 /**
  * One report engine, many report types. Every type returns the same envelope:
@@ -576,12 +577,6 @@ function summarise(rows, pairs) {
 
 function envelope(type, rows, summary, meta) {
   return { type, columns: COLUMNS[type], rows, summary, meta, rowCount: rows.length };
-}
-
-function csvEscape(value) {
-  const str = value === null || value === undefined ? '' : String(value);
-  if (/[",\n\r]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-  return str;
 }
 
 export function toCsv(report) {

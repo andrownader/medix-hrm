@@ -22,6 +22,13 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(candidate, expected);
 }
 
+/**
+ * A hash that unknown sign-in names are checked against, so the reply time stays even.
+ * Stored as a constant so Workers can load this module without hashing at startup.
+ */
+export const DUMMY_PASSWORD_HASH =
+  'scrypt$bcf6e6197e70626cfca7b59e731a8ec7$439834b9cdaa65eb0195e41208263986994b93c706fdee396d0cec07eb9d258eb0fd71cff0b350389656d22a6fc4a1536dc6f7562323473f18e5f2b1f04df84a';
+
 /* ------------------------------ PIN login ------------------------------ */
 
 const WEAK_PINS = new Set([

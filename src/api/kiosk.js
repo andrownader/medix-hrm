@@ -83,10 +83,12 @@ export function registerKioskRoutes(router) {
     if (!device) throw notFound('Device not found');
     run(ctx.db, "UPDATE kiosk_devices SET revoked_at = datetime('now') WHERE id = ?", [id]);
     // Every token this device handed out stops working immediately.
-    run(ctx.db, 'UPDATE qr_tokens SET used_at = COALESCE(used_at, ?) WHERE kiosk_device_id = ? AND used_at IS NULL', [
-      new Date().toISOString(),
-      id,
-    ]);
+    run(
+      ctx.db,
+      `UPDATE qr_tokens SET used_at = COALESCE(used_at, ?)
+       WHERE kiosk_device_id = ? AND used_at IS NULL AND expires_at > ?`,
+      [new Date().toISOString(), id, new Date().toISOString()],
+    );
     return { ok: true };
   });
 

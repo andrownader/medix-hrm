@@ -374,7 +374,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `aa33e8c` Add payroll lookup indexes so the day query no longer scans permission rows.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -419,6 +419,99 @@ No new failures.
 
 ### Different from the plan
 nothing
+
+### Questions or problems
+none
+
+## F9: Small safety fixes
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/limits.test.js`: checks one sign-in error for unknown and wrong names, both forced-change routes, a CSV cell that starts with `=`, a bad URL, the kiosk clock, expired kiosk codes, and the employee document query.
+- `server.js`: `new URL` runs inside the request `try`, so a bad URL answers 500 and the server keeps listening.
+- `src/csv.js`: CSV cells that start with `=`, `+`, `-`, `@` or a tab get a leading `'`, unless the cell is a number. Report and payroll CSV downloads use this helper.
+- `src/api/reports.js`, `src/api/payroll.js`: CSV export uses the shared helper.
+- `src/auth.js`, `src/api/core.js`: unknown sign-in names are checked against a stored dummy hash, and a failed sign-in always returns the same error message.
+- `src/app.js`: a forced password change can still open the PIN route, and a forced PIN change can still open the password route.
+- `public/js/kiosk.js`: the countdown uses `performance.now()`, and the next token is requested after at least 5 seconds.
+- `src/api/kiosk.js`: switching a kiosk off marks only unused codes that have not yet expired.
+- `src/api/employees.js`: the employee page loads document rows without the file `content`.
+
+### Tests
+- New test, failing first: `node tests/limits.test.js`
+
+```
+  ✓ reports year 275000 gives 400 in under 100 ms
+  ✓ reports 2026-02-31 gives 400 in under 100 ms
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✓ permissions 2026-02-31 gives 400 in under 100 ms
+  ✓ a cell at ZZZZZZ1 is refused
+  ✓ an oversized entry is refused
+  ✓ the template still imports
+  ✓ the payroll day query plan shows no SCAN
+  ✓ payroll figures are unchanged
+  ✗ unknown and wrong sign-in share one error message — {"unknown":{"error":{"code":"unauthorized","message":"Invalid email or password","details":null}},"wrong":{"error":{"code":"unauthorized","message":"Invalid email or password","details":null}}}
+  ✗ a forced password change can still open the PIN route — {"status":403,"body":{"error":{"code":"password_change_required","message":"Set a new password to continue"}}}
+  ✗ a forced PIN change can still open the password route — {"status":403,"body":{"error":{"code":"pin_change_required","message":"Set a new PIN to continue"}}}
+  ✗ a CSV cell that starts with = is quoted with a leading apostrophe — {"status":200,"hasFormula":false,"sample":"﻿التاريخ,الكود,الموظف,القسم,الشيفت,الفرع,الحضور,الانصراف,ساعات العمل,دقائق التأخير,انصراف مبكر,عمل إضافي,الحالة,الاعتماد\r\n2026-12-01,EMP-0001,Mostafa El-Shamy,Information Technology,Morning Shift,Cairo HQ,08:51,17:12,7.4,0,0,0,present,auto_approved\r\n2026-12-01,EMP-0002,Ahmed El-Nady,Information Tech","created":200}
+  ✗ a bad URL does not stop the server — {"bad":200,"health":200,"tryAt":1703,"urlAt":1637}
+  ✗ the kiosk timer uses its own clock and waits at least 5 seconds — {"hasOwnClock":false}
+  ✗ kiosk switch-off leaves an expired code unused — {"revoked":200,"expired":{"used_at":"2026-12-26T11:50:37.749Z"},"device":200}
+  ✗ the employee page does not select document content
+
+Result: 11 passed, 8 failed
+```
+
+- New test, after the work: `node tests/limits.test.js`
+
+```
+  ✓ reports year 275000 gives 400 in under 100 ms
+  ✓ reports 2026-02-31 gives 400 in under 100 ms
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✓ permissions 2026-02-31 gives 400 in under 100 ms
+  ✓ a cell at ZZZZZZ1 is refused
+  ✓ an oversized entry is refused
+  ✓ the template still imports
+  ✓ the payroll day query plan shows no SCAN
+  ✓ payroll figures are unchanged
+  ✓ unknown and wrong sign-in share one error message
+  ✓ a forced password change can still open the PIN route
+  ✓ a forced PIN change can still open the password route
+  ✓ a CSV cell that starts with = is quoted with a leading apostrophe
+  ✓ a bad URL does not stop the server
+  ✓ the kiosk timer uses its own clock and waits at least 5 seconds
+  ✓ kiosk switch-off leaves an expired code unused
+  ✓ the employee page does not select document content
+
+Result: 19 passed, 0 failed
+```
+
+- Full suite, first run after the dummy hash was computed at module load: `node scripts/test-all.mjs`
+
+```
+62 passed, 6 failed, 71 s
+Failing: cloud-flow.test.js, cloud-import.test.js, cloud-smoke.test.js, import-hourly.test.js, migration.test.js, shift-rates.test.js
+NEW FAILURES: 3
+```
+
+- Full suite, after the dummy hash was stored as a constant: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 28 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+- The dummy hash is stored as a constant. Computing it when the module loads stopped the local Cloudflare Worker, which cannot generate random values at startup.
 
 ### Questions or problems
 none

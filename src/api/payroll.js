@@ -7,6 +7,7 @@ import { normalizeAccount } from '../bank.js';
 import { buildAlexBankXlsx } from '../xlsx.js';
 import { buildPayslipsPdf, payslipFileName, monthFileName } from '../payslip-pdf.js';
 import { canPrintAnyPayslip, canPrintPayslip, PAYSLIP_REFUSAL } from '../payslip-access.js';
+import { csvEscape } from '../csv.js';
 
 /**
  * Payroll runs.
@@ -561,10 +562,7 @@ export function registerPayrollRoutes(router) {
       return undefined;
     }
 
-    const escape = (value) => {
-      const str = value === null || value === undefined ? '' : String(value);
-      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
-    };
+    const escape = csvEscape;
     const header = ['كود الموظف', 'اسم الموظف', 'البنك', 'رقم الحساب', 'الصافي'];
     const lines = rows.map((row) =>
       [row.employee_code, row.employee_name_ar, row.bank_name || '', normalizeAccount(row.bank_account), Number(row.net_amount || 0)]

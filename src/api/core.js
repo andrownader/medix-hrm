@@ -10,6 +10,7 @@ import {
   recordFailedAttempt,
   revokeSession,
   revokeSessions,
+  DUMMY_PASSWORD_HASH,
   verifyPassword,
   verifyPin,
   SESSION_COOKIE,
@@ -71,7 +72,10 @@ export function registerCoreRoutes(router) {
          WHERE upper(e.employee_code) = upper(?)`,
         [employeeCode],
       );
-      if (!user) throw unauthorized('Invalid employee code or PIN');
+      if (!user) {
+        verifyPin(pin, DUMMY_PASSWORD_HASH);
+        throw unauthorized('Invalid email or password');
+      }
       if (!user.pin_hash) throw unauthorized('This employee has no PIN yet. Ask HR to issue one.');
     } else {
       if (!email || !password) throw badRequest('Email and password are required');
@@ -81,7 +85,10 @@ export function registerCoreRoutes(router) {
         'SELECT * FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?)',
         [email, email],
       );
-      if (!user) throw unauthorized('Invalid email or password');
+      if (!user) {
+        verifyPassword(password, DUMMY_PASSWORD_HASH);
+        throw unauthorized('Invalid email or password');
+      }
     }
 
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
@@ -99,7 +106,7 @@ export function registerCoreRoutes(router) {
         lockedUntil,
         user.id,
       ]);
-      throw unauthorized(employeeCode ? 'Invalid employee code or PIN' : 'Invalid email or password');
+      throw unauthorized('Invalid email or password');
     }
 
     run(

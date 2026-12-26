@@ -7,6 +7,7 @@ import { buildRoutes } from './api/index.js';
 
 const PIN_EXEMPT = new Set([
   '/api/auth/pin',
+  '/api/auth/change-password',
   '/api/auth/me',
   '/api/auth/logout',
   '/api/auth/preferences',
@@ -15,6 +16,7 @@ const PIN_EXEMPT = new Set([
 
 const PASSWORD_EXEMPT = new Set([
   '/api/auth/change-password',
+  '/api/auth/pin',
   '/api/auth/me',
   '/api/auth/logout',
   '/api/auth/preferences',

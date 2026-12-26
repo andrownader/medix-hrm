@@ -361,7 +361,8 @@ export function registerEmployeeRoutes(router) {
       leaves,
       documents: all(
         ctx.db,
-        'SELECT * FROM employee_documents WHERE employee_id = ? ORDER BY uploaded_at DESC, id DESC',
+        `SELECT id, employee_id, doc_type, title, file_path, mime_type, byte_size, uploaded_by_user_id, uploaded_at
+         FROM employee_documents WHERE employee_id = ? ORDER BY uploaded_at DESC, id DESC`,
         [id],
       )
         // A restricted document is not listed for someone who may not download

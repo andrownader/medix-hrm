@@ -92,6 +92,10 @@ class Client {
   login(email, password) {
     return this.post('/api/auth/login', { email, password });
   }
+
+  loginPin(employeeCode, pin) {
+    return this.post('/api/auth/login', { employee_code: employeeCode, pin });
+  }
 }
 
 for (const suffix of ['', '-wal', '-shm']) {
@@ -248,6 +252,119 @@ try {
     lines: lines.length,
     counts,
   });
+
+  const unknown = await owner.post('/api/auth/login', { email: 'nobody@smarthrm.local', password: 'Wrong@12345' });
+  const wrong = await new Client().post('/api/auth/login', { email: 'hr@smarthrm.local', password: 'Wrong@12345' });
+  const loginSource = fs.readFileSync(path.join(ROOT, 'src', 'api', 'core.js'), 'utf8');
+  check(
+    'unknown and wrong sign-in share one error message',
+    unknown.status === 401 &&
+      wrong.status === 401 &&
+      unknown.body?.error?.message === wrong.body?.error?.message &&
+      /dummy|DUMMY/.test(loginSource),
+    { unknown: unknown.body, wrong: wrong.body },
+  );
+
+  const forced = await owner.post('/api/users', {
+    email: 'forced.change@smarthrm.local',
+    role: 'hr_manager',
+  });
+  const forcedClient = new Client();
+  await forcedClient.login('forced.change@smarthrm.local', forced.body?.password);
+  const pinWhilePassword = await forcedClient.post('/api/auth/pin', { current_pin: '0000', new_pin: '482915' });
+  check('a forced password change can still open the PIN route', pinWhilePassword.status !== 403 || pinWhilePassword.body?.error?.code !== 'password_change_required', {
+    status: pinWhilePassword.status,
+    body: pinWhilePassword.body,
+  });
+
+  const pinForced = await owner.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'بوابة',
+    first_name_en: 'Gate',
+    last_name_en: 'Pin',
+    department_id: 1,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    pin: '482915',
+  });
+  const pinClient = new Client();
+  await pinClient.loginPin(pinForced.body?.code, '482915');
+  const passwordWhilePin = await pinClient.post('/api/auth/change-password', {
+    currentPassword: 'x',
+    newPassword: 'GatePin@12345',
+  });
+  check('a forced PIN change can still open the password route', passwordWhilePin.status !== 403 || passwordWhilePin.body?.error?.code !== 'pin_change_required', {
+    status: passwordWhilePin.status,
+    body: passwordWhilePin.body,
+  });
+
+  const formulaPerson = await owner.post('/api/employees', {
+    first_name_ar: '=1+1',
+    last_name_ar: 'صيغة',
+    first_name_en: '=1+1',
+    last_name_en: 'Cell',
+    department_id: 1,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+  });
+  if (formulaPerson.body?.id) {
+    await owner.post('/api/attendance/records', {
+      employee_id: formulaPerson.body.id,
+      work_date: '2026-12-01',
+    });
+  }
+  const csv = await owner.download('/api/reports/daily/export.csv?from=2026-12-01&to=2026-12-01');
+  const csvText = csv.buffer.toString('utf8');
+  check('a CSV cell that starts with = is quoted with a leading apostrophe', csv.status === 200 && csvText.includes("'=1+1"), {
+    status: csv.status,
+    hasFormula: csvText.includes('=1+1'),
+    sample: csvText.slice(0, 300),
+    created: formulaPerson.status,
+  });
+
+  const serverSource = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const tryAt = serverSource.indexOf('try {');
+  const urlAt = serverSource.indexOf('new URL(');
+  const badUrl = await fetch(`${BASE}/%`);
+  const healthAfter = await fetch(`${BASE}/api/health`);
+  check('a bad URL does not stop the server', healthAfter.ok && tryAt >= 0 && urlAt > tryAt, {
+    bad: badUrl.status,
+    health: healthAfter.status,
+    tryAt,
+    urlAt,
+  });
+
+  const kioskJs = fs.readFileSync(path.join(ROOT, 'public', 'js', 'kiosk.js'), 'utf8');
+  check(
+    'the kiosk timer uses its own clock and waits at least 5 seconds',
+    kioskJs.includes('performance.now') && kioskJs.includes('Math.max(5000'),
+    { hasOwnClock: kioskJs.includes('performance.now') },
+  );
+
+  const device = await owner.post('/api/kiosk/devices', { label: 'Gate kiosk', branch_id: 1, days: 30 });
+  const writeDb = new DatabaseSync(DB_FILE);
+  writeDb
+    .prepare(
+      `INSERT INTO qr_tokens (company_id, branch_id, kiosk_device_id, token_hash, expires_at)
+       VALUES (1, 1, ?, 'expired-token-hash', datetime('now', '-1 hour'))`,
+    )
+    .run(device.body?.device?.id);
+  writeDb.close();
+  const revoked = await owner.post(`/api/kiosk/devices/${device.body?.device?.id}/revoke`, {});
+  const readDb = new DatabaseSync(DB_FILE, { readOnly: true });
+  const expired = readDb.prepare(`SELECT used_at FROM qr_tokens WHERE token_hash = 'expired-token-hash'`).get();
+  readDb.close();
+  check('kiosk switch-off leaves an expired code unused', revoked.status === 200 && expired?.used_at == null, {
+    revoked: revoked.status,
+    expired,
+    device: device.status,
+  });
+
+  const employeeSource = fs.readFileSync(path.join(ROOT, 'src', 'api', 'employees.js'), 'utf8');
+  check(
+    'the employee page does not select document content',
+    !employeeSource.includes('SELECT * FROM employee_documents WHERE employee_id'),
+  );
 } finally {
   server.kill();
 }

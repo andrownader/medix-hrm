@@ -31,6 +31,7 @@ const state = {
   timer: null,
   refreshTimer: null,
   deadline: 0,
+  startedAt: 0,
 };
 
 const el = {
@@ -76,8 +77,8 @@ function drawQr(text) {
 }
 
 function tick() {
-  const left = Math.max(0, state.deadline - Date.now());
   const total = state.windowSeconds * 1000;
+  const left = Math.max(0, total - (performance.now() - state.startedAt));
   el.progress.style.width = `${Math.round((left / total) * 100)}%`;
   if (left <= 0) {
     clearInterval(state.timer);
@@ -90,7 +91,8 @@ async function requestToken() {
     showError('');
     const data = await call('/api/kiosk/token', { method: 'POST', body: '{}' });
     state.windowSeconds = data.windowSeconds;
-    state.deadline = new Date(data.expiresAt).getTime();
+    state.startedAt = performance.now();
+    state.deadline = state.startedAt + data.windowSeconds * 1000;
     const origin = location.origin;
     drawQr(`${origin}/checkin.html?t=${encodeURIComponent(data.token)}`);
     el.branch.textContent = `${data.branchAr || ''} · ${data.label}`;
