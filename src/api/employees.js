@@ -20,6 +20,7 @@ import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
 import { accountProblem, normalizeAccount } from '../bank.js';
 import { employeeEmailProblem } from '../payslip-access.js';
+import { isRealDate } from '../time.js';
 
 function employeeRole(db) {
   return get(db, "SELECT id FROM roles WHERE key = 'employee'");
@@ -892,6 +893,10 @@ export async function createEmployeeRecord(ctx, body) {
   const required = ['first_name_ar', 'last_name_ar', 'first_name_en', 'last_name_en', 'department_id', 'branch_id', 'hire_date'];
   const missing = required.filter((f) => !body[f]);
   if (missing.length) throw badRequest(`Missing fields: ${missing.join(', ')}`);
+  if (!isRealDate(String(body.hire_date))) throw badRequest('hire_date (YYYY-MM-DD) is required', { field: 'hire_date' });
+  if (body.birth_date && !isRealDate(String(body.birth_date))) {
+    throw badRequest('birth_date must be a real YYYY-MM-DD date', { field: 'birth_date' });
+  }
 
   // An email is not required: people sign in with a username, and the owner does
   // not have an address for everyone. Nothing is stored in its place.

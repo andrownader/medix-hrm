@@ -1,7 +1,7 @@
 import { all, get, getSetting, companyTimezone } from '../db.js';
 import { badRequest, forbidden } from '../http.js';
 import { requirePerm, scopeFor } from './core.js';
-import { addDays, eachDate, localParts, toDateString, weekdayOf } from '../time.js';
+import { addDays, eachDate, localParts, rangeProblem, toDateString, weekdayOf } from '../time.js';
 import { buildXlsx } from '../xlsx.js';
 import { can } from '../auth.js';
 
@@ -132,7 +132,8 @@ function rangeFromQuery(ctx) {
   const today = toDateString(new Date(), tz);
   const to = ctx.query.get('to') || today;
   const from = ctx.query.get('from') || `${to.slice(0, 7)}-01`;
-  if (from > to) throw badRequest('"from" must be on or before "to"');
+  const problem = rangeProblem(from, to);
+  if (problem) throw badRequest(problem);
   return { from, to, tz };
 }
 
@@ -201,7 +202,7 @@ function buildPayrollReport(ctx) {
   }
   const year = Number(ctx.query.get('year')) || new Date().getFullYear();
   const month = Number(ctx.query.get('month')) || new Date().getMonth() + 1;
-  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+  if (!Number.isInteger(year) || year < 1000 || year > 9999 || !Number.isInteger(month) || month < 1 || month > 12) {
     throw badRequest('year and month are required');
   }
   const period = `${year}-${String(month).padStart(2, '0')}`;

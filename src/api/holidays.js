@@ -9,8 +9,7 @@
 import { all, get, run } from '../db.js';
 import { badRequest, conflict, notFound } from '../http.js';
 import { requirePerm } from './core.js';
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+import { isRealDate } from '../time.js';
 
 /** The Egyptian fixed-date national holidays. Certain dates, no moon involved. */
 export const FIXED_HOLIDAYS = [
@@ -80,7 +79,7 @@ export function registerHolidayRoutes(router) {
     const date = String(body.date || body.holiday_date || '').trim();
     const nameAr = String(body.name_ar || '').trim();
     const nameEn = String(body.name_en || nameAr).trim();
-    if (!DATE_RE.test(date)) throw badRequest('التاريخ لازم يكون بصيغة YYYY-MM-DD', { field: 'date' });
+    if (!isRealDate(date)) throw badRequest('التاريخ لازم يكون بصيغة YYYY-MM-DD', { field: 'date' });
     if (!nameAr) throw badRequest('اسم العيد مطلوب', { field: 'name_ar' });
     const existing = get(ctx.db, 'SELECT id FROM holidays WHERE holiday_date = ?', [date]);
     if (existing) throw conflict('التاريخ ده مسجل عيد بالفعل', { field: 'date' });
@@ -120,6 +119,9 @@ export function registerHolidayRoutes(router) {
     requirePerm(ctx.user, 'holidays.manage');
     const body = await ctx.body().catch(() => ({}));
     const year = Number(body.year) || new Date().getFullYear();
+    if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+      throw badRequest('year must be a real calendar year');
+    }
     let added = 0;
     for (const holiday of FIXED_HOLIDAYS) {
       const date = `${year}-${holiday.date}`;

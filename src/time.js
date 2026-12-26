@@ -90,10 +90,35 @@ export function daysBetween(startDate, endDate) {
   return Math.round((b - a) / 86400000);
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const MAX_RANGE_DAYS = 366;
+
+/** True only for a real calendar day written as YYYY-MM-DD. */
+export function isRealDate(value) {
+  const text = String(value || '');
+  if (!DATE_RE.test(text)) return false;
+  const year = Number(text.slice(0, 4));
+  const month = Number(text.slice(5, 7));
+  const day = Number(text.slice(8, 10));
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+/** Why a from/to or start/end pair cannot be used, or null when it can. */
+export function rangeProblem(from, to) {
+  if (!isRealDate(from) || !isRealDate(to)) return 'Dates must be real calendar dates in YYYY-MM-DD';
+  if (from > to) return 'The start date must be on or before the end date';
+  if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) return 'A date range cannot be longer than 366 days';
+  return null;
+}
+
 export function eachDate(startDate, endDate) {
-  const out = [];
+  if (!isRealDate(startDate) || !isRealDate(endDate)) return [];
   const total = daysBetween(startDate, endDate);
-  for (let i = 0; i <= total; i += 1) out.push(addDays(startDate, i));
+  if (total < 0) return [];
+  const last = Math.min(total, MAX_RANGE_DAYS - 1);
+  const out = [];
+  for (let i = 0; i <= last; i += 1) out.push(addDays(startDate, i));
   return out;
 }
 

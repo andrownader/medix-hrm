@@ -7,7 +7,7 @@ import { ensureBalancesForEmployee } from '../services/shift-balances.js';
 import { cancelLeave } from '../services/leave-cancel.js';
 import { leaveBalanceDrift } from '../services/leave-reconcile.js';
 import { notifyEmployee } from '../services/notify.js';
-import { eachDate, toDateString, weekdayOf } from '../time.js';
+import { eachDate, isRealDate, rangeProblem, toDateString, weekdayOf } from '../time.js';
 
 function companyWorkingDays(db) {
   return getSetting(db, 'work.working_days', [0, 1, 2, 3, 4]).map(Number);
@@ -407,10 +407,11 @@ export function registerLeaveRoutes(router) {
     const leaveTypeId = Number(body.leave_type_id);
     const startDate = String(body.start_date || '');
     const endDate = String(body.end_date || startDate);
-    if (!leaveTypeId || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    if (!leaveTypeId || !isRealDate(startDate) || !isRealDate(endDate)) {
       throw badRequest('leave_type_id and start_date (YYYY-MM-DD) are required');
     }
-    if (endDate < startDate) throw badRequest('End date must be on or after the start date');
+    const leaveRange = rangeProblem(startDate, endDate);
+    if (leaveRange) throw badRequest(leaveRange);
 
     const leaveType = get(ctx.db, 'SELECT * FROM leave_types WHERE id = ? AND is_active = 1', [leaveTypeId]);
     if (!leaveType) throw notFound('Leave type not found');
@@ -662,7 +663,7 @@ export function registerLeaveRoutes(router) {
     }
     const kinds = ['late_arrival', 'early_departure', 'hourly', 'work_from_home', 'business_mission', 'external_work'];
     if (!kinds.includes(body.kind)) throw badRequest(`kind must be one of: ${kinds.join(', ')}`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.request_date || ''))) {
+    if (!isRealDate(String(body.request_date || ''))) {
       throw badRequest('request_date (YYYY-MM-DD) is required');
     }
     const workedShifts = all(

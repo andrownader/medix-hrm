@@ -14,7 +14,7 @@ import {
 import { openApproval } from '../services/approvals.js';
 import { notifyEmployee } from '../services/notify.js';
 import { consumeQrToken } from '../kiosk.js';
-import { addDays, toDateString, zonedToUtc } from '../time.js';
+import { addDays, isRealDate, rangeProblem, toDateString, zonedToUtc } from '../time.js';
 
 const DEFAULT_METHODS = ['gps', 'qr', 'wifi', 'web', 'fingerprint'];
 
@@ -507,6 +507,8 @@ export function registerAttendanceRoutes(router) {
 
     const from = ctx.query.get('from') || defaultRangeStart(ctx.db);
     const to = ctx.query.get('to') || toDateString(new Date(), companyTimezone(ctx.db));
+    const attendanceRange = rangeProblem(from, to);
+    if (attendanceRange) throw badRequest(attendanceRange);
     const page = Math.max(1, Number(ctx.query.get('page') || 1));
     const pageSize = Math.min(200, Math.max(5, Number(ctx.query.get('pageSize') || 25)));
 
@@ -672,6 +674,8 @@ export function registerAttendanceRoutes(router) {
     const today = toDateString(new Date(), tz);
     const from = ctx.query.get('from') || `${today.slice(0, 7)}-01`;
     const to = ctx.query.get('to') || today;
+    const missingRange = rangeProblem(from, to);
+    if (missingRange) throw badRequest(missingRange);
     const rows = all(
       ctx.db,
       `SELECT ar.id, ar.work_date, ar.status, ar.check_in_at, ar.check_out_at, ar.is_cancelled,
@@ -829,7 +833,7 @@ export function registerAttendanceRoutes(router) {
     const body = await ctx.body();
     const employeeId = Number(body.employee_id);
     const workDate = String(body.work_date || '');
-    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+    if (!employeeId || !isRealDate(workDate)) {
       throw badRequest('employee_id and work_date (YYYY-MM-DD) are required');
     }
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]);

@@ -104,7 +104,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `c914b0f` Let only the named manager decide a named department or shift approval step.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -141,6 +141,59 @@ Result: 9 passed, 0 failed
 
 ```
 64 passed, 3 failed, 48 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F4: Dates
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/limits.test.js`: asks reports, leaves and permissions for year 275000 and `2026-02-31`, and checks each answer is 400 in under 100 ms.
+- `src/time.js`: a date is accepted only when it is a real `YYYY-MM-DD` day. A from/to or start/end pair may cover at most 366 days. `eachDate` stops on a bad or oversized range.
+- `src/api/reports.js`, `src/api/leaves.js`, `src/api/attendance.js`, `src/api/holidays.js`, `src/api/employees.js`: those checks run on the routes that take a date or a date range.
+
+### Tests
+- New test, failing first: `node tests/limits.test.js`
+
+```
+  ✗ reports year 275000 gives 400 in under 100 ms — {"status":200,"ms":3}
+  ✗ reports 2026-02-31 gives 400 in under 100 ms — {"status":200,"ms":1}
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✗ permissions 2026-02-31 gives 400 in under 100 ms — {"status":200,"ms":5}
+
+Result: 3 passed, 3 failed
+```
+
+- New test, after the work: `node tests/limits.test.js`
+
+```
+  ✓ reports year 275000 gives 400 in under 100 ms
+  ✓ reports 2026-02-31 gives 400 in under 100 ms
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✓ permissions 2026-02-31 gives 400 in under 100 ms
+
+Result: 6 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 19 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```
