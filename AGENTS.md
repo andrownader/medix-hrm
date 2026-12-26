@@ -3,9 +3,11 @@
 Build plan: `docs/superpowers/plans/2026-12-26-cloudflare-port.md`
 Design: `docs/superpowers/specs/2026-12-26-cloudflare-port-design.md`
 
-1. Do one task from the plan at a time, only the one you were asked for. Then stop.
-2. End every task by writing its report to `docs/reports/task-NN.md` (`task-02.md`, `task-03.md`),
-   following `docs/reports/TEMPLATE.md`. In the chat, say only that the report is ready.
+1. Do the batch you were asked for, in the order the plan gives, without stopping between its
+   tasks. The plan lists the only reasons to stop early. One commit per task at least.
+2. Report the whole batch in one file, `docs/reports/batch-N.md`: one section per task, following
+   `docs/reports/TEMPLATE.md`, added as each task is finished. In the chat, say only that the
+   report is ready.
 3. Write the report also when a task fails or is blocked. Say where it stopped and why.
 4. If a task is redone after review, add a dated section at the end of the same file. Do not rewrite
    what is already there.

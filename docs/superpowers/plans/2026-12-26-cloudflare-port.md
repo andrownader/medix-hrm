@@ -1,9 +1,7 @@
 # MEDIX HRM on Cloudflare: Build Plan
 
-> **For the builder (Grok Build):** do the tasks in order. Each ends with a test run and a commit.
-> Stop after each task and write its report to `docs/reports/task-NN.md`, following
-> `docs/reports/TEMPLATE.md`. The standing rules are in `AGENTS.md`.
-> Claude reviews before you start the next one. Steps marked **ASK FIRST** need the owner's yes.
+> **For the builder (Grok Build):** the work is urgent, so it runs in two batches, not task by task.
+> The standing rules are in `AGENTS.md`. Steps marked **ASK FIRST** need the owner's yes.
 
 **Goal:** run today's MEDIX HRM on Cloudflare's free plan with its current data.
 
@@ -39,6 +37,31 @@ SQLite Durable Objects, Wrangler (dev dependency). No runtime dependencies.
 
 Known today and left alone, for the later audit: a shift's custom leave allowance does not carry
 into a new year (`entitlementForShift` falls back to the company default).
+
+## Batches
+
+**Batch 1: everything up to a finished, locally tested Cloudflare build.** Do these tasks in this
+order in one run, without stopping between them:
+
+`2b → 3 → 4 → 5 → 7 → 9 → 10 → 8 → 11 → 6 → 12 → 13`
+
+The real Cloudflare runtime comes early (Task 9) so surprises show up early. For each task: write
+the test, see it fail, build, see it pass, run `node scripts/test-all.mjs`, commit, add its section
+to `docs/reports/batch-1.md`, go on. Push after Tasks 7, 10 and 13.
+
+Stop early only when:
+- a test cannot pass without changing a business rule or a name or signature in this plan;
+- the Durable Object refuses something this plan relies on and the plan gives no alternative;
+- a step says **ASK FIRST**.
+
+A problem in one task that does not block the others is written in the report, and the run goes on.
+
+**Batch 2: go live.** Task 14, with the owner.
+
+Tests: `node scripts/test-all.mjs` runs every file side by side in about a minute;
+`node scripts/test-all.mjs cloud` runs only the cloud ones. It must end with `No new failures.`
+Give each new test that starts a server its own `const PORT = <number>`. If two `wrangler dev` runs
+disturb each other, give those tests the same number: the runner never runs equal ports together.
 
 ---
 
@@ -80,7 +103,7 @@ into a new year (`entitlementForShift` falls back to the company default).
   `SAVEPOINT`, as Cloudflare does.
 - `transaction(db, fn)` in `src/db.js` calls `db.transaction(fn)` when `db.transaction` is a function.
 
-- [ ] Write the failing test, using `transaction`, `run`, `get`, `all` from `src/db.js`:
+- [x] Write the failing test, using `transaction`, `run`, `get`, `all` from `src/db.js`:
 
 ```js
 check('run reports the new id', first.lastInsertRowid === 1 && first.changes === 1, first);
@@ -90,8 +113,28 @@ check('a blob comes back as a Buffer', Buffer.isBuffer(row.bytes) && row.bytes.e
 check('undefined parameter throws like node:sqlite', threw(() => run(db, 'INSERT INTO t (v) VALUES (?)', [undefined])));
 ```
 
-- [ ] Run it (FAIL), implement, run it (PASS), run the suite, commit.
+- [x] Run it (FAIL), implement, run it (PASS), run the suite, commit.
   Read BLOBs as `Buffer.from(arrayBuffer)`; pass `Uint8Array` parameters as an exact `ArrayBuffer` slice.
+- [x] Reviewed 2026-12-26: accepted, with two gaps to close in Task 2b.
+
+### Task 2b: Close two gaps in the adapter
+
+**Files:** modify `cloudflare/sqlite-adapter.js`, `tests/helpers/fake-storage.js`,
+`tests/cloud-adapter.test.js`.
+
+- [ ] The adapter lets `undefined` through; today only the fake refuses it, so the test proves
+  nothing about Cloudflare. Failing test with a storage that accepts anything:
+
+```js
+check('the adapter itself refuses undefined', threw(() => overAcceptingStorage.prepare(sql).run(undefined)));
+check('several statements in one exec all run', tableNames.join() === 'a,b');   // CREATE a; CREATE b;
+```
+
+- [ ] The adapter throws a `TypeError` for `undefined` and boolean parameters, as `node:sqlite` does.
+- [ ] `fakeStorage()` runs every statement of a multi-statement string. Today it silently runs only
+  the first, which would make Task 4 pass with one table.
+- [ ] `run` and `exec` read their cursor to the end, so `INSERT ... RETURNING` completes.
+- [ ] PASS, suite, commit.
 
 ### Task 3: Export and import
 
@@ -366,6 +409,7 @@ check('nothing personal is printed', !stdout.includes(sampleName));
 
 ### Task 14: Go live
 
+- [ ] Claude has reviewed Batch 1.
 - [ ] **ASK FIRST (Grok Build):** `wrangler deploy` to the customer's account, outside working hours. Set `SESSION_SECRET`
   and `IMPORT_KEY` (long random values, typed into Wrangler's prompt, never written to a file in
   the repository). Confirm: health 200, setup 403, sign-in refused (no users yet). While
