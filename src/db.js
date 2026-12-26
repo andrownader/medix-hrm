@@ -68,6 +68,7 @@ export function run(db, sql, params = []) {
 
 /** Runs `fn` inside a transaction; rolls back on any throw. */
 export function transaction(db, fn) {
+  if (typeof db.transaction === 'function') return db.transaction(fn);
   db.exec('BEGIN');
   try {
     const out = fn();
