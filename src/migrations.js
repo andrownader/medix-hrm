@@ -152,9 +152,8 @@ function normalizeLeavePolicy(db) {
 }
 
 /** Entitlement balances for the three types, for employees that lack a row. */
-function backfillLeaveBalances(db) {
+export function backfillLeaveBalances(db, year = new Date().getFullYear()) {
   if (!hasTable(db, 'leave_balances')) return 0;
-  const year = new Date().getFullYear();
   const setting = (key, fallback) => {
     const raw = db.prepare('SELECT value_json FROM settings WHERE key = ?').get(key)?.value_json;
     if (raw == null) return fallback;
@@ -352,7 +351,7 @@ function backfillShiftBalances(db) {
  * entitlement updated nothing and the screen fell back to zero on reload.
  * The entitlement now belongs to the shift, and the balances follow it.
  */
-function ensureShiftEntitlements(db) {
+export function ensureShiftEntitlements(db, year = new Date().getFullYear()) {
   if (!hasTable(db, 'leave_balances') || !hasTable(db, 'shifts') || !hasTable(db, 'leave_types')) return 0;
   db.exec(`CREATE TABLE IF NOT EXISTS shift_leave_entitlements (
     id            INTEGER PRIMARY KEY,
@@ -362,7 +361,6 @@ function ensureShiftEntitlements(db) {
     entitled_days REAL NOT NULL DEFAULT 0,
     UNIQUE (shift_id, leave_type_id, year)
   )`);
-  const year = new Date().getFullYear();
   const readSetting = (key, fallback) => {
     if (!key || !hasTable(db, 'settings')) return fallback;
     const raw = db.prepare('SELECT value_json FROM settings WHERE key = ?').get(key)?.value_json;
@@ -1322,7 +1320,7 @@ export function ensureDepartmentShifts(db) {
  * lands in payroll as an absence. Religious holidays are left to the owner,
  * because their dates follow the moon and a guess would move money.
  */
-function ensureHolidayCalendar(db) {
+export function ensureHolidayCalendar(db, years) {
   if (!hasTable(db, 'holidays')) return 0;
   const fixed = [
     ['01-07', 'عيد الميلاد المجيد', 'Coptic Christmas'],
@@ -1340,8 +1338,9 @@ function ensureHolidayCalendar(db) {
     'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring) VALUES (?, ?, ?, ?, 1)',
   );
   const thisYear = new Date().getFullYear();
+  const targetYears = years ?? [thisYear, thisYear + 1];
   let added = 0;
-  for (const year of [thisYear, thisYear + 1]) {
+  for (const year of targetYears) {
     for (const [suffix, nameAr, nameEn] of fixed) {
       const date = `${year}-${suffix}`;
       if (exists.get(date)) continue;
