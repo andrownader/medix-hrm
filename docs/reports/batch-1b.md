@@ -427,7 +427,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `ff2778f` Keep sign-in, CSV, kiosk, and document reads safer on Node and Cloudflare.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
