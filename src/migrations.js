@@ -1607,6 +1607,7 @@ export function applyMigrations(db) {
   summary.changes.leaveBalances = backfillLeaveBalances(db);
   summary.changes.userPages = ensureUserPages(db);
   summary.changes.documentContent = ensureDocumentContent(db);
+  summary.changes.payrollReadIndexes = ensurePayrollReadIndexes(db);
 
   const current = Number(getMeta(db, 'schema_version') || 1);
   if (current < SCHEMA_VERSION) {
@@ -1811,4 +1812,21 @@ function backfillShiftRates(db) {
   }
   setMeta(db, 'shift_rates.backfill_v1', new Date().toISOString());
   return copied;
+}
+
+/** Indexes the payroll day query and the related employee lookups read. */
+function ensurePayrollReadIndexes(db) {
+  if (hasTable(db, 'permission_requests')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_permission_requests_employee_date ON permission_requests(employee_id, request_date)');
+  }
+  if (hasTable(db, 'users')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_users_employee ON users(employee_id)');
+  }
+  if (hasTable(db, 'employee_documents')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_employee_documents_employee ON employee_documents(employee_id)');
+  }
+  if (hasTable(db, 'approval_requests')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created ON approval_requests(status, created_at)');
+  }
+  return 1;
 }

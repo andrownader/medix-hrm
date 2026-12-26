@@ -221,6 +221,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_users_employee ON users(employee_id);
 
 CREATE TABLE IF NOT EXISTS holidays (
   id          INTEGER PRIMARY KEY,
@@ -401,6 +402,7 @@ CREATE TABLE IF NOT EXISTS permission_requests (
   decided_at          TEXT,
   created_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_permission_requests_employee_date ON permission_requests(employee_id, request_date);
 
 CREATE TABLE IF NOT EXISTS approval_policies (
   id            INTEGER PRIMARY KEY,
@@ -428,6 +430,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
   decided_at             TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, request_type);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created ON approval_requests(status, created_at);
 
 CREATE TABLE IF NOT EXISTS approval_steps (
   id                   INTEGER PRIMARY KEY,
@@ -518,6 +521,7 @@ CREATE TABLE IF NOT EXISTS employee_documents (
   uploaded_by_user_id INTEGER REFERENCES users(id),
   uploaded_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_employee_documents_employee ON employee_documents(employee_id);
 
 CREATE TABLE IF NOT EXISTS user_pages (
   user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

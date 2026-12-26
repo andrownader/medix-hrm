@@ -627,6 +627,8 @@ CREATE INDEX idx_adjustments_month ON payroll_adjustments(employee_id, period_ye
 
 CREATE INDEX idx_approval_requests_status ON approval_requests(status, request_type);
 
+CREATE INDEX idx_approval_requests_status_created ON approval_requests(status, created_at);
+
 CREATE INDEX idx_attendance_approval ON attendance_records(approval_status);
 
 CREATE INDEX idx_attendance_date ON attendance_records(work_date);
@@ -638,6 +640,8 @@ CREATE INDEX idx_deduction_requests_employee ON deduction_requests(employee_id, 
 CREATE INDEX idx_deduction_requests_status ON deduction_requests(status);
 
 CREATE INDEX idx_department_shifts_department ON department_shifts(department_id);
+
+CREATE INDEX idx_employee_documents_employee ON employee_documents(employee_id);
 
 CREATE INDEX idx_employee_shift_rates_shift ON employee_shift_rates(shift_id);
 
@@ -663,10 +667,14 @@ CREATE INDEX idx_payroll_lines_run ON payroll_lines(run_id);
 
 CREATE INDEX idx_penalty_catalogue_company ON penalty_catalogue(company_id, is_active);
 
+CREATE INDEX idx_permission_requests_employee_date ON permission_requests(employee_id, request_date);
+
 CREATE INDEX idx_qr_tokens_device ON qr_tokens(kiosk_device_id);
 
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 
 CREATE INDEX idx_steps_request ON approval_steps(approval_request_id);
+
+CREATE INDEX idx_users_employee ON users(employee_id);
 
 CREATE UNIQUE INDEX idx_users_username ON users(username COLLATE NOCASE);

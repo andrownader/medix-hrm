@@ -208,7 +208,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `bbfd1b8` Limit spreadsheet unpacking to the parts that are read and cap sheet size.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -360,6 +360,59 @@ Result: 16 passed, 0 failed
 
 ```
 65 passed, 3 failed, 45 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F8: Payroll reads
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/limits.test.js`: reads the payroll day query plan and checks it has no `SCAN`, then prepares a payroll run and checks the figures stay the same on a second read.
+- `src/schema.sql`, `src/migrations.js`, `cloudflare/schema.sql`: indexes on `permission_requests(employee_id, request_date)`, `users(employee_id)`, `employee_documents(employee_id)` and `approval_requests(status, created_at)`.
+
+### Tests
+- New test, failing first: `node tests/limits.test.js`
+
+```
+  ✗ the payroll day query plan shows no SCAN — {"plan":"SEARCH ar USING INDEX sqlite_autoindex_attendance_records_1 (employee_id=? AND work_date>? AND work_date<?) | CORRELATED SCALAR SUBQUERY 1 | SCAN pr"}
+  ✓ payroll figures are unchanged
+
+Result: 10 passed, 1 failed
+```
+
+- New test, after the work: `node tests/limits.test.js`
+
+```
+  ✓ reports year 275000 gives 400 in under 100 ms
+  ✓ reports 2026-02-31 gives 400 in under 100 ms
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✓ permissions 2026-02-31 gives 400 in under 100 ms
+  ✓ a cell at ZZZZZZ1 is refused
+  ✓ an oversized entry is refused
+  ✓ the template still imports
+  ✓ the payroll day query plan shows no SCAN
+  ✓ payroll figures are unchanged
+
+Result: 11 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 32 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```

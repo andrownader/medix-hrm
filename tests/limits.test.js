@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeZipEntries } from '../src/xlsx.js';
+import { DatabaseSync } from 'node:sqlite';
+import { shiftCountsFor } from '../src/payroll.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -210,6 +212,42 @@ try {
     template.status === 200 && (templatePreview.status === 200 || templateMessage.includes('صفوف')),
     { download: template.status, preview: templatePreview.status, body: templatePreview.body },
   );
+
+  const db = new DatabaseSync(DB_FILE, { readOnly: true });
+  const plan = db
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT COALESCE(SUM(ar.early_departure_minutes), 0) AS c
+       FROM attendance_records ar
+       WHERE ar.employee_id = ? AND ar.work_date BETWEEN ? AND ? AND COALESCE(ar.is_cancelled, 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM permission_requests pr
+           WHERE pr.employee_id = ar.employee_id AND pr.request_date = ar.work_date
+             AND pr.kind = 'early_departure' AND pr.status = 'approved'
+         )`,
+    )
+    .all(1, '2026-12-01', '2026-12-31')
+    .map((row) => row.detail)
+    .join(' | ');
+  const sample = db.prepare('SELECT id FROM employees ORDER BY id LIMIT 1').get();
+  const counts = shiftCountsFor(db, sample.id, '2026-12-01', '2026-12-31');
+  db.close();
+  check('the payroll day query plan shows no SCAN', !/\bSCAN\b/.test(plan), { plan });
+
+  const runCreated = await owner.post('/api/payroll/runs', { year: 2026, month: 12 });
+  const runId = runCreated.body?.run?.id;
+  const detail = runId ? await owner.get(`/api/payroll/runs/${runId}`) : { body: {} };
+  const lines = detail.body.lines || [];
+  const again = runId ? await owner.get(`/api/payroll/runs/${runId}`) : { body: {} };
+  const againLines = again.body.lines || [];
+  const sameFigures =
+    lines.length > 0 &&
+    lines.every((line, index) => Number(line.netAmount ?? line.net) === Number(againLines[index]?.netAmount ?? againLines[index]?.net));
+  check('payroll figures are unchanged', runCreated.status === 200 && sameFigures && Number.isFinite(counts.earlyDepartureMinutes), {
+    status: runCreated.status,
+    lines: lines.length,
+    counts,
+  });
 } finally {
   server.kill();
 }
