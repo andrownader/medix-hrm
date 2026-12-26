@@ -169,7 +169,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `475bc8a` Share request handling between Node and the Cloudflare request adapter.
-- **Pushed:** pending until this section is committed; the plan asks to push after Task 7.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 7, as the plan asks.
 
 ### What changed
 - `src/app.js`: `createApi` with security headers, sign-in gates, page gate, error handling, and `refresh()`.
@@ -202,6 +202,111 @@ Result: 7 passed, 0 failed
 
 ### Different from the plan
 - The test also checks that `/api/setup/status` reports `required: false` when setup is switched off.
+
+### Questions or problems
+none
+
+## Task 9: Worker, Durable Object and static files
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `116e836` Run the HRM API in a SQLite Durable Object behind Wrangler.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `wrangler.jsonc`: Worker `medix-hrm`, Durable Object `Hrm` as `HRM`, static assets from `public/`.
+- `cloudflare/worker.js`: forwards each request to the named object.
+- `cloudflare/hrm-object.js`: applies `cloudflare/schema.sql` when `app_meta` is missing; serves the API with setup off.
+- `cloudflare/files.js`: provides the schema, font, logo and import template to the object.
+- `public/_headers`: security headers, HSTS, and the template download name.
+- `tests/helpers/wrangler.js`: `startCloud({ port, vars })`.
+- `tests/cloud-smoke.test.js`: health, pages, security headers, setup refused.
+- `package.json` / `package-lock.json`: `wrangler` as a dev dependency.
+- `src/db.js` and `src/backup.js`: load `node:sqlite` only when Node is running, so the Worker bundle does not import it.
+
+### Tests
+- New test, failing first: `node tests/cloud-smoke.test.js`
+
+```
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'C:\Users\Marco\Desktop\hrm\medix-build\tests\helpers\wrangler.js' imported from C:\Users\Marco\Desktop\hrm\medix-build\tests\cloud-smoke.test.js
+```
+
+- New test, after the work: `node tests/cloud-smoke.test.js`
+
+```
+  ✓ health
+  ✓ the app loads
+  ✓ kiosk and check-in pages load by name
+  ✓ an unknown page falls back to the app
+  ✓ assets carry the security headers
+  ✓ setup is refused
+
+Result: 6 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `57 passed, 3 failed, 13 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+- `wrangler.jsonc` also has a Text rule for `**/*.sql` so the object can import the schema file.
+- `src/db.js` and `src/backup.js` load `node:sqlite` through `process.getBuiltinModule`, because a static import stopped the Worker from starting.
+- The test helper starts `node_modules/wrangler/bin/wrangler.js` directly.
+
+### Questions or problems
+none
+
+## Task 10: Import, backup and the sign-in limit
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `fa6487a` Add cloud import, backup, restore refusal, and the sign-in limit.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `cloudflare/routes.js`: import, backup, restore 410, and recover.
+- `cloudflare/login-limit.js`: `createLoginLimiter` on table `login_failures`.
+- `cloudflare/hrm-object.js`: creates `login_failures`, handles the cloud routes, returns 429 after 20 failed sign-ins from one address.
+- `tests/cloud-import.test.js`: import, backup, restore, old cookie, sign-in limit with a forged `X-Forwarded-For`, recover key, missing `IMPORT_KEY`.
+
+### Tests
+- New test, failing first: `node tests/cloud-import.test.js`
+
+```
+  ✗ wrong key is refused — {"status":404}
+  ✗ the demo data imports — {"status":404}
+  ✗ a second import is refused — {"status":404}
+  ✗ the owner signs in — {"status":401}
+  ✓ an old cookie is a clean 401
+  ✗ backup holds every table — {"status":401}
+  ✗ restore is gone — {"status":401}
+  ✗ the 21st failure is refused — {"statuses":[401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401]}
+  ✗ recovery needs the key — {"status":404}
+  ✓ without a key the import does not exist
+
+Result: 2 passed, 8 failed
+```
+
+- New test, after the work: `node tests/cloud-import.test.js`
+
+```
+  ✓ wrong key is refused
+  ✓ the demo data imports
+  ✓ a second import is refused
+  ✓ the owner signs in
+  ✓ an old cookie is a clean 401
+  ✓ backup holds every table
+  ✓ restore is gone
+  ✓ the 21st failure is refused
+  ✓ recovery needs the key
+  ✓ without a key the import does not exist
+
+Result: 10 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `58 passed, 3 failed, 57 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+- The Durable Object accepted `PRAGMA defer_foreign_keys = ON` during the demo import, so tables were not reordered.
+- Recovery with a correct key is not exercised locally, as the plan says.
 
 ### Questions or problems
 none
