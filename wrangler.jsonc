@@ -3,6 +3,9 @@
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-26",
   "compatibility_flags": ["nodejs_compat"],
+  // The live address. Never deploy another Worker (for example a test copy) with this file: it would take the address over.
+  "routes": [{ "pattern": "hr.nileegyptlabs.com", "custom_domain": true }],
+  "workers_dev": true,
   "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [{ "name": "HRM", "class_name": "Hrm" }]
