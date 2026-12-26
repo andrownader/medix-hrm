@@ -12,7 +12,7 @@ import { badRequest } from './http.js';
  * The helpers below keep reading and cleaning up the older on-disk layout, so a
  * document uploaded before the change still opens.
  */
-export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 7 * 1024 * 1024;
 
 /** The document kinds the upload form offers. */
 export const DOCUMENT_TYPES = ['contract', 'national_id', 'certificate', 'insurance', 'medical', 'other'];
@@ -41,7 +41,7 @@ export function saveDocument({ employeeId, filename, dataBase64 }) {
     throw badRequest('تعذّر قراءة الملف');
   }
   if (!bytes.length) throw badRequest('الملف فارغ');
-  if (bytes.length > MAX_DOCUMENT_BYTES) throw badRequest('الحد الأقصى للملف 10 ميجابايت');
+  if (bytes.length > MAX_DOCUMENT_BYTES) throw badRequest('الحد الأقصى للملف 7 ميجابايت');
 
   // The bytes go on the row itself: a database backup then carries the document
   // with its record, and there is no second store to lose or to keep in step.

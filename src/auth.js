@@ -61,6 +61,14 @@ export function generatePin(length = 6) {
   throw new Error('could not generate a PIN');
 }
 
+/** A 10-character temporary password with no look-alike letters or digits. */
+export function temporaryPassword() {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let value = '';
+  for (let index = 0; index < 10; index += 1) value += alphabet[crypto.randomInt(0, alphabet.length)];
+  return value;
+}
+
 export const SESSION_COOKIE = 'hrm_session';
 
 /**

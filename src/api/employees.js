@@ -12,9 +12,9 @@ import {
   shapeDocument,
 } from '../documents.js';
 import { requirePerm, scopeFor } from './core.js';
-import { can } from '../auth.js';
+import { can, generatePin, hashPassword, hashPin, isValidPin, temporaryPassword } from '../auth.js';
 import { LEAVE_TYPES } from '../leave-types.js';
-import { generatePin, hashPassword, hashPin, isValidPin } from '../auth.js';
+import { config } from '../config.js';
 import { currentEmployee } from './attendance.js';
 import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
@@ -195,11 +195,12 @@ export function registerEmployeeRoutes(router) {
     if (!includeArchived) filters.push('e.archived_at IS NULL');
     if (search) {
       filters.push(
-        `(e.first_name_ar LIKE ? OR e.last_name_ar LIKE ? OR e.first_name_en LIKE ? OR e.last_name_en LIKE ?
-          OR e.employee_code LIKE ? OR e.email LIKE ? OR e.job_title_ar LIKE ? OR e.job_title_en LIKE ?)`,
+        `(instr(lower(e.first_name_ar), lower(?)) > 0 OR instr(lower(e.last_name_ar), lower(?)) > 0
+          OR instr(lower(e.first_name_en), lower(?)) > 0 OR instr(lower(e.last_name_en), lower(?)) > 0
+          OR instr(lower(e.employee_code), lower(?)) > 0 OR instr(lower(e.email), lower(?)) > 0
+          OR instr(lower(e.job_title_ar), lower(?)) > 0 OR instr(lower(e.job_title_en), lower(?)) > 0)`,
       );
-      const like = `%${search}%`;
-      params.push(like, like, like, like, like, like, like, like);
+      params.push(search, search, search, search, search, search, search, search);
     }
     if (departmentId) {
       filters.push('e.department_id = ?');
@@ -369,7 +370,11 @@ export function registerEmployeeRoutes(router) {
 
     const role = get(ctx.db, 'SELECT id FROM roles WHERE key = ?', ['employee']);
     if (!role) throw badRequest('دور الموظف مش موجود');
-    const password = String(body.password || '12345');
+    const sharedPassword = body.password
+      ? String(body.password)
+      : config.randomTempPasswords
+        ? null
+        : '12345';
 
     const created = [];
     const skipped = [];
@@ -453,6 +458,7 @@ export function registerEmployeeRoutes(router) {
           );
         }
 
+        const password = sharedPassword ?? temporaryPassword();
         run(
           ctx.db,
           `INSERT INTO users (company_id, email, username, password_hash, role_id, employee_id, is_active, must_change_password)

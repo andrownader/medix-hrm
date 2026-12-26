@@ -806,7 +806,7 @@ export async function renderEmployeeProfile(ctx) {
         toast(t('doc.chooseFirst'), 'error', 3000);
         return;
       }
-      if (file.size > 10 * 1024 * 1024) {
+      if (file.size > 7 * 1024 * 1024) {
         toast(t('doc.tooBig'), 'error', 4000);
         return;
       }

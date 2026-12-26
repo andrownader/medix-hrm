@@ -36,6 +36,9 @@ export const config = {
   sessionHours: Number(env.SESSION_HOURS || 12),
   publicUrl: env.PUBLIC_URL || '',
   companyName: env.COMPANY_NAME || '',
+  get randomTempPasswords() {
+    return toBool(process.env.HRM_RANDOM_TEMP_PASSWORDS);
+  },
 };
 
 /**

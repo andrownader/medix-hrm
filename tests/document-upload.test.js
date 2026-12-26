@@ -21,7 +21,7 @@ const PORT = Number(process.env.TEST_PORT_DOCUPLOAD || 4249);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DB_FILE = process.env.TEST_DB_DOCUPLOAD || path.join(ROOT, 'data', 'test-doc-upload.sqlite');
 const DOCS_DIR = path.join(path.dirname(DB_FILE), 'documents');
-const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BYTES = 7 * 1024 * 1024;
 
 let passed = 0;
 let failed = 0;
@@ -210,8 +210,8 @@ async function main() {
     const oversized = Buffer.alloc(MAX_BYTES + 1, 0x41);
     const tooBig = await owner.post(uploadUrl, asPayload({ data: oversized.toString('base64'), filename: 'big.pdf' }));
     check(
-      'a file over 10 MB is refused with the limit in the message',
-      tooBig.status === 400 && errorMessage(tooBig.body).includes('10 ميجابايت'),
+      'a file over 7 MB is refused with the limit in the message',
+      tooBig.status === 400 && errorMessage(tooBig.body).includes('7 ميجابايت'),
       tooBig.body,
     );
 

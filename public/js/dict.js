@@ -606,7 +606,7 @@ export const DICT = {
   'doc.deleted': ['تم حذف المستند', 'Document deleted'],
   'doc.chooseFirst': ['اختر ملفاً أولاً', 'Choose a file first'],
   'doc.choose': ['اختر ملفاً', 'Choose a file'],
-  'doc.tooBig': ['الحد الأقصى للملف 10 ميجابايت', 'The file must be 10 MB or less'],
+  'doc.tooBig': ['الحد الأقصى للملف 7 ميجابايت', 'The file must be 7 MB or less'],
   'doc.readFailed': ['تعذّر قراءة الملف', 'Could not read the file'],
   'doc.mb': ['ميجابايت', 'MB'],
   'doc.kb': ['كيلوبايت', 'KB'],

@@ -553,9 +553,12 @@ export function registerAttendanceRoutes(router) {
       params.push(approvalStatus);
     }
     if (search) {
-      filters.push("(e.first_name_ar LIKE ? OR e.last_name_ar LIKE ? OR e.first_name_en LIKE ? OR e.last_name_en LIKE ? OR e.employee_code LIKE ?)");
-      const like = `%${search}%`;
-      params.push(like, like, like, like, like);
+      filters.push(
+        `(instr(lower(e.first_name_ar), lower(?)) > 0 OR instr(lower(e.last_name_ar), lower(?)) > 0
+          OR instr(lower(e.first_name_en), lower(?)) > 0 OR instr(lower(e.last_name_en), lower(?)) > 0
+          OR instr(lower(e.employee_code), lower(?)) > 0)`,
+      );
+      params.push(search, search, search, search, search);
     }
 
     const where = filters.join(' AND ');

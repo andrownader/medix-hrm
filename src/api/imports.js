@@ -2,7 +2,8 @@ import { all, get, run, transaction } from '../db.js';
 import { readBundled } from '../files.js';
 import { badRequest, conflict, notFound } from '../http.js';
 import { requirePerm } from './core.js';
-import { hashPassword } from '../auth.js';
+import { hashPassword, temporaryPassword } from '../auth.js';
+import { config } from '../config.js';
 import { previewRows, rowsFromWorkbook } from '../imports.js';
 import { buildXlsx } from '../xlsx.js';
 import { createEmployeeRecord } from './employees.js';
@@ -203,7 +204,11 @@ export function registerImportRoutes(router) {
     if (!ids.length) throw badRequest('اختار الموظفين اللي عايز لهم حسابات');
     const role = get(ctx.db, 'SELECT id FROM roles WHERE key = ?', ['employee']);
     if (!role) throw badRequest('دور الموظف مش موجود');
-    const temporary = String(body.temporary_password || '12345');
+    const sharedTemporary = body.temporary_password
+      ? String(body.temporary_password)
+      : config.randomTempPasswords
+        ? null
+        : '12345';
 
     const created = [];
     const skipped = [];
@@ -240,13 +245,19 @@ export function registerImportRoutes(router) {
           attempt += 1;
           finalName = `${base}${attempt}`;
         }
+        const temporary = sharedTemporary ?? temporaryPassword();
         run(
           ctx.db,
           `INSERT INTO users (company_id, email, username, phone, password_hash, role_id, employee_id, is_active, locale, theme, must_change_password)
            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'ar', 'light', 1)`,
           [ctx.user.companyId, email || null, finalName, employee.phone || null, hashPassword(temporary), role.id, id],
         );
-        created.push({ employee_id: id, code: employee.employee_code, username: finalName });
+        created.push({
+          employee_id: id,
+          code: employee.employee_code,
+          username: finalName,
+          ...(sharedTemporary === null ? { password: temporary } : {}),
+        });
       }
     });
     run(

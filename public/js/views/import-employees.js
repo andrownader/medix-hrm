@@ -312,7 +312,17 @@ export async function renderImportEmployees() {
                         { class: 'hint', style: { color: 'var(--ok, #1a7f5a)' } },
                         `${t('imp.accountsDone', 'اتعملت حسابات')}: ${res.createdCount} · ${t('imp.accountsTemp', 'كلمة السر المؤقتة لازم تتغير أول دخول')}`,
                       );
-                      btn.replaceWith(done);
+                      const shown = (res.created || []).filter((row) => row.password);
+                      if (shown.length) {
+                        const list = h(
+                          'ul',
+                          { class: 'hint' },
+                          shown.map((row) => h('li', {}, `${row.username}: ${row.password}`)),
+                        );
+                        btn.replaceWith(done, list);
+                      } else {
+                        btn.replaceWith(done);
+                      }
                     } catch (error) {
                       toast(error.message || t('err.generic', 'حصل خطأ'), 'error');
                       btn.disabled = false;
