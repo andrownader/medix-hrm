@@ -5,7 +5,7 @@
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `b92175a` Keep employee-screen accounts as employees and refuse HR on owner account actions.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/access-rules.test.js`: starts a demo server and checks that an account made from the employee form stays an employee when a role is sent, and that HR is refused on the owner's PIN, active and archive routes.
@@ -53,7 +53,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `4aabde7` Match payslip printers on staff usernames and refuse employee emails that copy a login name.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/access-rules.test.js`: creates the three named printer accounts, prints a payslip with each, and checks that a new employee whose email is a printer username or has no `@` is refused.
@@ -105,7 +105,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `c914b0f` Let only the named manager decide a named department or shift approval step.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/access-rules.test.js`: raises a permission request, then checks that another department's manager is refused and does not see it, and that the named manager can sign.
@@ -156,7 +156,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `85a13bd` Accept only real calendar dates and refuse ranges longer than 366 days.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/limits.test.js`: asks reports, leaves and permissions for year 275000 and `2026-02-31`, and checks each answer is 400 in under 100 ms.
@@ -209,7 +209,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `bbfd1b8` Limit spreadsheet unpacking to the parts that are read and cap sheet size.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/limits.test.js`: refuses a sheet with a cell at `ZZZZZZ1` and a sheet entry larger than 20 MB, and still reads the employee import template.
@@ -261,7 +261,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `ae7c345` Refuse API paths that contain a double slash before routing.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/access-rules.test.js`: unticks the employees page for HR and checks that both `/api/employees` and `/api//employees` are refused.
@@ -312,7 +312,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `1387f71` Revoke other sessions after password, PIN, deactivation, and archive changes.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/access-rules.test.js`: opens two sessions and checks the second one is refused after a password change, a PIN change, a password reset, a PIN reset, deactivation and archive.
@@ -375,7 +375,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `aa33e8c` Add payroll lookup indexes so the day query no longer scans permission rows.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/limits.test.js`: reads the payroll day query plan and checks it has no `SCAN`, then prepares a payroll run and checks the figures stay the same on a second read.
@@ -428,7 +428,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `ff2778f` Keep sign-in, CSV, kiosk, and document reads safer on Node and Cloudflare.
-- **Pushed:** no. The batch asks to push at the end.
+- **Pushed:** yes, to `andrownader/medix-hrm` at the end of the batch.
 
 ### What changed
 - `tests/limits.test.js`: checks one sign-in error for unknown and wrong names, both forced-change routes, a CSV cell that starts with `=`, a bad URL, the kiosk clock, expired kiosk codes, and the employee document query.
