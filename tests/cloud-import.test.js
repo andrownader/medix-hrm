@@ -72,7 +72,7 @@ try {
   check('restore is gone', restore.status === 410, { status: restore.status });
 
   const statuses = [];
-  for (let i = 0; i < 21; i += 1) {
+  for (let i = 0; i < 61; i += 1) {
     const attempt = await fetch(`${cloud.base}/api/auth/login`, {
       method: 'POST',
       headers: {
@@ -83,7 +83,7 @@ try {
     });
     statuses.push(attempt.status);
   }
-  check('the 21st failure is refused', statuses.at(-1) === 429, { statuses });
+  check('the 61st failure is refused', statuses.at(-1) === 429, { statuses });
 
   const recoverNoKey = await post('/api/admin/recover', { key: 'wrong-key', body: { time: new Date().toISOString() } });
   check('recovery needs the key', recoverNoKey.status === 403, { status: recoverNoKey.status });

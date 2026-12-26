@@ -49,6 +49,14 @@ export class Hrm extends DurableObject {
     const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
     const url = new URL(request.url);
 
+    // Without its own secret the object would invent one at every start and sign everybody out.
+    if (!(String(this.env.SESSION_SECRET || '').length >= 32)) {
+      return new Response(JSON.stringify({ error: { code: 'not_configured', message: 'SESSION_SECRET is missing or too short' } }), {
+        status: 503,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    }
+
     const routed = await handleCloudRoutes(request, {
       db: this.db,
       env: this.env,

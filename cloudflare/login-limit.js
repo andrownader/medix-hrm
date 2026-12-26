@@ -7,7 +7,11 @@ export function ensureLoginFailures(db) {
   )`);
 }
 
-export function createLoginLimiter(db, { max = 20, windowMs = 900000, now = Date.now } = {}) {
+/**
+ * A whole office shares one address, so the limit leaves room for a morning of
+ * mistyped passwords. Each account still locks itself after five.
+ */
+export function createLoginLimiter(db, { max = 60, windowMs = 900000, now = Date.now } = {}) {
   return {
     blocked(ip) {
       const since = now() - windowMs;

@@ -640,7 +640,7 @@ export function registerEmployeeRoutes(router) {
       // An empty value clears the address; the record keeps no placeholder.
       const email = String(body.email || '').trim();
       if (email) {
-        const problem = employeeEmailProblem(ctx.db, email);
+        const problem = employeeEmailProblem(ctx.db, email, id);
         if (problem) throw badRequest(problem, { field: 'email' });
         const taken = get(ctx.db, 'SELECT id FROM employees WHERE lower(email) = lower(?) AND id <> ?', [email, id]);
         if (taken) throw conflict(`البريد ${email} مستخدم لموظف تاني`, { field: 'email' });

@@ -399,6 +399,14 @@ export function getApproval(db, approvalId) {
   return { ...request, steps };
 }
 
+/**
+ * Seats that belong to one person. A manager or a substitute is chosen for this
+ * request, so nobody else signs for him. The account seats (owner, finance,
+ * accounts, HR) are open to every active account of that role, whoever the step
+ * happens to name.
+ */
+const PERSONAL_SEATS = ['department_manager', 'shift_manager', 'substitute'];
+
 /** Whether `user` may decide the current step of this approval. */
 export function canDecide(db, user, approval) {
   if (!approval || approval.status !== 'pending') return false;
@@ -415,7 +423,8 @@ export function canDecide(db, user, approval) {
     return false;
   }
   if (current.approver_employee_id) {
-    return Number(current.approver_employee_id) === Number(user.employeeId);
+    if (Number(current.approver_employee_id) === Number(user.employeeId)) return true;
+    if (PERSONAL_SEATS.includes(current.approver_role)) return false;
   }
   // A step held by a role is decided by somebody who actually holds that role.
   // The owner's seat is the super_admin one, which is why the owner signs as an
@@ -556,8 +565,9 @@ export function inboxFor(db, user) {
      LEFT JOIN shifts sh ON sh.id = s.shift_id
      WHERE ar.status = 'pending' AND s.status = 'pending'
        AND (s.approver_employee_id = ?
-            OR (s.approver_employee_id IS NULL AND s.approver_role = ?)
-            OR (s.approver_employee_id IS NULL AND s.approver_role = 'owner' AND ? = 'super_admin')
+            OR (s.approver_role = ? AND (s.approver_employee_id IS NULL
+                OR s.approver_role NOT IN (${PERSONAL_SEATS.map((seat) => `'${seat}'`).join(', ')})))
+            OR (s.approver_role = 'owner' AND ? = 'super_admin')
             OR (s.approver_employee_id IS NULL AND ? = 'super_admin'))
      ORDER BY ar.created_at DESC`,
     [user.employeeId ?? -1, user.role, user.role, user.role],

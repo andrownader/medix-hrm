@@ -48,11 +48,15 @@ export function accountKeys(db, user) {
  * An employee email has to look like an address and must not copy a login name,
  * so it cannot be used to sit on a printer username.
  */
-export function employeeEmailProblem(db, email) {
+export function employeeEmailProblem(db, email, employeeId = null) {
   const value = String(email || '').trim();
   if (!value) return null;
   if (!value.includes('@')) return 'Employee email must contain @';
-  const taken = get(db, 'SELECT id FROM users WHERE username = ? COLLATE NOCASE', [value]);
+  const taken = get(
+    db,
+    'SELECT id FROM users WHERE username = ? COLLATE NOCASE AND (? IS NULL OR employee_id IS NULL OR employee_id <> ?)',
+    [value, employeeId, employeeId],
+  );
   if (taken) return 'Employee email cannot match an existing username';
   return null;
 }

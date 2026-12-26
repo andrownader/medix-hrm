@@ -16,6 +16,7 @@ import {
   SESSION_COOKIE,
 } from '../auth.js';
 import {
+  ApiError,
   badRequest,
   forbidden,
   notFound,
@@ -44,6 +45,13 @@ function shapeCompany(row) {
 
 export function requirePerm(user, permission) {
   if (!can(user, permission)) throw forbidden();
+}
+
+/** A locked account cannot go on guessing its current password or PIN from inside. */
+function refuseWhileLocked(user) {
+  if (user?.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+    throw new ApiError(429, 'too_many_attempts', 'Too many failed attempts. Try again later.');
+  }
 }
 
 export function registerCoreRoutes(router) {
@@ -136,6 +144,7 @@ export function registerCoreRoutes(router) {
     }
     const row = get(ctx.db, 'SELECT * FROM users WHERE id = ?', [ctx.user.id]);
     if (!row?.pin_hash) throw badRequest('This account has no PIN');
+    refuseWhileLocked(row);
     if (!verifyPin(currentPin, row.pin_hash)) {
       recordFailedAttempt(ctx.db, row.id);
       throw unauthorized('The current PIN is wrong');
@@ -188,7 +197,8 @@ export function registerCoreRoutes(router) {
     if (String(newPassword).length < minLength) {
       throw badRequest(`Password must be at least ${minLength} characters`);
     }
-    const row = get(ctx.db, 'SELECT password_hash, must_change_password FROM users WHERE id = ?', [ctx.user.id]);
+    const row = get(ctx.db, 'SELECT password_hash, must_change_password, locked_until FROM users WHERE id = ?', [ctx.user.id]);
+    refuseWhileLocked(row);
     if (!verifyPassword(currentPassword, row.password_hash)) {
       recordFailedAttempt(ctx.db, ctx.user.id);
       throw badRequest('Current password is incorrect');
@@ -201,7 +211,8 @@ export function registerCoreRoutes(router) {
       'UPDATE users SET password_hash = ?, must_change_password = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?',
       [hashPassword(newPassword), ctx.user.id],
     );
-    revokeSessions(ctx.db, ctx.user.id);
+    // The other devices are signed out; the person who just chose the password stays in.
+    revokeSessions(ctx.db, ctx.user.id, ctx.token);
     return { ok: true };
   });
 
