@@ -211,7 +211,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `116e836` Run the HRM API in a SQLite Durable Object behind Wrangler.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 10, as the plan asks.
 
 ### What changed
 - `wrangler.jsonc`: Worker `medix-hrm`, Durable Object `Hrm` as `HRM`, static assets from `public/`.
@@ -259,7 +259,7 @@ none
 - **Status:** done
 - **Date:** 2026-12-26
 - **Commits:** `fa6487a` Add cloud import, backup, restore refusal, and the sign-in limit.
-- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+- **Pushed:** yes, to `andrownader/medix-hrm` after Task 10, as the plan asks.
 
 ### What changed
 - `cloudflare/routes.js`: import, backup, restore 410, and recover.
@@ -307,6 +307,267 @@ Result: 10 passed, 0 failed
 ### Different from the plan
 - The Durable Object accepted `PRAGMA defer_foreign_keys = ON` during the demo import, so tables were not reordered.
 - Recovery with a correct key is not exercised locally, as the plan says.
+
+### Questions or problems
+none
+
+## Task 8: Yearly work
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `57d1e71` Add once-a-year leave balances, shift entitlements, and holidays.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `src/services/year-start.js`: `runYearStart(db, now)`, once per year, in one transaction.
+- `src/migrations.js`: exports `ensureShiftEntitlements`, `backfillLeaveBalances`, and `ensureHolidayCalendar` with optional year arguments; defaults keep today's behaviour.
+- `tests/year-start.test.js`: next-year balances, shift entitlement 21, holidays, second run, deleted holiday.
+
+### Tests
+- New test, failing first: `node tests/year-start.test.js`
+
+```
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'C:\Users\Marco\Desktop\hrm\medix-build\src\services\year-start.js' imported from C:\Users\Marco\Desktop\hrm\medix-build\tests\year-start.test.js
+```
+
+- New test, after the work: `node tests/year-start.test.js`
+
+```
+  ✓ every active employee has next year balances
+  ✓ shift employees get the shift entitlement
+  ✓ holidays for the year after are added
+  ✓ a second run does nothing
+  ✓ a deleted holiday stays deleted
+
+Result: 5 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `59 passed, 3 failed, 17 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## Task 11: The timer
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `a79b6e2` Run notification, yearly, and leave-grant work on a Durable Object alarm.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `cloudflare/tick.js`: `runTick` runs notification rules, email, WhatsApp, year start, then the daily leave grant; each step catches its own error.
+- `cloudflare/hrm-object.js`: sets an alarm when none exists; `alarm()` runs `runTick` and always schedules the next one 30 minutes ahead.
+- `tests/cloud-tick.test.js`: new employee balances, a failing notification step, `runTick` never rejects.
+
+### Tests
+- New test, failing first: `node tests/cloud-tick.test.js`
+
+```
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'C:\Users\Marco\Desktop\hrm\medix-build\cloudflare\tick.js' imported from C:\Users\Marco\Desktop\hrm\medix-build\tests\cloud-tick.test.js
+```
+
+- New test, after the work: `node tests/cloud-tick.test.js`
+
+```
+[hrm] notification rules failed: notification step failed
+  ✓ a new employee on a shift gets balances on the next tick
+  ✓ a failing notification step does not stop the leave work
+  ✓ runTick never rejects
+
+Result: 3 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `60 passed, 3 failed, 19 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## Task 6: Changes a public address and the free plan need
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `ed6691f` Fit search, uploads, and new-account passwords to a public free-plan address.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `src/auth.js`: `temporaryPassword()`.
+- `src/config.js`: `randomTempPasswords` from `HRM_RANDOM_TEMP_PASSWORDS`.
+- `src/api/employees.js` and `src/api/attendance.js`: name search uses `instr(lower(column), lower(?))`.
+- `src/api/employees.js` and `src/api/imports.js`: with the flag on and no password sent, each new account gets its own password.
+- `src/documents.js`, `public/js/dict.js`, `public/js/views/employees.js`, `tests/document-upload.test.js`: document limit 7 MB.
+- `public/js/views/import-employees.js`: lists username and password once after accounts are created.
+- `tests/public-address.test.js`: long Arabic search, case-insensitive Latin search, random temporary passwords.
+
+### Tests
+- New test, failing first: `node tests/public-address.test.js`
+
+```
+  ✓ a long Arabic name is found
+  ✓ latin search ignores case
+  ✗ 12345 signs nobody new in — {"status":200,"roster":200}
+  ✗ each new account gets its own password — {"count":3}
+  ✓ the temporary password signs in and must be changed
+
+Result: 3 passed, 2 failed
+```
+
+- New test, after the work: `node tests/public-address.test.js`
+
+```
+  ✓ a long Arabic name is found
+  ✓ latin search ignores case
+  ✓ 12345 signs nobody new in
+  ✓ each new account gets its own password
+  ✓ the temporary password signs in and must be changed
+
+Result: 5 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `61 passed, 3 failed, 15 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+- Search also uses `instr` for employee code, email and job title, because a long Arabic `LIKE` pattern would still hit those columns on Cloudflare.
+- `config.randomTempPasswords` is read when asked, so the Durable Object sees the Worker setting after startup.
+
+### Questions or problems
+none
+
+## Task 12: Whole-system check on the local cloud build
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `e4a6fc7` Check the local cloud build end to end, including backup of large documents.
+- **Pushed:** no. Task 12 asks to commit and push; the batch also asks to push after Task 13.
+
+### What changed
+- `tests/cloud-flow.test.js`: demo import, password change, search, check-in, leave chain, payroll, payslip, Excel, 6 MB documents, balances, backup into a second object, Node startup compare.
+- `src/portable.js`: skips `__miniflare` tables that the local Wrangler runtime adds.
+- `cloudflare/routes.js`: import body limit raised so a backup with three 6 MB documents can be imported.
+
+### Tests
+- New test, failing first: `node tests/cloud-flow.test.js`
+
+```
+  ✓ demo data imports
+  ✓ the owner signs in
+  ✓ a new employee is created with a temporary password
+  ✓ the new account must change its password
+  ✓ forced password change succeeds
+  ✓ search finds the long Arabic name
+  ✓ check-in succeeds
+  ✓ leave request is created
+  ✓ leave passes every approval level
+  ✓ a payroll run is prepared
+  ✓ the payroll run is approved
+  ✓ recompute after approval is refused
+  ✗ payslip PDF starts with %PDF — {"status":403,"head":"{\"error\""}
+  ✓ Excel export opens
+  ✓ a 6 MB document uploads and downloads byte-for-byte
+  ✓ a new employee has leave balances
+  ✓ backup holds every table
+  ✗ the backup imports into a second object — {"status":413,"body":{"error":{"code":"too_large","message":"Body too large"}}}
+  ✗ the second object holds identical tables — {"diffs":["__miniflare_do_name","app_meta","approval_policies","approval_requests","approval_steps","attendance_corrections","attendance_events","attendance_records","branches","companies","deduction_requests","department_shifts","departments","employee_documents","employee_shift_rates","employee_shifts","employees","holidays","kiosk_devices","leave_balances","leave_request_shifts","leave_requests","leave_types","loan_deductions","loans","notification_outbox","notifications","payroll_adjustments
+```
+
+The first run then stopped:
+
+```
+Error: unknown table: __miniflare_do_name
+```
+
+- New test, after the work: `node tests/cloud-flow.test.js`
+
+```
+  ✓ demo data imports
+  ✓ the owner signs in
+  ✓ a new employee is created with a temporary password
+  ✓ the new account must change its password
+  ✓ forced password change succeeds
+  ✓ search finds the long Arabic name
+  ✓ check-in succeeds
+  ✓ leave request is created
+  ✓ leave passes every approval level
+  ✓ a payroll run is prepared
+  ✓ the payroll run is approved
+  ✓ recompute after approval is refused
+  ✓ payslip PDF starts with %PDF
+  ✓ Excel export opens
+  ✓ a 6 MB document uploads and downloads byte-for-byte
+  ✓ a new employee has leave balances
+  ✓ backup holds every table
+  ✓ the backup imports into a second object
+  ✓ the second object holds identical tables
+  ✓ Node startup changes only the differences part 4 allows
+
+Result: 20 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs` → `62 passed, 3 failed, 23 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+- The payslip is printed by the employee whose sheet it is. The demo owner is not on the payslip printer list.
+- Import accepts 50 MB, because three 6 MB documents become about 24 MB as base64 and the Task 10 limit of 20 MB refused that backup.
+- Export skips `__miniflare` tables from local Wrangler. They are not company data.
+- The second-object compare ignores `sessions`, `audit_logs`, and `users.last_login_at`, because signing in to download the second backup writes those.
+
+### Questions or problems
+none
+
+## Task 13: Data preparation script
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** `54e5d6a` Prepare a demo database copy for cloud import without touching the source.
+- **Pushed:** no. The plan asks to push after Tasks 7, 10 and 13.
+
+### What changed
+- `scripts/prepare-cloud-data.mjs`: copies the source, upgrades it, deletes sessions and orphan corrections, replaces `12345` passwords, sets `year_start.<year>`, checks foreign keys, writes `export.json` and `passwords.csv`, prints counts only. Refuses an output folder inside the project.
+- `tests/prepare-cloud-data.test.js`: source untouched, no `12345` left, two passwords listed, orphans and sessions gone, inside-project output refused, no personal name printed.
+- `tests/helpers/wrangler.js`: waits until the port is free before start and after stop, and does not inherit `IMPORT_KEY` unless the test passed it.
+
+### Tests
+- New test, failing first: `node tests/prepare-cloud-data.test.js`
+
+```
+  ✓ the source file is untouched
+  ✗ no account still has 12345 — {"weak":-1,"status":1}
+  ✗ both new passwords are listed — {"csvLines":0}
+  ✗ orphan and sessions are gone — {"orphans":-1,"sessions":-1}
+  ✓ an output folder inside the project is refused
+  ✓ nothing personal is printed
+
+Result: 3 passed, 3 failed
+```
+
+- New test, after the work: `node tests/prepare-cloud-data.test.js`
+
+```
+  ✓ the source file is untouched
+  ✓ no account still has 12345
+  ✓ both new passwords are listed
+  ✓ orphan and sessions are gone
+  ✓ an output folder inside the project is refused
+  ✓ nothing personal is printed
+
+Result: 6 passed, 0 failed
+```
+
+- Full suite, first run: `node scripts/test-all.mjs` → `62 passed, 4 failed, 33 s` / `Failing: cloud-import.test.js, import-hourly.test.js, migration.test.js, shift-rates.test.js` / `NEW FAILURES: 1`
+
+```
+  ✗ without a key the import does not exist — {"status":403}
+```
+
+- Full suite, after the helper wait: `node scripts/test-all.mjs` → `63 passed, 3 failed, 16 s` / `Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js` / `No new failures.`
+
+### Different from the plan
+- The first suite run after Task 13 failed `cloud-import.test.js` because the second `wrangler dev` on the same port answered from the previous process, which still had `IMPORT_KEY`. The helper now waits for the port to go free. A later full suite passed.
 
 ### Questions or problems
 none
