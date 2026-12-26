@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeZipEntries } from '../src/xlsx.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -72,6 +73,14 @@ class Client {
 
   get(url) {
     return this.json('GET', url);
+  }
+
+  async download(url) {
+    const headers = { 'x-requested-with': 'fetch' };
+    if (this.cookie) headers.cookie = this.cookie;
+    const response = await fetch(`${BASE}${url}`, { headers });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return { status: response.status, buffer };
   }
 
   post(url, body = {}) {
@@ -157,6 +166,50 @@ try {
       ms: result.ms,
     });
   }
+
+  function workbookWithSheet(sheetXml) {
+    return writeZipEntries([
+      { name: '[Content_Types].xml', data: '<Types></Types>' },
+      { name: 'xl/workbook.xml', data: '<workbook></workbook>' },
+      { name: 'xl/worksheets/sheet1.xml', data: sheetXml },
+    ]);
+  }
+
+  const farCell = workbookWithSheet(
+    '<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="ZZZZZZ1"><v>1</v></c></row></sheetData></worksheet>',
+  );
+  const farPreview = await owner.post('/api/imports/employees/preview', {
+    file: farCell.toString('base64'),
+    filename: 'far.xlsx',
+  });
+  const farMessage = farPreview.body?.error?.message || '';
+  check('a cell at ZZZZZZ1 is refused', farPreview.status === 400 && /200|عمود|column/i.test(farMessage), {
+    status: farPreview.status,
+    body: farPreview.body,
+  });
+
+  const huge = workbookWithSheet(`<?xml version="1.0"?><worksheet><sheetData>${'A'.repeat(21 * 1024 * 1024)}</sheetData></worksheet>`);
+  const hugePreview = await owner.post('/api/imports/employees/preview', {
+    file: huge.toString('base64'),
+    filename: 'huge.xlsx',
+  });
+  const hugeMessage = hugePreview.body?.error?.message || '';
+  check('an oversized entry is refused', hugePreview.status === 400 && /20|MB|حجم|كبير/i.test(hugeMessage), {
+    status: hugePreview.status,
+    body: hugePreview.body,
+  });
+
+  const template = await owner.download('/api/imports/employees/template');
+  const templatePreview = await owner.post('/api/imports/employees/preview', {
+    file: template.buffer.toString('base64'),
+    filename: 'template.xlsx',
+  });
+  const templateMessage = templatePreview.body?.error?.message || '';
+  check(
+    'the template still imports',
+    template.status === 200 && (templatePreview.status === 200 || templateMessage.includes('صفوف')),
+    { download: template.status, preview: templatePreview.status, body: templatePreview.body },
+  );
 } finally {
   server.kill();
 }

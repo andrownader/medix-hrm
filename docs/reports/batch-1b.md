@@ -204,6 +204,58 @@ nothing
 ### Questions or problems
 none
 
+## F7: Excel reader
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/limits.test.js`: refuses a sheet with a cell at `ZZZZZZ1` and a sheet entry larger than 20 MB, and still reads the employee import template.
+- `src/xlsx.js`: only the worksheet and shared strings are unpacked, each entry is capped at 20 MB, and a sheet may have at most 200 columns and 5,000 rows.
+
+### Tests
+- New test, failing first: `node tests/limits.test.js`
+
+```
+  ✗ a cell at ZZZZZZ1 is refused — {"status":400,"body":{"error":{"code":"bad_request","message":"Invalid array length","details":null}}}
+  ✗ an oversized entry is refused — {"status":400,"body":{"error":{"code":"bad_request","message":"الملف مش قالب الاستيراد: مش لاقي صف العناوين","details":null}}}
+  ✓ the template still imports
+
+Result: 7 passed, 2 failed
+```
+
+- New test, after the work: `node tests/limits.test.js`
+
+```
+  ✓ reports year 275000 gives 400 in under 100 ms
+  ✓ reports 2026-02-31 gives 400 in under 100 ms
+  ✓ leaves year 275000 gives 400 in under 100 ms
+  ✓ leaves 2026-02-31 gives 400 in under 100 ms
+  ✓ permissions year 275000 gives 400 in under 100 ms
+  ✓ permissions 2026-02-31 gives 400 in under 100 ms
+  ✓ a cell at ZZZZZZ1 is refused
+  ✓ an oversized entry is refused
+  ✓ the template still imports
+
+Result: 9 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 19 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
 ## F5: Page gate
 
 - **Status:** done
@@ -259,7 +311,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `1387f71` Revoke other sessions after password, PIN, deactivation, and archive changes.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed

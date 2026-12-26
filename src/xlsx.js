@@ -22,7 +22,23 @@ function findEndOfCentralDirectory(buf) {
   return -1;
 }
 
-export function readZipEntries(buf) {
+const MAX_ENTRY_BYTES = 20 * 1024 * 1024;
+const MAX_COLUMNS = 200;
+const MAX_ROWS = 5000;
+
+function unpackEntry(raw, method, uncompressedSize) {
+  if (uncompressedSize > MAX_ENTRY_BYTES || raw.length > MAX_ENTRY_BYTES) {
+    throw new Error('This spreadsheet entry is larger than 20 MB');
+  }
+  if (method === 0) return raw;
+  try {
+    return inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES });
+  } catch {
+    throw new Error('This spreadsheet entry is larger than 20 MB');
+  }
+}
+
+export function readZipEntries(buf, wanted = null) {
   const eocd = findEndOfCentralDirectory(buf);
   if (eocd < 0) throw new Error('Not an .xlsx file (no zip directory found)');
   const count = readUInt(buf, eocd + 10, 2);
@@ -32,17 +48,23 @@ export function readZipEntries(buf) {
     if (readUInt(buf, offset, 4) !== 0x02014b50) break;
     const method = readUInt(buf, offset + 10, 2);
     const compressedSize = readUInt(buf, offset + 20, 4);
+    const uncompressedSize = readUInt(buf, offset + 24, 4);
     const nameLength = readUInt(buf, offset + 28, 2);
     const extraLength = readUInt(buf, offset + 30, 2);
     const commentLength = readUInt(buf, offset + 32, 2);
     const localOffset = readUInt(buf, offset + 42, 4);
     const name = buf.toString('utf8', offset + 46, offset + 46 + nameLength);
-    // local header: 30 fixed bytes + name + extra, then the data
-    const localNameLength = readUInt(buf, localOffset + 26, 2);
-    const localExtraLength = readUInt(buf, localOffset + 28, 2);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const raw = buf.subarray(dataStart, dataStart + compressedSize);
-    files.set(name, method === 0 ? raw : inflateRawSync(raw));
+    const unpack = !wanted || (typeof wanted === 'function' ? wanted(name) : wanted.has(name));
+    if (unpack) {
+      // local header: 30 fixed bytes + name + extra, then the data
+      const localNameLength = readUInt(buf, localOffset + 26, 2);
+      const localExtraLength = readUInt(buf, localOffset + 28, 2);
+      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      const raw = buf.subarray(dataStart, dataStart + compressedSize);
+      files.set(name, unpackEntry(raw, method, uncompressedSize));
+    } else {
+      files.set(name, null);
+    }
     offset += 46 + nameLength + extraLength + commentLength;
   }
   return files;
@@ -82,6 +104,7 @@ function columnIndex(ref) {
   const letters = String(ref).replace(/\d+/g, '');
   let n = 0;
   for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  if (n > MAX_COLUMNS) throw new Error('This spreadsheet has more than 200 columns');
   return n - 1;
 }
 
@@ -96,14 +119,17 @@ function firstSheetPath(files) {
 
 /** Returns the first worksheet as an array of rows, each row an array of strings. */
 export function readSheet(buffer) {
-  const files = readZipEntries(buffer);
-  const sheetPath = firstSheetPath(files);
+  const listed = readZipEntries(buffer, () => false);
+  const sheetPath = firstSheetPath(listed);
   if (!sheetPath) throw new Error('No worksheet in this workbook');
+  const wanted = new Set([sheetPath, 'xl/sharedStrings.xml']);
+  const files = readZipEntries(buffer, wanted);
   const sheet = files.get(sheetPath).toString('utf8');
-  const strings = sharedStrings(files.has('xl/sharedStrings.xml') ? files.get('xl/sharedStrings.xml').toString('utf8') : null);
+  const strings = sharedStrings(files.get('xl/sharedStrings.xml') ? files.get('xl/sharedStrings.xml').toString('utf8') : null);
 
   const rows = [];
   const rowBlocks = sheet.match(/<row\b[\s\S]*?<\/row>/g) || [];
+  if (rowBlocks.length > MAX_ROWS) throw new Error('This spreadsheet has more than 5,000 rows');
   for (const rowXml of rowBlocks) {
     const cells = rowXml.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) || [];
     const row = [];
