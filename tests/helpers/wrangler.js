@@ -37,10 +37,24 @@ async function waitForHealth(base, timeoutMs = 60000) {
   throw new Error(`wrangler dev did not become healthy at ${base}`);
 }
 
+async function waitForPortFree(base, timeoutMs = 15000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      await fetch(`${base}/api/health`);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`port still busy at ${base}`);
+}
+
 /** Start `wrangler dev` on a fresh persist folder. */
 export async function startCloud({ port, vars = {} } = {}) {
   const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'medix-wrangler-'));
   const secret = vars.SESSION_SECRET || `cloud-test-session-secret-${port}-value`;
+  await waitForPortFree(`http://127.0.0.1:${port}`);
   const args = [
     'wrangler',
     'dev',
@@ -62,7 +76,11 @@ export async function startCloud({ port, vars = {} } = {}) {
   const child = spawn(process.execPath, [wranglerBin, ...args.slice(1)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...vars, SESSION_SECRET: secret },
+    env: (() => {
+      const childEnv = { ...process.env, ...vars, SESSION_SECRET: secret };
+      if (!Object.prototype.hasOwnProperty.call(vars, 'IMPORT_KEY')) delete childEnv.IMPORT_KEY;
+      return childEnv;
+    })(),
     detached: process.platform !== 'win32',
   });
 
@@ -86,7 +104,7 @@ export async function startCloud({ port, vars = {} } = {}) {
     base,
     async stop() {
       killTree(child.pid);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitForPortFree(base);
       try {
         fs.rmSync(persist, { recursive: true, force: true });
       } catch {
