@@ -550,6 +550,20 @@ export function decideApproval(db, { approvalId, user, decision, comment, onFina
   });
 }
 
+/**
+ * SQL for "the step `s` is waiting on this user", with stepIsMineParams(user).
+ * The inbox and the dashboard share it, so they can never disagree.
+ */
+export const STEP_IS_MINE = `(s.approver_employee_id = ?
+            OR (s.approver_role = ? AND (s.approver_employee_id IS NULL
+                OR s.approver_role NOT IN (${PERSONAL_SEATS.map((seat) => `'${seat}'`).join(', ')})))
+            OR (s.approver_role = 'owner' AND ? = 'super_admin')
+            OR (s.approver_employee_id IS NULL AND ? = 'super_admin'))`;
+
+export function stepIsMineParams(user) {
+  return [user.employeeId ?? -1, user.role, user.role, user.role];
+}
+
 /** Pending approvals this user can act on, with request context. */
 export function inboxFor(db, user) {
   const rows = all(
@@ -564,13 +578,9 @@ export function inboxFor(db, user) {
      JOIN departments d ON d.id = e.department_id
      LEFT JOIN shifts sh ON sh.id = s.shift_id
      WHERE ar.status = 'pending' AND s.status = 'pending'
-       AND (s.approver_employee_id = ?
-            OR (s.approver_role = ? AND (s.approver_employee_id IS NULL
-                OR s.approver_role NOT IN (${PERSONAL_SEATS.map((seat) => `'${seat}'`).join(', ')})))
-            OR (s.approver_role = 'owner' AND ? = 'super_admin')
-            OR (s.approver_employee_id IS NULL AND ? = 'super_admin'))
+       AND ${STEP_IS_MINE}
      ORDER BY ar.created_at DESC`,
-    [user.employeeId ?? -1, user.role, user.role, user.role],
+    stepIsMineParams(user),
   );
   return rows;
 }

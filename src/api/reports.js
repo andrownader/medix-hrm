@@ -526,11 +526,14 @@ export function buildReport(ctx, type) {
 
   // department / branch aggregates
   const groupCol = type === 'department' ? 'd' : 'b';
+  // A manager's totals count his own department only.
+  const own = scopeFor(ctx.db, ctx.user).departmentIds || null;
+  const marks = own ? own.map(() => '?').join(',') || 'NULL' : '';
   const rows = all(
     ctx.db,
     `SELECT ${groupCol}.id, ${groupCol}.name_ar, ${groupCol}.name_en,
             (SELECT COUNT(*) FROM employees ee WHERE ee.${type === 'department' ? 'department_id' : 'branch_id'} = ${groupCol}.id
-              AND ee.archived_at IS NULL) AS employees,
+              AND ee.archived_at IS NULL${own ? ` AND ee.department_id IN (${marks})` : ''}) AS employees,
             COUNT(ar.id) AS records,
             SUM(CASE WHEN ar.status IN ('present','late','remote') THEN 1 ELSE 0 END) AS present,
             SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
@@ -538,9 +541,11 @@ export function buildReport(ctx, type) {
             SUM(ar.late_minutes) AS late_minutes
      FROM ${type === 'department' ? 'departments d' : 'branches b'}
      LEFT JOIN employees e ON e.${type === 'department' ? 'department_id' : 'branch_id'} = ${groupCol}.id
+       ${own ? `AND e.department_id IN (${marks})` : ''}
      LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date BETWEEN ? AND ?
+     ${own && type === 'department' ? `WHERE d.id IN (${marks})` : ''}
      GROUP BY ${groupCol}.id ORDER BY ${groupCol}.id`,
-    [from, to],
+    [...(own || []), ...(own || []), from, to, ...(own && type === 'department' ? own : [])],
   ).map((r) => {
     const records = Number(r.records || 0);
     const present = Number(r.present || 0);

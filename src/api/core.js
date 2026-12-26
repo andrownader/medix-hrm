@@ -25,6 +25,7 @@ import {
   clearSessionCookie,
   unauthorized,
 } from '../http.js';
+import { STEP_IS_MINE, stepIsMineParams } from '../services/approvals.js';
 import { unreadCount } from '../services/notify.js';
 import { addDays, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
@@ -322,16 +323,13 @@ export function registerCoreRoutes(router) {
     // "Waiting for you" means the current step is actually yours: the same
     // predicate the approvals inbox uses. Counting every pending request here
     // made the dashboard say two were waiting while the inbox said none.
-    const MY_STEP = `(s.approver_employee_id = ? OR s.approver_role = ?
-         OR (s.approver_role = 'owner' AND ? = 'super_admin')
-         OR (s.approver_employee_id IS NULL AND ? = 'super_admin'))`;
-    const mineParams = [ctx.user.employeeId ?? -1, ctx.user.role, ctx.user.role, ctx.user.role];
+    const mineParams = stepIsMineParams(ctx.user);
 
     const pendingApprovals = get(
       ctx.db,
       `SELECT COUNT(*) AS c FROM approval_requests ar
        JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND ${MY_STEP}`,
+       WHERE ar.status = 'pending' AND s.status = 'pending' AND ${STEP_IS_MINE}`,
       mineParams,
     );
 
@@ -341,7 +339,7 @@ export function registerCoreRoutes(router) {
       ctx.db,
       `SELECT COUNT(*) AS c FROM approval_requests ar
        JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND NOT ${MY_STEP}`,
+       WHERE ar.status = 'pending' AND s.status = 'pending' AND NOT ${STEP_IS_MINE}`,
       mineParams,
     );
 
@@ -381,6 +379,10 @@ export function registerCoreRoutes(router) {
       scope.departmentIds ? [today, ...scope.departmentIds] : [today],
     ).map((unit) => ({ ...unit, nameAr: unit.name_ar, nameEn: unit.name_en }));
 
+    const departmentFilter = scope.departmentIds
+      ? `AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',') || 'NULL'})`
+      : '';
+
     const byBranch = all(
       ctx.db,
       `SELECT b.id, b.name_ar, b.name_en,
@@ -389,9 +391,10 @@ export function registerCoreRoutes(router) {
               COUNT(ar.id) AS total
        FROM branches b
        LEFT JOIN employees e ON e.branch_id = b.id AND e.employment_status IN ('active','probation')
+         ${departmentFilter}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
        GROUP BY b.id ORDER BY b.id`,
-      [today],
+      [...(scope.departmentIds || []), today],
     ).map((branch) => ({ ...branch, nameAr: branch.name_ar, nameEn: branch.name_en }));
 
     const recentActivity = all(
@@ -400,8 +403,10 @@ export function registerCoreRoutes(router) {
               e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en, e.employee_code
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
        WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL
+         ${scope.selfOnly ? 'AND e.id = ?' : departmentFilter}
        ORDER BY ar.check_in_at DESC LIMIT 8`,
-      [today],
+      // Names of who came in: a manager's own people, and only himself for finance and accounts.
+      [today, ...(scope.selfOnly ? [scope.employeeId ?? -1] : scope.departmentIds || [])],
     ).map((row) => ({
       ...row,
       firstNameAr: row.first_name_ar,
@@ -418,7 +423,7 @@ export function registerCoreRoutes(router) {
        JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
        JOIN employees e ON e.id = ar.requester_employee_id
        WHERE ar.status = 'pending' AND s.status = 'pending'
-         AND ${MY_STEP}
+         AND ${STEP_IS_MINE}
        ORDER BY ar.created_at DESC LIMIT 5`,
       mineParams,
     ).map((row) => ({

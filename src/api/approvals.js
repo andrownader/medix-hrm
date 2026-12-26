@@ -1,3 +1,4 @@
+import { can } from '../auth.js';
 import { all, get, run, getSetting, companyTimezone } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
 import { permissionCoverForLate } from '../services/attendance.js';
@@ -57,6 +58,11 @@ export function registerApprovalRoutes(router) {
     } else if (scope.departmentIds) {
       filters.push(`e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`);
       params.push(...scope.departmentIds);
+      // A loan is between the employee and the money seats; its title carries the amount.
+      if (!can(ctx.user, 'loans.view_all')) {
+        filters.push("(ar.request_type <> 'loan' OR ar.requester_employee_id = ?)");
+        params.push(ctx.user.employeeId ?? -1);
+      }
     }
     const items = all(
       ctx.db,
