@@ -208,7 +208,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `ae7c345` Refuse API paths that contain a double slash before routing.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -245,6 +245,69 @@ Result: 10 passed, 0 failed
 
 ```
 65 passed, 3 failed, 28 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F6: Sessions
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/access-rules.test.js`: opens two sessions and checks the second one is refused after a password change, a PIN change, a password reset, a PIN reset, deactivation and archive.
+- `src/auth.js`: `revokeSessions` ends every open session for an account, optionally keeping the current one. Wrong current passwords and PINs count toward the same lockout as a failed sign-in.
+- `src/api/core.js`, `src/api/users.js`, `src/api/employees.js`: those events call `revokeSessions`. A PIN change keeps the current session.
+
+### Tests
+- New test, failing first: `node tests/access-rules.test.js`
+
+```
+  ✗ a second session gets 401 after a password change — {"changed":200,"second":200}
+  ✗ a second session gets 401 after a PIN change — {"changed":200,"kept":200,"second":200,"code":"EMP-0052"}
+  ✗ a second session gets 401 after a password reset — {"reset":200,"second":200,"created":200,"id":14}
+  ✗ a second session gets 401 after a PIN reset — {"reset":200,"second":200}
+  ✓ a second session gets 401 after deactivation
+  ✓ a second session gets 401 after archive
+
+Result: 12 passed, 4 failed
+```
+
+- New test, after the work: `node tests/access-rules.test.js`
+
+```
+  ✓ HR sending a role gets an employee
+  ✓ HR gets 403 on the owner PIN route
+  ✓ HR gets 403 on the owner active route
+  ✓ HR gets 403 on the owner archive route
+  ✓ the three named printer accounts are created
+  ✓ the three named accounts still print
+  ✓ a new employee with such an email is refused
+  ✓ another department's manager gets 403 and an empty inbox
+  ✓ the named one signs
+  ✓ with a page unticked, both /api/employees and /api//employees are refused
+  ✓ a second session gets 401 after a password change
+  ✓ a second session gets 401 after a PIN change
+  ✓ a second session gets 401 after a password reset
+  ✓ a second session gets 401 after a PIN reset
+  ✓ a second session gets 401 after deactivation
+  ✓ a second session gets 401 after archive
+
+Result: 16 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+65 passed, 3 failed, 45 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```

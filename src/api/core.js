@@ -7,7 +7,9 @@ import {
   hashPassword,
   hashPin,
   isValidPin,
+  recordFailedAttempt,
   revokeSession,
+  revokeSessions,
   verifyPassword,
   verifyPin,
   SESSION_COOKIE,
@@ -127,7 +129,10 @@ export function registerCoreRoutes(router) {
     }
     const row = get(ctx.db, 'SELECT * FROM users WHERE id = ?', [ctx.user.id]);
     if (!row?.pin_hash) throw badRequest('This account has no PIN');
-    if (!verifyPin(currentPin, row.pin_hash)) throw unauthorized('The current PIN is wrong');
+    if (!verifyPin(currentPin, row.pin_hash)) {
+      recordFailedAttempt(ctx.db, row.id);
+      throw unauthorized('The current PIN is wrong');
+    }
     if (currentPin === newPin) throw badRequest('Choose a PIN different from the current one');
     run(
       ctx.db,
@@ -135,6 +140,7 @@ export function registerCoreRoutes(router) {
               failed_attempts = 0, locked_until = NULL WHERE id = ?`,
       [hashPin(newPin), row.id],
     );
+    revokeSessions(ctx.db, row.id, ctx.token);
     return { ok: true };
   });
 
@@ -176,7 +182,10 @@ export function registerCoreRoutes(router) {
       throw badRequest(`Password must be at least ${minLength} characters`);
     }
     const row = get(ctx.db, 'SELECT password_hash, must_change_password FROM users WHERE id = ?', [ctx.user.id]);
-    if (!verifyPassword(currentPassword, row.password_hash)) throw badRequest('Current password is incorrect');
+    if (!verifyPassword(currentPassword, row.password_hash)) {
+      recordFailedAttempt(ctx.db, ctx.user.id);
+      throw badRequest('Current password is incorrect');
+    }
     if (String(newPassword) === String(currentPassword)) {
       throw badRequest('Choose a password different from the current one');
     }
@@ -185,6 +194,7 @@ export function registerCoreRoutes(router) {
       'UPDATE users SET password_hash = ?, must_change_password = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?',
       [hashPassword(newPassword), ctx.user.id],
     );
+    revokeSessions(ctx.db, ctx.user.id);
     return { ok: true };
   });
 

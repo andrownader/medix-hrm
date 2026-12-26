@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { all, get, run } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
-import { hashPassword } from '../auth.js';
+import { hashPassword, revokeSessions } from '../auth.js';
 import { PAGES, PAGE_KEYS, defaultPagesForRole, pagesForPermissions } from '../pages.js';
 import { employeeEmailProblem } from '../payslip-access.js';
 
@@ -312,6 +312,7 @@ export function registerUserRoutes(router) {
               locked_until = NULL WHERE id = ?`,
       [hashPassword(password), row.id],
     );
+    revokeSessions(ctx.db, row.id);
     run(
       ctx.db,
       `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
@@ -393,6 +394,7 @@ export function registerUserRoutes(router) {
       }
       if (!active && Number(ctx.user.id) === Number(row.id)) throw conflict('ما ينفعش تقفل حسابك أنت');
       run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [active, row.id]);
+      if (!active) revokeSessions(ctx.db, row.id);
       changes.is_active = Boolean(active);
     }
 
@@ -430,6 +432,7 @@ export function registerUserRoutes(router) {
         'UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?',
         [hashPassword(password), row.id],
       );
+      revokeSessions(ctx.db, row.id);
       changes.password = 'changed';
     }
 

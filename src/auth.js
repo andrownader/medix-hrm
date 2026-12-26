@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { defaultPagesForRole, pagesForPermissions } from './pages.js';
-import { all, get, run } from './db.js';
+import { all, get, getSetting, run } from './db.js';
 import { config, sessionSecret } from './config.js';
 
 const SCRYPT_KEYLEN = 64;
@@ -95,6 +95,35 @@ export function revokeSession(db, token) {
   if (!token) return;
   run(db, 'UPDATE sessions SET revoked_at = datetime(\'now\') WHERE token_hash = ? AND revoked_at IS NULL', [
     hashToken(token),
+  ]);
+}
+
+/** Ends every open session for this account, optionally keeping the current one. */
+export function revokeSessions(db, userId, exceptToken) {
+  if (!userId) return;
+  if (exceptToken) {
+    run(
+      db,
+      `UPDATE sessions SET revoked_at = datetime('now')
+       WHERE user_id = ? AND revoked_at IS NULL AND token_hash <> ?`,
+      [userId, hashToken(exceptToken)],
+    );
+    return;
+  }
+  run(db, `UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL`, [userId]);
+}
+
+/** Counts a wrong current password or PIN the same way a failed sign-in is counted. */
+export function recordFailedAttempt(db, userId) {
+  const user = get(db, 'SELECT failed_attempts FROM users WHERE id = ?', [userId]);
+  if (!user) return;
+  const maxAttempts = Number(getSetting(db, 'security.max_failed_logins', 5));
+  const attempts = Number(user.failed_attempts || 0) + 1;
+  const lockedUntil = attempts >= maxAttempts ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+  run(db, 'UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?', [
+    lockedUntil ? 0 : attempts,
+    lockedUntil,
+    userId,
   ]);
 }
 

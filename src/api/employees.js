@@ -12,7 +12,7 @@ import {
   shapeDocument,
 } from '../documents.js';
 import { requirePerm, scopeFor } from './core.js';
-import { can, generatePin, hashPassword, hashPin, isValidPin, temporaryPassword } from '../auth.js';
+import { can, generatePin, hashPassword, hashPin, isValidPin, revokeSessions, temporaryPassword } from '../auth.js';
 import { LEAVE_TYPES } from '../leave-types.js';
 import { config } from '../config.js';
 import { currentEmployee } from './attendance.js';
@@ -591,6 +591,7 @@ export function registerEmployeeRoutes(router) {
                 pin_updated_at = datetime('now') WHERE id = ?`,
         [hashPin(pin), user.id],
       );
+      revokeSessions(ctx.db, user.id);
     }
 
     run(
@@ -619,6 +620,7 @@ export function registerEmployeeRoutes(router) {
     if (user.id === ctx.user.id) throw badRequest('You cannot disable your own account');
     assertMayManageLinkedAccount(ctx, user);
     run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [body.is_active ? 1 : 0, user.id]);
+    if (!body.is_active) revokeSessions(ctx.db, user.id);
     return { ok: true, isActive: Boolean(body.is_active) };
   });
 
@@ -874,6 +876,7 @@ export function registerEmployeeRoutes(router) {
       [id],
     );
     run(ctx.db, 'UPDATE users SET is_active = 0 WHERE employee_id = ?', [id]);
+    if (linked) revokeSessions(ctx.db, linked.id);
     run(
       ctx.db,
       `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)

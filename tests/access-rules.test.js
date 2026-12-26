@@ -90,6 +90,10 @@ class Client {
   login(email, password) {
     return this.post('/api/auth/login', { email, password });
   }
+
+  loginPin(employeeCode, pin) {
+    return this.post('/api/auth/login', { employee_code: employeeCode, pin });
+  }
 }
 
 for (const suffix of ['', '-wal', '-shm']) {
@@ -257,6 +261,126 @@ try {
     saved.status === 200 && plain.status >= 400 && doubled.status >= 400,
     { saved: saved.status, plain: plain.status, doubled: doubled.status },
   );
+
+  const colleagueA = new Client();
+  const colleagueB = new Client();
+  await colleagueA.login('colleague@smarthrm.local', 'Colleague@12345');
+  await colleagueB.login('colleague@smarthrm.local', 'Colleague@12345');
+  const passwordChanged = await colleagueA.post('/api/auth/change-password', {
+    currentPassword: 'Colleague@12345',
+    newPassword: 'Colleague@67890',
+  });
+  const afterPassword = await colleagueB.get('/api/auth/me');
+  check('a second session gets 401 after a password change', passwordChanged.status === 200 && afterPassword.status === 401, {
+    changed: passwordChanged.status,
+    second: afterPassword.status,
+  });
+
+  const pinPerson = await owner.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'جلسة',
+    first_name_en: 'Session',
+    last_name_en: 'Pin',
+    department_id: department.id,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    pin: '482915',
+  });
+  const pinCode = pinPerson.body?.code || pinPerson.body?.employeeCode;
+  const pinFirst = new Client();
+  await pinFirst.loginPin(pinCode, '482915');
+  await pinFirst.post('/api/auth/pin', { current_pin: '482915', new_pin: '482916' });
+  const pinA = new Client();
+  const pinB = new Client();
+  await pinA.loginPin(pinCode, '482916');
+  await pinB.loginPin(pinCode, '482916');
+  const pinChanged = await pinA.post('/api/auth/pin', { current_pin: '482916', new_pin: '482917' });
+  const pinKept = await pinA.get('/api/auth/me');
+  const pinSecond = await pinB.get('/api/auth/me');
+  check(
+    'a second session gets 401 after a PIN change',
+    pinChanged.status === 200 && pinKept.status === 200 && pinSecond.status === 401,
+    { changed: pinChanged.status, kept: pinKept.status, second: pinSecond.status, code: pinCode },
+  );
+
+  const resetPerson = await owner.post('/api/users', {
+    email: 'session.reset@smarthrm.local',
+    password: 'Reset@12345',
+    role: 'hr_manager',
+  });
+  const resetA = new Client();
+  const resetB = new Client();
+  await resetA.login('session.reset@smarthrm.local', 'Reset@12345');
+  await resetB.login('session.reset@smarthrm.local', 'Reset@12345');
+  const reset = await owner.post(`/api/users/${resetPerson.body?.user?.id || resetPerson.body?.id}/reset-password`, {});
+  const afterReset = await resetB.get('/api/auth/me');
+  check('a second session gets 401 after a password reset', reset.status === 200 && afterReset.status === 401, {
+    reset: reset.status,
+    second: afterReset.status,
+    created: resetPerson.status,
+    id: resetPerson.body?.user?.id || resetPerson.body?.id,
+  });
+
+  const pinResetA = new Client();
+  const pinResetB = new Client();
+  await pinResetA.loginPin(pinCode, '482917');
+  await pinResetB.loginPin(pinCode, '482917');
+  const pinReset = await owner.post(`/api/employees/${pinPerson.body.id}/account/pin`, { pin: '482918' });
+  const afterPinReset = await pinResetB.get('/api/auth/me');
+  check('a second session gets 401 after a PIN reset', pinReset.status === 200 && afterPinReset.status === 401, {
+    reset: pinReset.status,
+    second: afterPinReset.status,
+  });
+
+  const offPerson = await owner.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'ايقاف',
+    first_name_en: 'Session',
+    last_name_en: 'Off',
+    department_id: department.id,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    pin: '482919',
+  });
+  const offCode = offPerson.body?.code || offPerson.body?.employeeCode;
+  const offFirst = new Client();
+  await offFirst.loginPin(offCode, '482919');
+  await offFirst.post('/api/auth/pin', { current_pin: '482919', new_pin: '482920' });
+  const offA = new Client();
+  const offB = new Client();
+  await offA.loginPin(offCode, '482920');
+  await offB.loginPin(offCode, '482920');
+  const deactivated = await owner.post(`/api/employees/${offPerson.body.id}/account/active`, { is_active: false });
+  const afterOff = await offB.get('/api/auth/me');
+  check('a second session gets 401 after deactivation', deactivated.status === 200 && afterOff.status === 401, {
+    deactivated: deactivated.status,
+    second: afterOff.status,
+  });
+
+  const archivePerson = await owner.post('/api/employees', {
+    first_name_ar: 'موظف',
+    last_name_ar: 'ارشيف',
+    first_name_en: 'Session',
+    last_name_en: 'Archive',
+    department_id: department.id,
+    branch_id: 1,
+    hire_date: '2026-12-01',
+    pin: '482921',
+  });
+  const archiveCode = archivePerson.body?.code || archivePerson.body?.employeeCode;
+  const archiveFirst = new Client();
+  await archiveFirst.loginPin(archiveCode, '482921');
+  await archiveFirst.post('/api/auth/pin', { current_pin: '482921', new_pin: '482922' });
+  const archiveA = new Client();
+  const archiveB = new Client();
+  await archiveA.loginPin(archiveCode, '482922');
+  await archiveB.loginPin(archiveCode, '482922');
+  const archived = await owner.post(`/api/employees/${archivePerson.body.id}/archive`, { reason: 'session archive check' });
+  const afterArchive = await archiveB.get('/api/auth/me');
+  check('a second session gets 401 after archive', archived.status === 200 && afterArchive.status === 401, {
+    archived: archived.status,
+    second: afterArchive.status,
+  });
 } finally {
   server.kill();
 }
