@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+function DatabaseSync(...args) {
+  const mod = process.getBuiltinModule?.('node:sqlite');
+  if (!mod) throw new Error('node:sqlite is only available in Node');
+  return new mod.DatabaseSync(...args);
+}
 
 /**
  * Backups and restore for a single-file database.

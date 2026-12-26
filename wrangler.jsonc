@@ -1,0 +1,31 @@
+{
+  "name": "medix-hrm",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "HRM", "class_name": "Hrm" }]
+  },
+  "exports": {
+    "Hrm": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"],
+    "not_found_handling": "single-page-application",
+    "html_handling": "none"
+  },
+  "rules": [
+    { "type": "Data", "globs": ["**/*.ttf", "**/*.png", "**/*.xlsx"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }
+  ],
+  "vars": {
+    "NODE_ENV": "production",
+    "HRM_DEMO": "0",
+    "COOKIE_SECURE": "1",
+    "HRM_OBJECT_NAME": "main",
+    "HRM_RANDOM_TEMP_PASSWORDS": "1"
+  }
+}

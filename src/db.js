@@ -1,5 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
 import { applyMigrations } from './migrations.js';
+
+function sqlite() {
+  const mod = process.getBuiltinModule?.('node:sqlite');
+  if (!mod) throw new Error('node:sqlite is only available in Node');
+  return mod;
+}
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +30,7 @@ export function defaultDatabasePath() {
  */
 export function openDatabase(file = defaultDatabasePath()) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
+  const db = new (sqlite().DatabaseSync)(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   migrate(db);

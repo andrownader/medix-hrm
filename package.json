@@ -19,6 +19,7 @@
     "backup": "node deploy/backup.mjs",
     "backup:list": "node deploy/backup.mjs --list"
   },
-  "dependencies": {},
-  "devDependencies": {}
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
 }
