@@ -20,6 +20,36 @@ import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
 import { accountProblem, normalizeAccount } from '../bank.js';
 
+function employeeRole(db) {
+  return get(db, "SELECT id FROM roles WHERE key = 'employee'");
+}
+
+function accountRoleKey(db, userRow) {
+  return get(db, 'SELECT key FROM roles WHERE id = ?', [userRow.role_id])?.key || null;
+}
+
+function activeSuperAdmins(db, exceptUserId = null) {
+  return Number(
+    get(
+      db,
+      `SELECT COUNT(*) AS n FROM users u JOIN roles r ON r.id = u.role_id
+       WHERE r.key = 'super_admin' AND u.is_active = 1 AND (? IS NULL OR u.id <> ?)`,
+      [exceptUserId, exceptUserId],
+    )?.n || 0,
+  );
+}
+
+/** PIN, active and archive on a non-employee account are owner-only. */
+function assertMayManageLinkedAccount(ctx, userRow) {
+  if (!userRow) return;
+  const roleKey = accountRoleKey(ctx.db, userRow);
+  if (roleKey === 'employee') return;
+  if (ctx.user.role !== 'super_admin') throw forbidden();
+  if (roleKey === 'super_admin' && activeSuperAdmins(ctx.db, userRow.id) === 0) {
+    throw forbidden();
+  }
+}
+
 /** Who sees which employees, decided by permission rather than by role name. */
 function employeeScope(db, user) {
   if (can(user, 'employees.view_all')) return { all: true };
@@ -542,7 +572,7 @@ export function registerEmployeeRoutes(router) {
 
     let user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
     if (!user) {
-      const role = get(ctx.db, 'SELECT id FROM roles WHERE key = ?', [body.role || 'employee']);
+      const role = employeeRole(ctx.db);
       if (!role) throw badRequest('Unknown role');
       run(
         ctx.db,
@@ -552,6 +582,7 @@ export function registerEmployeeRoutes(router) {
       );
       user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
     } else {
+      assertMayManageLinkedAccount(ctx, user);
       run(
         ctx.db,
         `UPDATE users SET pin_hash = ?, must_change_pin = 1, failed_attempts = 0, locked_until = NULL,
@@ -584,6 +615,7 @@ export function registerEmployeeRoutes(router) {
     const user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
     if (!user) throw notFound('This employee has no account');
     if (user.id === ctx.user.id) throw badRequest('You cannot disable your own account');
+    assertMayManageLinkedAccount(ctx, user);
     run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [body.is_active ? 1 : 0, user.id]);
     return { ok: true, isActive: Boolean(body.is_active) };
   });
@@ -828,6 +860,8 @@ export function registerEmployeeRoutes(router) {
     const reason = String(body.reason || '').trim();
     if (reason.length < 5) throw badRequest('An archive reason is required');
     if (existing.id === ctx.user.employeeId) throw badRequest('You cannot archive your own record');
+    const linked = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
+    assertMayManageLinkedAccount(ctx, linked);
 
     run(
       ctx.db,
@@ -942,7 +976,7 @@ export async function createEmployeeRecord(ctx, body) {
   let userId = null;
   let issuedPin = null;
   if (body.create_user !== false) {
-    const role = get(ctx.db, 'SELECT id FROM roles WHERE key = ?', [body.role || 'employee']);
+    const role = employeeRole(ctx.db);
     if (!role) throw badRequest('Unknown role');
     const pin = body.pin ? String(body.pin).trim() : generatePin();
     if (!isValidPin(pin)) throw badRequest('The PIN must be 4 to 6 digits and not a simple sequence');
