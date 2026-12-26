@@ -137,7 +137,7 @@ A script on the development computer. The raw database is never uploaded or comm
 7. Compare row counts table by table, delete the key and the export file.
 
 ### 10. Code and deployment
-- Private GitHub repository. `data/`, the ZIP, exports and the password list are never committed.
+- GitHub repository, public by the owner's choice (2026-12-26). `data/`, the ZIP, exports and the password list are never committed.
 - Deploy with Wrangler to the customer's account. A deploy restarts the object, so a request in
   flight can fail once; deploy outside working hours.
 

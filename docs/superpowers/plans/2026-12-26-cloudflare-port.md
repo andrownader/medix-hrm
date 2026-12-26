@@ -1,7 +1,8 @@
 # MEDIX HRM on Cloudflare: Build Plan
 
 > **For the builder (Grok Build):** do the tasks in order. Each ends with a test run and a commit.
-> Stop after each task and report: what changed, the test output, and anything you did differently.
+> Stop after each task and write its report to `docs/reports/task-NN.md`, following
+> `docs/reports/TEMPLATE.md`. The standing rules are in `AGENTS.md`.
 > Claude reviews before you start the next one. Steps marked **ASK FIRST** need the owner's yes.
 
 **Goal:** run today's MEDIX HRM on Cloudflare's free plan with its current data.
@@ -53,16 +54,17 @@ into a new year (`entitlementForShift` falls back to the company default).
 
 **Files:** modify `.gitignore`, `src/pdf/font.js`.
 
-- [ ] Add to `.gitignore`: `.wrangler/`, `.dev.vars`, `export*.json`, `medix-backup-*.json`,
+- [x] Add to `.gitignore`: `.wrangler/`, `.dev.vars`, `export*.json`, `medix-backup-*.json`,
   `passwords*.csv`, `*.zip`.
-- [ ] `git init`, first commit.
-- [ ] **ASK FIRST:** create a **private** GitHub repository `medix-hrm` on the customer's account
-  and push. Say which account before creating it.
-- [ ] Run every `tests/*.test.js`. Expected: 49 pass, 5 fail (`payslip-pdf`,
+- [x] `git init`, first commit.
+- [x] **ASK FIRST:** create a **private** GitHub repository `medix-hrm` on the customer's account
+  and push. Say which account before creating it. (Made public by the owner on 2026-12-26.)
+- [x] Run every `tests/*.test.js`. Expected: 49 pass, 5 fail (`payslip-pdf`,
   `approved-month-frozen`, `import-hourly`, `shift-rates`, `migration`).
-- [ ] In `payslipFont()` build the folder with `fileURLToPath(import.meta.url)` instead of
+- [x] In `payslipFont()` build the folder with `fileURLToPath(import.meta.url)` instead of
   `new URL(import.meta.url).pathname`.
-- [ ] Run again. Expected: 51 pass, 3 fail. Commit.
+- [x] Run again. Expected: 51 pass, 3 fail. Commit.
+- [x] Reviewed 2026-12-26: accepted. A clean checkout of `b8267b7` gives 51 pass, 3 fail.
 
 ### Task 2: Database adapter
 
