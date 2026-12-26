@@ -21,7 +21,8 @@ function keyState(request, env) {
 }
 
 async function readDump(request) {
-  const limit = 20 * 1024 * 1024;
+  // Three 7 MB documents become about 28 MB once they are base64 in the dump.
+  const limit = 50 * 1024 * 1024;
   const buffer = Buffer.from(await request.arrayBuffer());
   if (buffer.length > limit) {
     const error = new Error('body too large');

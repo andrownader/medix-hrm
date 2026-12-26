@@ -1,6 +1,6 @@
 import { all, get, run, transaction } from './db.js';
 
-const SKIP_PREFIXES = ['sqlite_', '_cf_', '__cf_'];
+const SKIP_PREFIXES = ['sqlite_', '_cf_', '__cf_', '__miniflare'];
 
 function skippedName(name, skip) {
   if (skip.includes(name)) return true;
