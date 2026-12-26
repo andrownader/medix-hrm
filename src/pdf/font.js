@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * The one font the PDF writer uses, and the Arabic shaping it needs.
@@ -258,7 +259,7 @@ let cachedFont = null;
 /** The shipped font, loaded once per process. */
 export function payslipFont() {
   if (cachedFont) return cachedFont;
-  const directory = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'assets', 'pdf');
+  const directory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'pdf');
   cachedFont = new PdfFont(directory);
   return cachedFont;
 }
