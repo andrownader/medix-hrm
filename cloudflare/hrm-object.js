@@ -5,6 +5,9 @@ import { runNodeHandler } from './node-bridge.js';
 import { CLOUD_SCHEMA, provideBundledFiles } from './files.js';
 import { handleCloudRoutes } from './routes.js';
 import { createLoginLimiter, ensureLoginFailures } from './login-limit.js';
+import { runTick } from './tick.js';
+
+const TICK_MS = 30 * 60 * 1000;
 
 function applyEnv(env) {
   for (const [key, value] of Object.entries(env)) {
@@ -28,7 +31,18 @@ export class Hrm extends DurableObject {
       ensureLoginFailures(this.db);
       this.limiter = createLoginLimiter(this.db);
       this.api = createApi(this.db, { setupAllowed: false });
+      if ((await ctx.storage.getAlarm()) === null) {
+        await ctx.storage.setAlarm(Date.now() + TICK_MS);
+      }
     });
+  }
+
+  async alarm() {
+    try {
+      await runTick(this.db);
+    } finally {
+      await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+    }
   }
 
   async fetch(request) {
