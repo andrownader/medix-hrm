@@ -52,7 +52,7 @@ none
 
 - **Status:** done
 - **Date:** 2026-12-26
-- **Commits:** pending
+- **Commits:** `4aabde7` Match payslip printers on staff usernames and refuse employee emails that copy a login name.
 - **Pushed:** no. The batch asks to push at the end.
 
 ### What changed
@@ -90,6 +90,57 @@ Result: 7 passed, 0 failed
 
 ```
 64 passed, 3 failed, 26 s
+Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
+No new failures.
+```
+
+### Different from the plan
+nothing
+
+### Questions or problems
+none
+
+## F3: Approval seat
+
+- **Status:** done
+- **Date:** 2026-12-26
+- **Commits:** pending
+- **Pushed:** no. The batch asks to push at the end.
+
+### What changed
+- `tests/access-rules.test.js`: raises a permission request, then checks that another department's manager is refused and does not see it, and that the named manager can sign.
+- `src/services/approvals.js`: when a step names a person, only that person may decide it or see it in the inbox. Unnamed account seats keep the existing role and empty-seat cover rules.
+
+### Tests
+- New test, failing first: `node tests/access-rules.test.js`
+
+```
+  ✗ another department's manager gets 403 and an empty inbox — {"status":200,"inbox":[3],"approvalId":3,"permission":200}
+  ✗ the named one signs — {"status":403,"body":{"error":{"code":"forbidden","message":"You are not the approver for this step","details":null}}}
+
+Result: 7 passed, 2 failed
+```
+
+- New test, after the work: `node tests/access-rules.test.js`
+
+```
+  ✓ HR sending a role gets an employee
+  ✓ HR gets 403 on the owner PIN route
+  ✓ HR gets 403 on the owner active route
+  ✓ HR gets 403 on the owner archive route
+  ✓ the three named printer accounts are created
+  ✓ the three named accounts still print
+  ✓ a new employee with such an email is refused
+  ✓ another department's manager gets 403 and an empty inbox
+  ✓ the named one signs
+
+Result: 9 passed, 0 failed
+```
+
+- Full suite: `node scripts/test-all.mjs`
+
+```
+64 passed, 3 failed, 48 s
 Failing: import-hourly.test.js, migration.test.js, shift-rates.test.js
 No new failures.
 ```

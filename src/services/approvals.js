@@ -414,7 +414,9 @@ export function canDecide(db, user, approval) {
   ) {
     return false;
   }
-  if (current.approver_employee_id && current.approver_employee_id === user.employeeId) return true;
+  if (current.approver_employee_id) {
+    return Number(current.approver_employee_id) === Number(user.employeeId);
+  }
   // A step held by a role is decided by somebody who actually holds that role.
   // The owner's seat is the super_admin one, which is why the owner signs as an
   // admin account.
@@ -554,8 +556,8 @@ export function inboxFor(db, user) {
      LEFT JOIN shifts sh ON sh.id = s.shift_id
      WHERE ar.status = 'pending' AND s.status = 'pending'
        AND (s.approver_employee_id = ?
-            OR s.approver_role = ?
-            OR (s.approver_role = 'owner' AND ? = 'super_admin')
+            OR (s.approver_employee_id IS NULL AND s.approver_role = ?)
+            OR (s.approver_employee_id IS NULL AND s.approver_role = 'owner' AND ? = 'super_admin')
             OR (s.approver_employee_id IS NULL AND ? = 'super_admin'))
      ORDER BY ar.created_at DESC`,
     [user.employeeId ?? -1, user.role, user.role, user.role],

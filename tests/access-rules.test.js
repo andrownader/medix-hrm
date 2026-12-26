@@ -215,6 +215,34 @@ try {
     usernameEmail: usernameEmail.status,
     bareEmail: bareEmail.status,
   });
+
+  const employee = new Client();
+  await employee.login('employee@smarthrm.local', 'Employee@12345');
+  const permission = await employee.post('/api/permission-requests', {
+    kind: 'late_arrival',
+    request_date: '2026-12-16',
+    minutes: 20,
+    reason: 'named seat check',
+  });
+  const approvalId = permission.body?.approvalRequestId;
+  const otherManager = new Client();
+  const namedManager = new Client();
+  await otherManager.login('finance.manager@smarthrm.local', 'Manager@12345');
+  await namedManager.login('manager@smarthrm.local', 'Manager@12345');
+  const otherInbox = await otherManager.get('/api/approvals/inbox');
+  const otherIds = (otherInbox.body.items || []).map((item) => item.id);
+  const otherDecide = approvalId
+    ? await otherManager.post(`/api/approvals/${approvalId}/decide`, { decision: 'approve' })
+    : { status: 0 };
+  check(
+    "another department's manager gets 403 and an empty inbox",
+    otherDecide.status === 403 && !otherIds.includes(approvalId),
+    { status: otherDecide.status, inbox: otherIds, approvalId, permission: permission.status },
+  );
+  const namedDecide = approvalId
+    ? await namedManager.post(`/api/approvals/${approvalId}/decide`, { decision: 'approve' })
+    : { status: 0 };
+  check('the named one signs', namedDecide.status === 200, { status: namedDecide.status, body: namedDecide.body });
 } finally {
   server.kill();
 }
