@@ -1,7 +1,7 @@
 import { api, setSetupRequiredHandler, setUnauthorizedHandler } from './api.js';
 import i18n from './i18n.js';
 import { h, clear, icon, avatar, toast, brandMark } from './ui.js';
-import { renderLogin, renderPinChange, renderPasswordChange } from './views/login.js';
+import { renderLogin, renderPasswordChange } from './views/login.js';
 import { renderSetup } from './views/setup.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderMyAttendance, renderAttendanceRecords } from './views/attendance.js';
@@ -760,23 +760,17 @@ async function boot() {
     state.unread = me.unread;
     if (me.user.theme) applyTheme(me.user.theme);
     if (me.user.locale) i18n.setLang(me.user.locale);
-    if (me.user.mustChangePin) {
-      showPinChange(me.user);
-      document.getElementById('boot')?.classList.add('done');
-      setTimeout(() => document.getElementById('boot')?.remove(), 400);
-      return;
-    }
-    if (me.user.mustChangePassword) {
-      showPasswordChange(me.user);
-      document.getElementById('boot')?.classList.add('done');
-      setTimeout(() => document.getElementById('boot')?.remove(), 400);
-      return;
+    // A temporary password or PIN only opens the page that replaces it. Leaving that
+    // page unfinished ends the sign-in, so a refresh starts from the sign-in page.
+    if (me.user.mustChangePin || me.user.mustChangePassword) {
+      await api.logout();
+      throw new Error('unfinished sign-in');
     }
     state.meta = await api.meta();
     await refreshCounts();
     showApp();
   } catch {
-    // No session: either a fresh install that needs setup, or an ordinary login.
+    // No finished session: either a fresh install that needs setup, or an ordinary login.
     try {
       const status = await api.setupStatus();
       if (status.required) {
@@ -843,28 +837,6 @@ async function showLogin() {
   // Do not reveal the page until the mark is decoded, so the lockup is never
   // painted as an empty box and then filled in.
   await Promise.all([...root.querySelectorAll('img')].map((img) => img.decode().catch(() => {})));
-}
-
-function showPinChange(user) {
-  const app = document.getElementById('app');
-  app.hidden = true;
-  clear(app);
-  const root = document.getElementById('login-root');
-  root.hidden = false;
-  clear(root).append(
-    renderPinChange({
-      user,
-      onSuccess: async () => {
-        state.user = { ...user, mustChangePin: false };
-        state.meta = await api.meta();
-        await refreshCounts();
-        showApp();
-      },
-      onCancel: async () => {
-        await logout();
-      },
-    }),
-  );
 }
 
 function showPasswordChange(user) {

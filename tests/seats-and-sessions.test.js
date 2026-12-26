@@ -92,6 +92,14 @@ for (let i = 0; i < 5; i += 1) {
 const locked = await call('POST', '/api/auth/change-password', { currentPassword: 'Changed@67890', newPassword: 'Another@67890' }, first.cookie);
 check('after five wrong current passwords even the right one waits', locked.status === 429, locked);
 
+// The page ends an unfinished temporary sign-in when it is refreshed; the server has to allow that.
+run(db, "UPDATE users SET must_change_password = 1, failed_attempts = 0, locked_until = NULL WHERE email = 'manager@smarthrm.local'");
+const temporary = await signIn('Changed@67890');
+check('a temporary password opens nothing but its own change', (await call('GET', '/api/dashboard', undefined, temporary.cookie)).status === 403);
+const ended = await call('POST', '/api/auth/logout', {}, temporary.cookie);
+check('an unfinished sign-in can be ended', ended.status === 200 && (await call('GET', '/api/auth/me', undefined, temporary.cookie)).status === 401);
+check('and the temporary password still works afterwards', (await signIn('Changed@67890')).status === 200);
+
 run(db, "UPDATE users SET username = 'own.name@example.com', employee_id = ? WHERE email = 'employee@smarthrm.local'", [people[2]]);
 check('an employee may keep an email equal to his own username', employeeEmailProblem(db, 'own.name@example.com', people[2]) === null);
 check('but not one equal to somebody else\'s', employeeEmailProblem(db, 'own.name@example.com', people[3]) !== null);
