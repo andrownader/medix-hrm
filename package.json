@@ -1,0 +1,24 @@
+{
+  "name": "smart-hrm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MEDIX - Arabic-first Human Resources Management System (foundation + attendance vertical slice)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "start:prod": "NODE_ENV=production node server.js",
+    "dev": "node --watch server.js",
+    "seed": "node src/seed.js --force",
+    "reset": "node src/seed.js --reset",
+    "test": "node tests/e2e.test.js",
+    "test:prod": "node tests/production.test.js",
+    "test:all": "node tests/frontend-imports.test.js && node tests/e2e.test.js && node tests/production.test.js && node tests/employee-create.test.js && node tests/employee-edit.test.js && node tests/dashboard-inbox.test.js && node tests/stuck-step.test.js && node tests/password-reset.test.js && node tests/approval-history.test.js && node tests/monthly-basis.test.js && node tests/shift-edit.test.js && node tests/department-suggestions.test.js && node tests/bulk-approvals.test.js && node tests/leave-entitlements.test.js && node tests/department-manager.test.js && node tests/substitute-chain.test.js && node tests/approval-collapse.test.js && node tests/owner-pin.test.js && node tests/settled-read.test.js && node tests/geofence-status.test.js && node tests/late-permission.test.js && node tests/shift-rates.test.js && node tests/payroll-block.test.js && node tests/department-shifts.test.js && node tests/deductions.test.js && node tests/payroll-report.test.js && node tests/run-sheet-columns.test.js && node tests/payroll-visibility.test.js && node tests/holidays.test.js && node tests/night-shift.test.js && node tests/payroll-recompute.test.js && node tests/bank-penalties.test.js && node tests/notifications.test.js && node tests/access.test.js && node tests/approval-policies.test.js && node tests/permissions.test.js && node tests/loan-chain.test.js && node tests/page-access.test.js && node tests/document-access.test.js && node tests/document-backup.test.js && node tests/document-upload.test.js && node tests/employee-roster.test.js && node tests/bank-file.test.js && node tests/employee-pages.test.js && node tests/announcements.test.js && node tests/hourly-pay.test.js && node tests/import-hourly.test.js && node tests/optional-email.test.js && node tests/leave-year-grant.test.js && node tests/payslip-pdf.test.js && node tests/account-delete.test.js && node tests/leave-cancel.test.js && node tests/approved-month-frozen.test.js",
+    "backup": "node deploy/backup.mjs",
+    "backup:list": "node deploy/backup.mjs --list"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

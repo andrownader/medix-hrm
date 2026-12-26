@@ -1,0 +1,94 @@
+/**
+ * Bilingual dictionary. Arabic is the default and the source of truth for tone;
+ * English mirrors it. Values are [arabic, english].
+ */
+import { DICT } from './dict.js';
+
+
+export const i18n = {
+  lang: localStorage.getItem('hrm.lang') || 'ar',
+
+  get dir() {
+    return this.lang === 'ar' ? 'rtl' : 'ltr';
+  },
+
+  setLang(lang) {
+    this.lang = lang === 'en' ? 'en' : 'ar';
+    localStorage.setItem('hrm.lang', this.lang);
+    document.documentElement.lang = this.lang;
+    document.documentElement.dir = this.dir;
+  },
+
+  t(key, fallback) {
+    const entry = DICT[key];
+    if (!entry) return fallback || key;
+    return this.lang === 'ar' ? entry[0] : entry[1];
+  },
+
+  /** Picks the right language from a pair of fields, e.g. {nameAr, nameEn}. */
+  pick(obj, base) {
+    if (!obj) return '';
+    const ar = obj[`${base}Ar`];
+    const en = obj[`${base}En`];
+    return this.lang === 'ar' ? ar || en || '' : en || ar || '';
+  },
+
+  fmtNumber(value, digits = 0) {
+    const locale = this.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+    return new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(Number(value || 0));
+  },
+
+  fmtDate(dateString, opts = {}) {
+    if (!dateString) return '—';
+    const date = dateString instanceof Date ? dateString : new Date(dateString);
+    const locale = this.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      ...opts,
+    }).format(date);
+  },
+
+  fmtDateTime(iso) {
+    if (!iso) return '—';
+    const locale = this.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  },
+
+  fmtTime(iso) {
+    if (!iso) return '—';
+    const locale = this.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  },
+
+  fmtDuration(minutes) {
+    const total = Number(minutes || 0);
+    const h = Math.floor(total / 60);
+    const m = Math.round(total % 60);
+    if (h === 0) return `${this.fmtNumber(m)} ${this.t('common.minutes')}`;
+    return `${this.fmtNumber(h)}:${String(m).padStart(2, '0')} ${this.t('common.hours')}`;
+  },
+
+  weekday(dateString) {
+    const date = new Date(`${dateString}T00:00:00`);
+    const locale = this.lang === 'ar' ? 'ar-EG' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(date);
+  },
+};
+
+export const t = (key, fallback) => i18n.t(key, fallback);
+export default i18n;

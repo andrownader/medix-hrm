@@ -1,0 +1,14 @@
+# Keep the image small and the build fast: only what the server needs.
+data/
+node_modules/
+.git/
+.gitignore
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+docs/
+tests/
+scripts/
+README.md
+.env
+.env.*

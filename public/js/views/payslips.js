@@ -1,0 +1,259 @@
+import { api } from '../api.js';
+import i18n from '../i18n.js';
+import { h, card, pageHead, emptyState, statusBadge, logoMark, printLetterhead, printFootline, saveBlob, toast } from '../ui.js';
+
+const t = (key, fallback) => i18n.t(key, fallback);
+
+const MONTHS_AR = [
+  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+];
+
+function period(payslip) {
+  const month = i18n.lang === 'ar' ? MONTHS_AR[payslip.periodMonth - 1] : payslip.periodMonth;
+  return `${month} ${payslip.periodYear}`;
+}
+
+function amount(value, currency) {
+  if (value == null) return t('pay.notPublished');
+  return `${i18n.fmtNumber(value)} ${currency || ''}`.trim();
+}
+
+/** One row: the item, its details or reason, and the figure (or a count). */
+function line(item, detail, value, { strong = false, muted = false } = {}) {
+  return h(
+    'tr',
+    { class: strong ? 'ps-total' : muted ? 'ps-muted' : '' },
+    h('td', { class: 'ps-item' }, item),
+    h('td', { class: 'ps-detail' }, detail || ''),
+    h('td', { class: 'ps-amount num' }, value),
+  );
+}
+
+function section(title, rows) {
+  return [
+    h('tr', { class: 'ps-section' }, h('td', { colspan: '3' }, title)),
+    ...rows,
+  ];
+}
+
+function payslipSheet(payslip, ctx) {
+  const currency = payslip.currency;
+  const shiftLabel = i18n.lang === 'ar' ? payslip.shiftAr : payslip.shiftEn;
+  const shiftLine = shiftLabel
+    ? `${shiftLabel}${payslip.shiftStart ? ` · ${payslip.shiftStart}–${payslip.shiftEnd}` : ''}`
+    : t('emp.notSet');
+
+  const monthlyBasis = payslip.payBasis === 'monthly';
+  const earnRows = [
+    line(t('pay.basis'), t(`pay.basis.${payslip.payBasis || 'per_shift'}`), ''),
+    ...(monthlyBasis
+      ? [line(t('emp.monthlySalary'), t('pay.fullMonth'), amount(payslip.monthlySalary, currency))]
+      : []),
+    line(t('emp.shiftRate'), '', amount(payslip.shiftRate, currency)),
+    line(
+      t('pay.paidShifts'),
+      `${i18n.fmtNumber(payslip.workedShifts || 0)} ${t('pay.presentShifts')} · ${i18n.fmtNumber(payslip.leaveShifts || 0)} ${t('pay.leaveShifts')}`,
+      i18n.fmtNumber(payslip.paidShifts || 0),
+    ),
+    // Public holidays are paid days, not skipped days: show the money and the count.
+    ...(Number(payslip.holidayAmount || 0) > 0
+      ? [
+          line(
+            t('pay.holidayPay'),
+            `${i18n.fmtNumber(payslip.holidayDays || 0)} ${t('pay.holidayDays')}${
+              Number(payslip.holidayWorkedDays || 0) > 0
+                ? monthlyBasis
+                  ? ` · ${i18n.fmtNumber(payslip.holidayWorkedDays)} ${t('pay.holidayWorkedMonthly')}`
+                  : ` · ${i18n.fmtNumber(payslip.holidayWorkedDays)} ${t('pay.holidayWorked')} ×2`
+                : ''
+            }`,
+            amount(payslip.holidayAmount, currency),
+          ),
+        ]
+      : []),
+    line(t('pay.gross'), '', amount(payslip.grossAmount, currency), { strong: true }),
+  ];
+
+  const attendanceRows = [
+    line(t('pay.scheduled'), '', i18n.fmtNumber(payslip.scheduledShifts || 0)),
+    line(t('pay.workedShifts'), '', i18n.fmtNumber(payslip.workedShifts || 0)),
+    line(t('pay.leaveShifts'), '', i18n.fmtNumber(payslip.leaveShifts || 0)),
+    line(t('pay.absentShifts'), '', i18n.fmtNumber(payslip.absentShifts || 0)),
+  ];
+
+  const overtimeRow = line(
+    t('pay.overtime'),
+    `${i18n.fmtNumber(payslip.overtimeHours || 0)} ${t('pay.hours')} × ${i18n.fmtNumber(payslip.shiftHourlyRate ?? payslip.hourlyRate ?? 0)} ${t('pay.perHour')} × 1`,
+    amount(payslip.overtimeAmount, currency),
+  );
+
+  const incentiveRows = [
+    overtimeRow,
+    ...((payslip.incentives || []).length
+      ? (payslip.incentives || []).map((item) =>
+          line(t('pay.incentives'), item.reasonAr || '', amount(item.amount, currency)),
+        )
+      : [line(t('pay.incentives'), t('pay.noIncentives'), amount(0, currency), { muted: true })]),
+  ];
+
+  const deductionRows = (payslip.deductions || []).filter((item) => Number(item.amount || 0) > 0).map((item) =>
+    line(i18n.lang === 'ar' ? item.labelAr : item.labelEn, i18n.lang === 'ar' ? item.reasonAr : item.reasonEn, amount(item.amount, currency)),
+  );
+
+  const table = h(
+    'table',
+    { class: 'ps-table' },
+    h(
+      'thead',
+      {},
+      h(
+        'tr',
+        {},
+        h('th', { class: 'ps-item' }, t('pay.item')),
+        h('th', { class: 'ps-detail' }, t('pay.details')),
+        h('th', { class: 'ps-amount' }, t('pay.amountShort')),
+      ),
+    ),
+    h(
+      'tbody',
+      {},
+      section(t('pay.sectionEarnings'), earnRows),
+      section(t('pay.sectionAttendance'), attendanceRows),
+      section(t('pay.sectionIncentives'), incentiveRows),
+      section(t('pay.sectionDeductions'), deductionRows),
+      ...(Number(payslip.writtenOffAmount || 0) > 0
+        ? [
+            h(
+              'tr',
+              { class: 'ps-muted' },
+              h('td', { class: 'ps-item' }, t('pay.writtenOff')),
+              h('td', { class: 'ps-detail' }, t('pay.writtenOffWhy')),
+              h('td', { class: 'ps-amount num' }, amount(payslip.writtenOffAmount, currency)),
+            ),
+          ]
+        : []),
+      h(
+        'tr',
+        { class: 'ps-net' },
+        h('td', { class: 'ps-item' }, t('pay.net')),
+        h('td', { class: 'ps-detail' }, payslip.formulaConfirmed ? '' : t('pay.notPublishedNote')),
+        h('td', { class: 'ps-amount num' }, amount(payslip.netAmount, currency)),
+      ),
+    ),
+  );
+
+  const letterhead = printLetterhead({
+    title: `${t('pay.payslip')} · ${period(payslip)}`,
+    meta: [payslip.nameAr, payslip.employeeCode],
+    user: ctx?.user,
+    company: { nameAr: payslip.companyAr, nameEn: payslip.companyEn },
+  });
+  const footline = printFootline({
+    total: { label: t('pay.net'), value: amount(payslip.netAmount, payslip.currency) },
+    user: ctx?.user,
+  });
+
+  return h(
+    'div',
+    { class: 'payslip-sheet' },
+    letterhead,
+    h(
+      'div',
+      { class: 'ps-head' },
+      h(
+        'div',
+        { class: 'ps-brand' },
+        logoMark({ size: 40 }),
+        h('div', {}, h('div', { class: 'ps-company' }, i18n.lang === 'ar' ? payslip.companyAr : payslip.companyEn)),
+      ),
+      h('div', { class: 'ps-title' }, `${t('pay.payslip')} · ${period(payslip)}`),
+    ),
+    h(
+      'div',
+      { class: 'ps-identity' },
+      h('span', {}, h('b', {}, payslip.nameAr)),
+      h('span', {}, `${t('login.code')}: ${payslip.employeeCode}`),
+      h('span', {}, `${t('common.shift')}: ${shiftLine}`),
+      h('span', {}, `${t('pay.period')}: ${period(payslip)}`),
+    ),
+    table,
+    h(
+      'div',
+      { class: 'ps-foot' },
+      h(
+        'span',
+        { class: 'ps-issued' },
+        h('img', { class: 'ps-issued-mark', src: '/assets/medix-mark-96-clean.png', alt: 'MEDIX' }),
+        h('span', {}, t('pay.printedFrom')),
+      ),
+      h(
+        'div',
+        { class: 'btn-row no-print' },
+        // The official sheet, as a file the employee keeps.
+        h(
+          'button',
+          {
+            class: 'btn primary sm',
+            type: 'button',
+            onclick: async () => {
+              try {
+                const { blob, filename } = await api.payslipPdf(payslip.id);
+                saveBlob(blob, filename);
+                toast(t('pay.payslipSaved', 'القسيمة نزلت على جهازك'), 'success');
+              } catch (error) {
+                toast(error.message || t('err.generic'), 'error', 5000);
+              }
+            },
+          },
+          t('pay.downloadPdf', 'تنزيل PDF'),
+        ),
+        h('button', { class: 'btn ghost sm no-print', onclick: () => window.print() }, t('common.print')),
+      ),
+    ),
+    footline,
+  );
+}
+
+export async function renderMyPayslips(ctx) {
+  const data = await api.get('/api/payroll/my-payslips');
+  const items = data.items || [];
+
+  const list = card({
+    title: t('pay.myPayslips'),
+    body: items.length
+      ? h(
+          'div',
+          { class: 'grid', style: { gap: '10px' } },
+          items.map((payslip) =>
+            h(
+              'div',
+              { class: 'bar-row', style: { alignItems: 'center' } },
+              h('span', { class: 'bar-label' }, period(payslip)),
+              statusBadge(payslip.status === 'paid' ? 'paid' : 'approved'),
+              h('span', { class: 'bar-value num' }, amount(payslip.netAmount, payslip.currency)),
+              h(
+                'button',
+                {
+                  class: 'btn ghost sm no-print',
+                  onclick: () => {
+                    document.getElementById('payslip-sheet').replaceChildren(payslipSheet(payslip, ctx));
+                  },
+                },
+                t('common.view'),
+              ),
+            ),
+          ),
+        )
+      : emptyState(t('pay.noPayslips'), t('pay.noPayslipsHint'), 'file'),
+  });
+
+  return h(
+    'div',
+    {},
+    pageHead({ title: t('pay.myPayslips'), sub: t('pay.myPayslipsSub') }),
+    data.formulaConfirmed ? null : h('div', { class: 'hint', style: { marginBlockEnd: '12px' } }, t('pay.notPublishedNote')),
+    list,
+    h('div', { id: 'payslip-sheet', style: { marginBlockStart: '16px' } }),
+  );
+}

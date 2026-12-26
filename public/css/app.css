@@ -1,0 +1,2161 @@
+/* ==========================================================================
+   MEDIX — design system
+   Arabic-first, RTL by default, light and dark themes.
+   Everything is written with CSS logical properties so the same rules work
+   in both directions without a mirrored stylesheet.
+   ========================================================================== */
+
+/* ------------------------------- tokens ---------------------------------- */
+:root {
+  color-scheme: light;
+  --navy-900: #081226;
+  --navy-800: #0a1730;
+  --navy-700: #0f2245;
+  --navy-600: #16305c;
+
+  --royal-700: #1f45d8;
+  --royal-600: #2f5bff;
+  --royal-500: #4a70ff;
+  --royal-100: #dbe4ff;
+  --royal-50: #eef2ff;
+
+  --bg: #f4f6fb;
+  --bg-soft: #eef1f8;
+  --card: #ffffff;
+  --card-2: #fbfcfe;
+  --border: #e3e8f2;
+  --border-strong: #cfd7e6;
+
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #64748b;
+  --muted-2: #94a3b8;
+
+  --success: #16a34a;
+  --success-bg: #e7f7ee;
+  --warning: #d97706;
+  --warning-bg: #fef3e2;
+  --danger: #dc2626;
+  --danger-bg: #fdeaea;
+  --info: #0284c7;
+  --info-bg: #e3f3fd;
+  --purple: #7c3aed;
+  --purple-bg: #f1e9ff;
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 2px 8px -4px rgba(15, 23, 42, 0.12);
+  --shadow: 0 12px 32px -18px rgba(15, 23, 42, 0.35);
+  --shadow-lg: 0 24px 60px -30px rgba(15, 23, 42, 0.45);
+
+  --sidebar-w: 264px;
+  --topbar-h: 68px;
+  --font: "Segoe UI", "Noto Sans Arabic", "Cairo", "Tajawal", "Helvetica Neue", Tahoma, system-ui, sans-serif;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+[data-theme="dark"] {
+  --bg: #070d1a;
+  --bg-soft: #0b1424;
+  --card: #0e1729;
+  --card-2: #111d33;
+  --border: #1d2a44;
+  --border-strong: #2a3a58;
+
+  --text: #e8eefb;
+  --text-2: #c3cee2;
+  --muted: #93a2bd;
+  --muted-2: #6b7a96;
+
+  --royal-50: #14224a;
+  --royal-100: #1b2f63;
+
+  --success-bg: #0d2b1c;
+  --warning-bg: #2c1f0b;
+  --danger-bg: #2c1414;
+  --info-bg: #0b2434;
+  --purple-bg: #1e1436;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 2px 10px -6px rgba(0, 0, 0, 0.6);
+  --shadow: 0 16px 40px -24px rgba(0, 0, 0, 0.8);
+  --shadow-lg: 0 30px 70px -40px rgba(0, 0, 0, 0.9);
+}
+
+/* -------------------------------- base ----------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  transition: background 0.25s var(--ease), color 0.25s var(--ease);
+}
+
+h1, h2, h3, h4, h5 {
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+h1 { font-size: 26px; }
+h2 { font-size: 20px; }
+h3 { font-size: 17px; }
+h4 { font-size: 15px; }
+
+p { margin: 0 0 12px; }
+p:last-child { margin-bottom: 0; }
+
+a {
+  color: var(--royal-600);
+  text-decoration: none;
+}
+a:hover { text-decoration: underline; }
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+
+input, select, textarea, button {
+  font-family: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--royal-500);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
+
+.num { font-variant-numeric: tabular-nums; }
+
+/* ------------------------------- boot ------------------------------------ */
+.boot {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 22px;
+  justify-items: center;
+  background: var(--bg);
+  z-index: 100;
+  transition: opacity 0.35s var(--ease);
+}
+.boot.done { opacity: 0; pointer-events: none; }
+.boot-logo img { display: block; height: 58px; width: 58px; }
+.boot-logo .brand-text { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.boot-company {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-2);
+  letter-spacing: 0;
+  /* The line is always in the layout, empty until the name arrives, and its
+     line box is fixed, so filling it cannot push the lockup up or down. */
+  min-height: 18px;
+  line-height: 18px;
+}
+.boot-logo .boot-mark-dark { display: none; }
+[data-theme="dark"] .boot-logo .boot-mark-light { display: none; }
+[data-theme="dark"] .boot-logo .boot-mark-dark { display: block; }
+[data-theme="dark"] .boot-logo .brand-wordmark { color: #ffffff; }
+[data-theme="dark"] .boot-logo .brand-tagline { color: #8fb6ff; }
+.boot-logo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 800;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.boot-bar {
+  width: 180px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.boot-bar span {
+  display: block;
+  height: 100%;
+  width: 40%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--royal-600), var(--royal-500));
+  animation: bootSlide 1.1s infinite var(--ease);
+}
+@keyframes bootSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-block;
+  background: linear-gradient(140deg, var(--royal-500), var(--navy-800));
+  position: relative;
+  flex: none;
+}
+.brand-mark::after {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border-radius: 3px;
+  border: 2.5px solid rgba(255, 255, 255, 0.92);
+  border-block-start-width: 0;
+}
+
+/* -------------------------------- login ---------------------------------- */
+.login-wrap {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(900px 500px at 100% 0%, rgba(47, 91, 255, 0.42), transparent 60%),
+    radial-gradient(700px 500px at 0% 100%, rgba(47, 91, 255, 0.2), transparent 55%),
+    linear-gradient(160deg, var(--navy-800), var(--navy-900));
+}
+/* The mark as page texture, sitting behind the card: the frosted card picks it
+   up through the blur, and it still textures the navy around the card. It is
+   anchored to the card column, so it follows the card when the page mirrors. */
+.login-main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url('/assets/medix-watermark.png') center / min(1000px, 190%) no-repeat;
+  opacity: 0.1;
+  filter: blur(1.5px);
+  pointer-events: none;
+  z-index: 0;
+}
+/* The language switch sits in the page corner over the card column, so it is
+   reachable before anyone signs in. */
+.login-lang {
+  position: absolute;
+  inset-block-start: 20px;
+  inset-inline-end: 20px;
+  z-index: 3;
+}
+.login-lang .lang-toggle {
+  background: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.75);
+}
+.login-lang .lang-toggle button { min-width: 38px; }
+@media (max-width: 900px) {
+  .login-lang { inset-block-start: 14px; inset-inline-end: 14px; }
+}
+.login-aside {
+  position: relative;
+  padding: 56px;
+  color: #eaf0ff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  z-index: 1;
+}
+.login-aside > * {
+  position: relative;
+  z-index: 1;
+}
+.login-aside::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: -120px;
+  inset-block-start: -120px;
+  width: 420px;
+  height: 420px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 0 0 60px rgba(255, 255, 255, 0.03), 0 0 0 120px rgba(255, 255, 255, 0.02);
+}
+.login-aside h1 {
+  font-size: 38px;
+  line-height: 1.3;
+  margin-block: 30px 18px;
+  max-width: 500px;
+}
+.login-aside p { color: #d7e2f7; font-size: 16.5px; line-height: 1.65; max-width: 470px; }
+.login-features { display: grid; gap: 18px; margin-block-start: 40px; }
+.login-feature {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  font-size: 16px;
+  line-height: 1.55;
+  color: #eaf0ff;
+  font-weight: 500;
+}
+.login-feature .tick {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(47, 91, 255, 0.34);
+  color: #cfdcff;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 14px;
+  font-weight: 800;
+}
+.login-main {
+  display: grid;
+  place-items: center;
+  padding: 48px 24px;
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.07);
+}
+.login-foot {
+  position: absolute;
+  inset-block-end: 24px;
+  inset-inline: 0;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(234, 240, 255, 0.62);
+  letter-spacing: 0.02em;
+}
+.login-card {
+  width: min(492px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  /* Frosted glass: the navy field and the watermark read through the card,
+     while the fill stays opaque enough that every string keeps its contrast. */
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.88), rgba(238, 244, 255, 0.74));
+  -webkit-backdrop-filter: blur(34px) saturate(125%);
+  backdrop-filter: blur(34px) saturate(125%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: var(--radius-xl);
+  padding: 44px 42px 38px;
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 34px 90px -30px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  /* Fade only, no travel: the lockup has to sit in its final place from the
+     first painted frame and never slide into it. */
+  animation: fadeIn 0.35s var(--ease) both;
+}
+.login-brand .brand-lockup,
+.login-aside .brand-lockup {
+  direction: ltr; /* mark on the left of the wordmark, as on the printed lockup */
+}
+.login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-block-end: 26px;
+  padding-block-end: 22px;
+  border-block-end: 1px solid var(--border);
+}
+/* The two sign-in modes are a full sentence in both languages, so this button
+   wraps instead of running past the card edge on a phone. */
+.login-card .login-mode {
+  height: auto;
+  min-height: 40px;
+  padding: 9px 14px;
+  white-space: normal;
+  line-height: 1.35;
+  text-align: center;
+}
+.login-brand-company {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: 0;
+  text-align: center;
+}
+/* The lab's mark: smaller than the MEDIX mark above it, so the two read as a
+   hierarchy, and a fixed box so the name never shifts it. */
+.login-lab-mark {
+  height: 34px;
+  width: auto;
+  display: block;
+  flex: none;
+}
+.login-brand-company-name { display: block; }
+.login-card h2 { font-size: 27px; margin-block-end: 8px; text-align: center; }
+.login-card .sub {
+  color: var(--muted);
+  font-size: 14.5px;
+  line-height: 1.6;
+  margin-block-end: 28px;
+  text-align: center;
+}
+.login-card .input { height: 46px; font-size: 15px; }
+.login-card .field { margin-block-end: 17px; }
+.login-card .field label { font-size: 13px; margin-block-end: 7px; }
+.login-forgot {
+  display: block;
+  margin: 16px auto 0;
+  background: none;
+  border: 0;
+  padding: 4px 6px;
+  color: var(--royal-500);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.login-forgot:hover { text-decoration: underline; }
+.login-forgot-hint {
+  margin-block-start: 10px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.demo-accounts {
+  margin-block-start: 22px;
+  border-block-start: 1px dashed var(--border);
+  padding-block-start: 18px;
+}
+.demo-accounts .title {
+  font-size: 12px;
+  color: var(--muted);
+  margin-block-end: 10px;
+  font-weight: 600;
+}
+.demo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.demo-chip {
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  text-align: start;
+  font-size: 12.5px;
+  transition: all 0.15s var(--ease);
+}
+.demo-chip:hover {
+  border-color: var(--royal-500);
+  background: var(--royal-50);
+  transform: translateY(-1px);
+}
+.demo-chip b { display: block; font-size: 13px; }
+.demo-chip span { color: var(--muted); font-size: 11.5px; }
+
+/* -------------------------------- shell ---------------------------------- */
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  background: linear-gradient(180deg, var(--navy-800), var(--navy-900));
+  color: #cdd8ef;
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 40;
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.06);
+}
+.sidebar-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 20px 20px 18px;
+  color: #fff;
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+.sidebar-head .sub {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e2eaf9;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+/* The lab's own name under the product lockup, on the sign-in panel. */
+.login-company {
+  margin-block-start: 14px;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #eaf0ff;
+  letter-spacing: 0;
+}
+.sidebar-scroll {
+  overflow-y: auto;
+  padding: 6px 12px 12px;
+  flex: 1;
+}
+.nav-group { margin-block-end: 18px; }
+.nav-group-label {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #7a8db0;
+  padding: 0 10px;
+  margin-block-end: 6px;
+  font-weight: 700;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  color: #c3d0e8;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  text-align: start;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  position: relative;
+}
+.nav-item:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(47, 91, 255, 0.28), rgba(47, 91, 255, 0.08));
+  color: #fff;
+  font-weight: 600;
+}
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 8px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--royal-500);
+}
+.nav-item .ico { width: 18px; height: 18px; flex: none; opacity: 0.9; }
+.nav-item .pill {
+  margin-inline-start: auto;
+  background: var(--royal-600);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 1px 7px;
+  min-width: 20px;
+  text-align: center;
+}
+.sidebar-foot {
+  padding: 14px;
+  border-block-start: 1px solid rgba(255, 255, 255, 0.07);
+}
+/* Keeps the drawer open on a phone when the user would rather work with it
+   beside him; it only means something while the drawer can slide away. */
+.sidebar-pin {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin-block-end: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cdd8ef;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+  transition: all 0.15s var(--ease);
+}
+.sidebar-pin svg { width: 16px; height: 16px; flex: none; }
+.sidebar-pin:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
+.sidebar-pin[aria-pressed="true"] {
+  background: rgba(47, 91, 255, 0.3);
+  border-color: rgba(47, 91, 255, 0.6);
+  color: #fff;
+}
+@media (min-width: 901px) {
+  .sidebar-pin { display: none; }
+}
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.user-chip .meta { min-width: 0; }
+.user-chip .name {
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-chip .role { color: #8fa4c9; font-size: 11.5px; }
+
+.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 13px;
+  color: #fff;
+  background: linear-gradient(140deg, var(--royal-500), var(--navy-700));
+  flex: none;
+  letter-spacing: 0;
+}
+.avatar.sm { width: 28px; height: 28px; font-size: 11px; }
+.avatar.lg { width: 56px; height: 56px; font-size: 18px; }
+
+.main { min-width: 0; display: flex; flex-direction: column; }
+
+.topbar {
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-inline: 26px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-block-end: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+.topbar .page-title { font-size: 17px; font-weight: 700; }
+.topbar .page-sub { font-size: 12.5px; color: var(--muted); margin-block-start: 1px; }
+.topbar-spacer { flex: 1; }
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  position: relative;
+  transition: all 0.15s var(--ease);
+}
+.icon-btn:hover { border-color: var(--border-strong); color: var(--royal-600); transform: translateY(-1px); }
+.icon-btn .dot {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  border: 2px solid var(--card);
+}
+.icon-btn svg { width: 18px; height: 18px; }
+
+.lang-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--card);
+}
+.lang-toggle button {
+  border: 0;
+  background: transparent;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.lang-toggle button.active { background: var(--royal-600); color: #fff; }
+
+.content { padding: 26px; flex: 1; }
+.content-inner { max-width: 1440px; margin-inline: auto; }
+
+/* ------------------------------- cards ----------------------------------- */
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+}
+.card-pad { padding: 20px; }
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-block-end: 1px solid var(--border);
+}
+.card-head h3 { font-size: 15.5px; }
+.card-head .sub { font-size: 12.5px; color: var(--muted); }
+.card-head .spacer { flex: 1; }
+.card-body { padding: 18px 20px; }
+.card-body.flush { padding: 0; }
+
+.grid { display: grid; gap: 16px; }
+.grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid.kpi { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.grid.split-2-1 { grid-template-columns: 2fr 1fr; }
+.grid.split-1-2 { grid-template-columns: 1fr 2fr; }
+
+/* -------------------------------- stats ---------------------------------- */
+.stat {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 17px 18px;
+  position: relative;
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease);
+  animation: fadeUp 0.35s var(--ease) both;
+}
+.stat:hover { transform: translateY(-2px); box-shadow: var(--shadow-sm); }
+.stat-top { display: flex; align-items: center; gap: 10px; }
+.stat-label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.stat-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  margin-inline-start: auto;
+  background: var(--royal-50);
+  color: var(--royal-600);
+}
+.stat-ico svg { width: 17px; height: 17px; }
+.stat-ico.green { background: var(--success-bg); color: var(--success); }
+.stat-ico.orange { background: var(--warning-bg); color: var(--warning); }
+.stat-ico.red { background: var(--danger-bg); color: var(--danger); }
+.stat-ico.purple { background: var(--purple-bg); color: var(--purple); }
+.stat-ico.blue { background: var(--info-bg); color: var(--info); }
+.stat-value {
+  font-size: 29px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  margin-block: 10px 2px;
+  line-height: 1.1;
+}
+.stat-foot { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.stat-spark { margin-block-start: 10px; height: 30px; width: 100%; }
+
+/* ------------------------------- badges ---------------------------------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text-2);
+  white-space: nowrap;
+  line-height: 1.5;
+}
+.badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+.badge.plain::before { display: none; }
+.badge.green { background: var(--success-bg); color: var(--success); }
+.badge.orange { background: var(--warning-bg); color: var(--warning); }
+.badge.red { background: var(--danger-bg); color: var(--danger); }
+.badge.blue { background: var(--info-bg); color: var(--info); }
+.badge.purple { background: var(--purple-bg); color: var(--purple); }
+.badge.navy { background: var(--royal-50); color: var(--royal-600); }
+.badge.gray { background: var(--bg-soft); color: var(--muted); }
+
+/* --------------------------- bulk approvals ---------------------------- */
+.appr-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-block-end: 1px solid var(--line);
+  background: var(--bg-soft);
+}
+.appr-select-all { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.appr-check { width: 17px; height: 17px; accent-color: var(--royal-600); cursor: pointer; }
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  margin: 0;
+  background: var(--royal-50);
+  border-block-end: 1px solid var(--line);
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+.bulk-bar[hidden] { display: none; }
+.bulk-count { font-size: 13px; font-weight: 700; color: var(--royal-600); }
+
+/* ------------------------------- buttons --------------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 14px;
+  font-weight: 600;
+  transition: all 0.15s var(--ease);
+  white-space: nowrap;
+}
+.btn svg { width: 17px; height: 17px; }
+.btn.primary {
+  background: linear-gradient(180deg, var(--royal-500), var(--royal-600));
+  color: #fff;
+  box-shadow: 0 6px 16px -10px var(--royal-600);
+}
+.btn.primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+.btn.ghost { background: var(--card); border-color: var(--border); color: var(--text-2); }
+.btn.ghost:hover { border-color: var(--border-strong); color: var(--text); background: var(--card-2); }
+.btn.danger { background: var(--danger); color: #fff; }
+.btn.danger:hover { filter: brightness(1.05); }
+.btn.success { background: var(--success); color: #fff; }
+.btn.soft { background: var(--royal-50); color: var(--royal-600); }
+.btn.sm { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
+.btn.sm svg { width: 15px; height: 15px; }
+.btn.lg { height: 46px; padding: 0 22px; font-size: 15px; }
+.btn.block { width: 100%; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; filter: none; }
+.btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+
+/* -------------------------------- forms ---------------------------------- */
+.field { margin-block-end: 15px; }
+.field label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-block-end: 6px;
+}
+.input, .select, .textarea {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.textarea { height: auto; padding: 10px 12px; resize: vertical; min-height: 88px; line-height: 1.6; }
+.input:focus, .select:focus, .textarea:focus {
+  outline: none;
+  border-color: var(--royal-500);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--royal-500) 18%, transparent);
+}
+.input::placeholder { color: var(--muted-2); }
+.select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 18px, calc(100% - 13px) 18px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  padding-inline-end: 32px;
+}
+[dir="rtl"] .select { background-position: 13px 18px, 18px 18px; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.hint { font-size: 12px; color: var(--muted); margin-block-start: 5px; }
+.error-text { font-size: 12.5px; color: var(--danger); margin-block-start: 6px; }
+
+.toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.toolbar .input, .toolbar .select { height: 38px; width: auto; min-width: 150px; max-width: 100%; }
+.search-wrap { position: relative; flex: 1; min-width: 190px; max-width: 340px; }
+.search-wrap .input { padding-inline-start: 36px; }
+.search-wrap svg {
+  position: absolute;
+  inset-inline-start: 11px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: var(--muted-2);
+  pointer-events: none;
+}
+
+/* -------------------------------- table ---------------------------------- */
+.table-wrap { overflow-x: auto; }
+/* Pinned columns: the name and code stay put while the sheet scrolls. */
+table.table th.sticky-col,
+table.table td.sticky-col {
+  position: sticky;
+  background: var(--card);
+  z-index: 2;
+}
+table.table thead th.sticky-col { z-index: 4; background: var(--card-2); }
+table.table tbody tr:hover td.sticky-col { background: var(--card-2); }
+table.table th.sticky-col.sticky-edge,
+table.table td.sticky-col.sticky-edge {
+  border-inline-end: 1px solid var(--border);
+  /* A soft edge, so a half-scrolled column behind the pinned one reads as
+     "there is more to the left" instead of a stray clipped letter. */
+  box-shadow: -6px 0 8px -6px rgba(10, 23, 48, 0.28);
+}
+table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table.table th {
+  text-align: start;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 700;
+  padding: 11px 16px;
+  background: var(--card-2);
+  border-block-end: 1px solid var(--border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+table.table td {
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--border);
+  color: var(--text-2);
+  vertical-align: middle;
+}
+table.table tbody tr { transition: background 0.12s var(--ease); }
+table.table tbody tr:hover { background: var(--card-2); }
+table.table tbody tr:last-child td { border-block-end: 0; }
+table.table tbody tr.row-click { cursor: pointer; }
+.detail-grid { display: flex; flex-direction: column; gap: 6px; }
+.detail-row { display: flex; gap: 12px; align-items: baseline; padding-block: 4px; border-block-end: 1px solid var(--line); }
+.detail-name { min-width: 130px; color: var(--muted); font-size: 12.5px; }
+.detail-value { font-weight: 600; word-break: break-word; }
+
+/* A totals row reads as a total, not as another employee. */
+table.table tfoot td {
+  font-weight: 700;
+  color: var(--text);
+  background: var(--card-2);
+  border-block-start: 1px solid var(--border);
+  white-space: nowrap;
+}
+table.table td.strong { color: var(--text); font-weight: 600; }
+table.table td.num, table.table th.num { text-align: end; font-variant-numeric: tabular-nums; }
+.cell-user { display: flex; align-items: center; gap: 9px; }
+.cell-user .name { font-weight: 600; color: var(--text); }
+.cell-user .sub { font-size: 11.5px; color: var(--muted); }
+
+.pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-block-start: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+.pagination .spacer { flex: 1; }
+.page-btn {
+  min-width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 8px;
+}
+.page-btn.active { background: var(--royal-600); border-color: var(--royal-600); color: #fff; }
+.page-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.empty {
+  padding: 46px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.empty .icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  display: grid;
+  place-items: center;
+  margin: 0 auto 14px;
+  color: var(--muted-2);
+}
+.empty h4 { color: var(--text); margin-block-end: 4px; }
+.empty p { font-size: 13px; }
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-soft) 25%, var(--card-2) 37%, var(--bg-soft) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
+  border-radius: 8px;
+  height: 14px;
+}
+@keyframes shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
+/* ------------------------------- charts ---------------------------------- */
+.chart { width: 100%; display: block; overflow: visible; }
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+  margin-block-start: 10px;
+}
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+
+.bar-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+  margin-block-end: 13px;
+}
+.bar-label { font-size: 13px; color: var(--text-2); }
+.bar-track {
+  grid-column: 1 / -1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  overflow: hidden;
+  display: flex;
+}
+.bar-fill { height: 100%; border-radius: 999px; transition: width 0.5s var(--ease); }
+.bar-value { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* -------------------------------- tabs ----------------------------------- */
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-block-end: 1px solid var(--border);
+  padding-inline: 6px;
+  overflow-x: auto;
+}
+.tab {
+  border: 0;
+  background: transparent;
+  padding: 11px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+  border-block-end: 2px solid transparent;
+  white-space: nowrap;
+}
+.tab.active { color: var(--royal-600); border-block-end-color: var(--royal-600); }
+.tab:hover { color: var(--text); }
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--bg-soft);
+  border-radius: 10px;
+  gap: 2px;
+}
+.segmented button {
+  border: 0;
+  background: transparent;
+  padding: 6px 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.segmented button.active { background: var(--card); color: var(--text); box-shadow: var(--shadow-xs); }
+
+/* ------------------------------- modal ----------------------------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 18, 38, 0.55);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 90;
+  animation: fadeIn 0.18s var(--ease);
+}
+.modal {
+  background: var(--card);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  width: min(560px, 100%);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-lg);
+  animation: popIn 0.22s var(--ease);
+}
+.modal.wide { width: min(760px, 100%); }
+.modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 22px;
+  border-block-end: 1px solid var(--border);
+}
+.modal-head h3 { font-size: 17px; }
+.modal-head .sub { font-size: 12.5px; color: var(--muted); }
+.modal-body { padding: 20px 22px; overflow-y: auto; }
+.modal-foot {
+  padding: 15px 22px;
+  border-block-start: 1px solid var(--border);
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+/* ------------------------------- toasts ---------------------------------- */
+.toast-root {
+  position: fixed;
+  inset-block-end: 24px;
+  inset-inline: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  z-index: 95;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--navy-800);
+  color: #f2f6ff;
+  padding: 12px 18px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+  animation: toastIn 0.28s var(--ease);
+  max-width: min(520px, calc(100vw - 32px));
+}
+.toast.error { background: #8f1d1d; }
+.toast.success { background: #14532d; }
+.toast .ico { font-size: 15px; }
+
+/* ----------------------------- notifications ----------------------------- */
+.dropdown {
+  position: absolute;
+  inset-block-start: calc(100% + 10px);
+  inset-inline-end: 0;
+  width: min(380px, calc(100vw - 32px));
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  z-index: 60;
+  overflow: hidden;
+  animation: popIn 0.18s var(--ease);
+}
+.dropdown-head {
+  display: flex;
+  align-items: center;
+  padding: 13px 16px;
+  border-block-end: 1px solid var(--border);
+  font-weight: 700;
+  font-size: 14px;
+}
+.dropdown-head .spacer { flex: 1; }
+.dropdown-body { max-height: 400px; overflow-y: auto; }
+.notif {
+  display: flex;
+  gap: 11px;
+  padding: 13px 16px;
+  border-block-end: 1px solid var(--border);
+  cursor: pointer;
+}
+.notif:hover { background: var(--card-2); }
+.notif.unread { background: color-mix(in srgb, var(--royal-50) 60%, transparent); }
+.notif .ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--royal-50);
+  color: var(--royal-600);
+  flex: none;
+  font-size: 14px;
+}
+.notif .body { min-width: 0; }
+.notif .t { font-size: 13px; font-weight: 600; color: var(--text); }
+.notif .d { font-size: 12px; color: var(--muted); margin-block-start: 2px; }
+.notif .when { font-size: 11px; color: var(--muted-2); margin-block-start: 4px; }
+
+/* --------------------------- attendance view ----------------------------- */
+.punch-card {
+  background: linear-gradient(160deg, var(--navy-800), var(--navy-700));
+  color: #e9f0ff;
+  border-radius: var(--radius-xl);
+  padding: 26px;
+  position: relative;
+  overflow: hidden;
+}
+.punch-card::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: -60px;
+  inset-block-start: -60px;
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(47, 91, 255, 0.45), transparent 70%);
+}
+.punch-clock { font-size: 44px; font-weight: 750; letter-spacing: -0.02em; line-height: 1; }
+.punch-date { color: #a9bade; font-size: 13.5px; margin-block-start: 6px; }
+.punch-actions { display: flex; gap: 10px; margin-block-start: 22px; flex-wrap: wrap; }
+.punch-meta {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-block-start: 24px;
+  padding-block-start: 18px;
+  border-block-start: 1px solid rgba(255, 255, 255, 0.12);
+}
+.punch-meta .k { font-size: 11.5px; color: #93a7cd; }
+.punch-meta .v { font-size: 16px; font-weight: 700; margin-block-start: 2px; }
+
+.timeline { position: relative; padding-inline-start: 22px; }
+.timeline::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 6px;
+  inset-block: 6px;
+  width: 2px;
+  background: var(--border);
+}
+.timeline-item { position: relative; padding-block-end: 16px; }
+.timeline-item::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -20px;
+  inset-block-start: 5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--card);
+  border: 2px solid var(--royal-500);
+}
+.timeline-item.ok::before { border-color: var(--success); }
+.timeline-item.warn::before { border-color: var(--warning); }
+.timeline-item .t { font-size: 13.5px; font-weight: 600; }
+.timeline-item .d { font-size: 12.5px; color: var(--muted); }
+
+.approval-item {
+  display: flex;
+  gap: 12px;
+  padding: 14px 18px;
+  border-block-end: 1px solid var(--border);
+  align-items: flex-start;
+}
+.approval-item:last-child { border-block-end: 0; }
+.approval-item .body { flex: 1; min-width: 0; }
+.approval-item .title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+.approval-item .meta { font-size: 12px; color: var(--muted); margin-block-start: 3px; }
+
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; font-size: 13.5px; }
+.kv .k { color: var(--muted); }
+.kv .v { color: var(--text); font-weight: 600; }
+
+.progress { height: 7px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; }
+.progress > span { display: block; height: 100%; background: var(--royal-600); border-radius: 999px; }
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-block: 4px 14px;
+}
+.section-title h2 { font-size: 16px; }
+.section-title .spacer { flex: 1; }
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin-block-end: 20px;
+  flex-wrap: wrap;
+}
+.page-head h1 { font-size: 23px; }
+.page-head .sub { color: var(--muted); font-size: 13.5px; margin-block-start: 3px; }
+.page-head .spacer { flex: 1; }
+
+.chip-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+/* ------------------------------- motion ---------------------------------- */
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.97) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.view-enter { animation: fadeUp 0.3s var(--ease); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ----------------------------- responsive -------------------------------- */
+.sidebar-scrim { display: none; }
+
+@media (max-width: 1080px) {
+  .login-wrap { grid-template-columns: 1fr; }
+  .login-aside { display: none; }
+  .login-main { padding: 28px 16px; border-inline-start: 0; }
+  .login-card { padding: 30px 20px 26px; }
+  .login-card h2 { font-size: 24px; }
+  .login-card .btn { font-size: 13px; }
+  .login-foot { inset-block-end: 14px; font-size: 11.5px; }
+  .grid.split-2-1, .grid.split-1-2 { grid-template-columns: 1fr; }
+  .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) {
+  .shell { grid-template-columns: 1fr; }
+  .sidebar {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: var(--sidebar-w);
+    transform: translateX(-100%);
+    transition: transform 0.25s var(--ease);
+    box-shadow: var(--shadow-lg);
+  }
+  [dir="rtl"] .sidebar { transform: translateX(100%); }
+  .sidebar.open { transform: translateX(0) !important; }
+  .sidebar-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 18, 38, 0.5);
+    z-index: 35;
+    animation: fadeIn 0.2s var(--ease);
+  }
+  /* A phone has no room for sideways overflow: whatever a wide table or a long
+     label pushes past the edge is clipped here, and the tables keep scrolling
+     inside their own wrapper. Without this the page itself scrolls a strip of
+     the off-canvas sidebar into view. */
+  .content { padding: 18px 16px; overflow-x: clip; }
+  .topbar { padding-inline: 16px; }
+  .grid.cols-3 { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 620px) {
+  /* A phone topbar has to fit: the fixed 240px employee search pushed the
+     language switch and the bell off the right edge, so the ع/EN buttons could
+     not be tapped at all. The search takes what is left, the buttons never
+     shrink. */
+  .topbar { gap: 8px; padding-inline: 10px; }
+  .topbar > div:first-of-type { min-width: 0; flex: 0 1 auto; }
+  .topbar .page-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar .search-box { flex: 1 1 60px; min-width: 0; }
+  .topbar .search-box .search-input { width: 100%; min-width: 0; }
+  .topbar .lang-toggle,
+  .topbar .icon-btn { flex: 0 0 auto; }
+  .toolbar { gap: 8px; }
+  .toolbar > .input,
+  .toolbar > .select,
+  .toolbar > .search-wrap {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .grid.cols-4, .grid.cols-2 { grid-template-columns: 1fr; }
+  .field-row { grid-template-columns: 1fr; }
+  .page-head h1 { font-size: 20px; }
+  .punch-clock { font-size: 36px; }
+  .punch-meta { grid-template-columns: 1fr 1fr; }
+  .demo-grid { grid-template-columns: 1fr; }
+  .topbar .page-title { font-size: 15px; }
+  .topbar .page-sub { display: none; }
+}
+
+/* -------------------------------- print ---------------------------------- */
+@media print {
+  .sidebar, .topbar, .no-print, .toast-root, .sidebar-scrim { display: none !important; }
+  /* Paper has no buttons: a printed page is a document, not a screen. */
+  .btn, .btn-row, .icon-btn, .pagination, .tabs, .toolbar { display: none !important; }
+  .shell { grid-template-columns: 1fr; }
+  body { background: #fff; }
+  .card { box-shadow: none; border-color: #ddd; break-inside: avoid; }
+  .content { padding: 0; }
+}
+
+/* ------------------------------- brand logo ------------------------------ */
+/* The logo is a JPEG with a white background: never keyed out, and never large. */
+.brand-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 1px 2px rgba(10, 23, 48, 0.18);
+}
+.brand-plain { display: inline-flex; align-items: center; }
+/* MEDIX product lockup: transparent mark + typeset wordmark (the artwork's own
+   wordmark is dark navy and would disappear on dark surfaces). */
+.brand-lockup { display: inline-flex; align-items: center; gap: 10px; line-height: 1; }
+.brand-lockup .brand-text { display: inline-flex; flex-direction: column; gap: 3px; }
+.brand-wordmark {
+  font-weight: 900;
+  /* the same tracking as the tagline, so the two lines read as one lockup;
+     the negative margin cancels the trailing tracking space that
+     letter-spacing adds after the last glyph */
+  letter-spacing: 0.26em;
+  margin-inline-end: -0.26em;
+  color: var(--navy-900, #0a1730);
+  text-transform: uppercase;
+}
+.brand-lockup.on-dark .brand-wordmark { color: #ffffff; }
+.brand-tagline {
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  margin-inline-end: -0.26em;
+  color: var(--royal-500, #3b6fe0);
+  text-transform: uppercase;
+  opacity: 0.9;
+}
+.brand-lockup.on-dark .brand-tagline { color: #8fb6ff; }
+.brand-logo { object-fit: contain; image-rendering: auto; }
+.print-only { display: none; }
+
+/* A sign-in slip prints on its own, never with the app around it. */
+.print-slip {
+  border: 1px dashed #94a3b8;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-block-start: 10px;
+  display: grid;
+  gap: 6px;
+  background: #f8fafc;
+}
+.slip-title { font-weight: 800; font-size: 13px; color: #0A1730; }
+.slip-name { font-weight: 700; font-size: 15px; }
+.slip-row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.slip-pin { font-size: 20px; letter-spacing: 4px; font-variant-numeric: tabular-nums; }
+.slip-note { font-size: 11.5px; color: #475569; }
+
+@media print {
+  /* A visible sign-in slip prints alone. Everything on the page that neither is
+     the slip nor holds it keeps its markup but is dropped from the printout, so
+     the sheet carries the slip and nothing of the screen behind it. */
+  body:has(.print-slip:not([hidden])) .sidebar,
+  body:has(.print-slip:not([hidden])) .topbar,
+  body:has(.print-slip:not([hidden])) .page-head { display: none !important; }
+  body:has(.print-slip:not([hidden])) #view *:not(.print-slip):not(.print-slip *):not(:has(.print-slip)),
+  body:has(.print-slip:not([hidden])) #view > *:not(:has(.print-slip)) {
+    display: none !important;
+  }
+  /* The card that holds the slip drops its own frame, so the sheet shows one
+     bordered slip rather than a slip inside a card inside the page. */
+  body:has(.print-slip:not([hidden])) .card {
+    border: 0 !important;
+    box-shadow: none !important;
+    background: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .print-slip {
+    border: 1px solid #0A1730;
+    background: #fff;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-slip .no-print { display: none !important; }
+  .print-only { display: block; }
+  .print-head {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 14px;
+    padding: 4px 8px 10px;
+    margin-block-end: 12px;
+    border-block-end: 2px solid #0A1730;
+  }
+  .print-company { font-weight: 800; font-size: 15px; }
+  .print-title { font-size: 12.5px; color: #475569; }
+}
+
+/* ---------------------------- payslip sheet ---------------------------- */
+.payslip-sheet {
+  background: #fff;
+  width: 100%;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 18px 20px 14px;
+  max-width: 880px;
+}
+.ps-head { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 14px; padding-block-end: 10px; border-block-end: 2px solid #0A1730; }
+.ps-brand { display: flex; align-items: center; gap: 10px; }
+.ps-company { font-weight: 800; font-size: 15px; color: #0A1730; }
+.ps-title { font-weight: 800; font-size: 14px; color: #0A1730; }
+.ps-identity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 2px 12px;
+  font-size: 13px;
+  color: #334155;
+}
+.ps-identity b { color: #0A1730; font-size: 15px; }
+.ps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ps-table thead th {
+  text-align: start;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: #64748b;
+  padding: 6px 8px;
+  border-block-end: 1px solid #cbd5e1;
+}
+.ps-table td { padding: 7px 8px; border-block-end: 1px solid #eef2f7; vertical-align: top; }
+.ps-table .ps-item { width: 30%; font-weight: 600; color: #0A1730; }
+.ps-table .ps-detail { color: #475569; }
+.ps-table .ps-amount { width: 22%; text-align: end; font-variant-numeric: tabular-nums; direction: ltr; }
+.ps-table thead .ps-amount { text-align: end; }
+.ps-section td {
+  background: #f1f5f9;
+  font-weight: 800;
+  color: #0A1730;
+  font-size: 12.5px;
+  padding: 6px 8px;
+}
+.ps-total td { font-weight: 700; background: #f8fafc; }
+.ps-muted td { color: #94a3b8; }
+.ps-net td {
+  background: #0A1730;
+  color: #fff;
+  font-weight: 800;
+  font-size: 15px;
+  padding: 10px 8px;
+}
+.ps-foot { display: flex; justify-content: space-between; align-items: center; padding-block-start: 10px; font-size: 11.5px; color: #64748b; }
+/* The MEDIX lockup sits beside the "issued from" line, at the size of that
+   line, in the navy variant so it still reads on a black-and-white print. */
+.ps-issued { display: inline-flex; align-items: center; gap: 7px; }
+.ps-issued-mark { height: 15px; width: auto; display: block; }
+
+@media print {
+  body:has(.payslip-sheet) .sidebar,
+  body:has(.payslip-sheet) .topbar,
+  body:has(.payslip-sheet) .page-head,
+  body:has(.payslip-sheet) .card { display: none !important; }
+  .payslip-sheet { border: none; max-width: none; padding: 0; }
+  /* The shared letterhead carries the logos and the title on paper, so the
+     on-screen payslip head would be a second logo on the same page. */
+  body:has(.payslip-sheet) .ps-head { display: none !important; }
+  .ps-head { break-inside: avoid; }
+  .ps-net td { background: #0A1730 !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ps-section td { background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @page { size: A4; margin: 14mm; }
+}
+
+/* ------------------- login card on glass --------------------------------
+   The card is translucent, so the greys and accents that were fine on solid
+   white are too light here. These come last on purpose: they have to beat the
+   generic .input and .btn.ghost rules, which sit later in the sheet than the
+   login block itself. */
+.login-card .sub { color: var(--text-2); }
+.login-card .login-brand { border-block-end-color: rgba(15, 23, 42, 0.14); }
+.login-card .input {
+  background: rgba(255, 255, 255, 0.92);
+  /* a 1px edge has to clear 3:1 against the card to still read as a field */
+  border-color: rgba(15, 23, 42, 0.68);
+}
+.login-card .input::placeholder { color: #4d5972; }
+.login-card .login-mode {
+  background: rgba(255, 255, 255, 0.6);
+  border-color: rgba(15, 23, 42, 0.66);
+  color: var(--text-2);
+}
+.login-card .login-forgot { color: #17318c; }
+.login-card .error-text { color: #9b1010; }
+/* White on the light end of the brand gradient only reaches 4.2:1, so the
+   login button starts one step deeper; the rest of the app keeps its gradient. */
+.login-card .btn.primary {
+  background: linear-gradient(180deg, #3f64f0, var(--royal-600));
+}
+
+/* A field the pay basis locks: dimmed, and it says why underneath. */
+.locked { opacity: 0.55; }
+.locked input,
+.locked select {
+  background: var(--bg-soft, #f2f5fa);
+  cursor: not-allowed;
+  color: var(--muted);
+}
+.lock-note { color: var(--muted); font-size: 11px; }
+
+/* --------------------------- printed letterhead ---------------------------
+   One block on every printed page: the lab's logo and name, the document's
+   title, the MEDIX mark, and who printed it. Sized for a printer, not a screen:
+   the logos are drawn at their print size, and nothing here depends on colour,
+   so a black-and-white laser still reads it. */
+.print-letterhead { display: none; }
+.print-footline { display: none; }
+@media print {
+  .print-letterhead {
+    display: block;
+    margin-block-end: 6mm;
+    color: #0A1730;
+  }
+  /* The base size for the whole lockup lives here, so every em below (the lab
+     logo included) resolves against the same 8pt and the proportions hold. */
+  .print-letterhead .plh-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8mm;
+    font-size: 8pt;
+  }
+  /* The lockup is sized from the text, not from a millimetre figure: the text
+     block sets its own font-size and the logo spans its height in em, so the two
+     keep their proportion on A4 landscape and A4 portrait alike. */
+  .print-letterhead .plh-start { display: flex; align-items: center; gap: 3mm; }
+  .print-letterhead .plh-text { line-height: 1.25; }
+  .print-letterhead .plh-lab-logo {
+    /* The logo spans the text block's own height and is centred on its middle,
+       so it keeps the same proportion however many lines the block holds. */
+    align-self: stretch;
+    height: auto;
+    width: auto;
+    max-height: 16mm;
+    flex: none;
+  }
+  .print-letterhead .plh-company { font-size: 1.5em; font-weight: 800; line-height: 1.25; }
+  .print-letterhead .plh-title { font-size: 1.3em; font-weight: 700; margin-block-start: 0.35em; }
+  .print-letterhead .plh-meta { font-size: 1em; color: #334155; margin-block-start: 0.35em; }
+  .print-letterhead .plh-end { text-align: end; display: flex; flex-direction: column; gap: 1mm; }
+  .print-letterhead .plh-lockup { display: flex; align-items: center; gap: 2mm; justify-content: flex-end; }
+  /* The other end balances the lab mark: the MEDIX mark is set at the same
+     optical weight as the lab logo, and its wordmark matches the company line. */
+  .print-letterhead .plh-medix { height: 2.55em; width: auto; display: block; }
+  .print-letterhead .plh-wordmark { font-size: 1.35em; font-weight: 900; letter-spacing: 0.18em; }
+  .print-letterhead .plh-stamp { font-size: 0.95em; color: #334155; }
+  .print-letterhead .plh-rule { border-block-start: 1.2pt solid #0A1730; margin-block-start: 3mm; }
+  .print-footline {
+    display: block;
+    margin-block-start: 4mm;
+    color: #0A1730;
+  }
+  .print-footline .plf-rule { border-block-start: 0.6pt solid #94a3b8; margin-block-end: 2mm; }
+  .print-footline .plf-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6mm; }
+  .print-footline .plf-total { font-size: 9pt; font-weight: 800; }
+  .print-footline .plf-note { font-size: 7pt; color: #475569; text-align: end; }
+}
+
+/* The run sheet is the widest table in the app: 18 columns. It prints A4
+   landscape with the header row repeated on every page, the totals row
+   repeated at the foot of every page, and nothing cut off at the edge. */
+@media print {
+  body:has(.payroll-run-sheet) {
+    page: report-landscape;
+  }
+  body:has(.payroll-run-sheet) .sidebar,
+  body:has(.payroll-run-sheet) .topbar,
+  body:has(.payroll-run-sheet) .page-head,
+  body:has(.payroll-run-sheet) .btn-row,
+  body:has(.payroll-run-sheet) .toast-root {
+    display: none !important;
+  }
+  body:has(.payroll-run-sheet) .print-only { display: block; }
+  body:has(.payroll-run-sheet) .card { box-shadow: none; border: 0; }
+  /* A 50-line sheet is taller than a page: let it break, or the whole card
+     jumps to page two and leaves the first page blank. */
+  body:has(.payroll-run-sheet) .card { break-inside: auto; }
+  body:has(.payroll-run-sheet) .card-head { display: none; }
+  body:has(.payroll-run-sheet) .table-wrap { overflow: visible !important; }
+  body:has(.payroll-run-sheet) table.table {
+    width: 100% !important;
+    font-size: 7.4pt;
+  }
+  body:has(.payroll-run-sheet) table.table th {
+    font-size: 6.6pt;
+    letter-spacing: 0;
+    padding: 3px 3px;
+    background: #eef2f8 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  body:has(.payroll-run-sheet) table.table td { padding: 2.6px 3px; }
+  /* Nothing scrolls on paper, so the pinned columns go back to being cells. */
+  body:has(.payroll-run-sheet) table.table th.sticky-col,
+  body:has(.payroll-run-sheet) table.table td.sticky-col {
+    position: static;
+    inset-inline-start: auto !important;
+  }
+  body:has(.payroll-run-sheet) table.table thead { display: table-header-group; }
+  body:has(.payroll-run-sheet) table.table tfoot { display: table-footer-group; }
+  body:has(.payroll-run-sheet) table.table tfoot td {
+    font-weight: 700;
+    background: #eef2f8 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  body:has(.payroll-run-sheet) table.table tr { break-inside: avoid; }
+  /* The blocked banner above the sheet names the same employees in words, so
+     the pill column is redundant on paper and gives the width back. */
+  body:has(.payroll-run-sheet) table.table th:last-child,
+  body:has(.payroll-run-sheet) table.table td:last-child { display: none; }
+  /* A printed sheet has no scrollbar: a table wider than the paper loses its
+     last columns (the net pay on the payroll sheet). Shrink type and padding
+     so the widest sheet fits the printable width instead. */
+  .table-wrap { overflow: visible !important; }
+  body:has(.payroll-run-sheet) table.table,
+  body:has(.report-sheet) table.table {
+    font-size: 6.2pt !important;
+    letter-spacing: 0;
+  }
+  /* Numbers must not break: "8,90 0" on a signed payroll sheet is unreadable.
+     Headers may wrap, cells stay on one line. */
+  body:has(.payroll-run-sheet) table.table td,
+  body:has(.report-sheet) table.table td {
+    white-space: nowrap;
+  }
+  /* Twenty columns do not fit A4 landscape at 6pt, so the sheet is scaled
+     down as a whole. Chrome honours zoom in print and reflows with it. */
+  body:has(.payroll-run-sheet) table.table,
+  body:has(.report-sheet) table.table {
+    zoom: 0.82;
+  }
+  body:has(.payroll-run-sheet) table.table th,
+  body:has(.payroll-run-sheet) table.table td,
+  body:has(.report-sheet) table.table th,
+  body:has(.report-sheet) table.table td {
+    padding: 1.4px 2px !important;
+  }
+  .print-sheet-head { margin-block-end: 6px; }
+  .print-sheet-head .psh-title { font-size: 13pt; font-weight: 800; color: #0A1730; }
+  .print-sheet-head .psh-meta { font-size: 8pt; color: #475569; margin-block-start: 2px; }
+  .print-sheet-foot { margin-block-start: 8px; font-size: 8.5pt; color: #0A1730; font-weight: 700; }
+  .print-sheet-foot .psf-note { font-weight: 400; color: #64748b; font-size: 7.5pt; margin-block-start: 2px; }
+}
+
+/* The payroll sheet is wide, so it prints A4 landscape and shrinks to fit
+   instead of dropping columns off the right edge. */
+@page report-landscape {
+  size: A4 landscape;
+  margin: 10mm;
+}
+
+@media print {
+  /* Every report tab is a wide table, so the whole reports view prints on the
+     landscape page; the payslip and the other single-column sheets stay portrait. */
+  body:has(.report-sheet) {
+    page: report-landscape;
+  }
+  body:has(.report-sheet) .report-sheet {
+    border: 0;
+    box-shadow: none;
+    /* A long report starts on the first page and flows on, rather than being
+       pushed whole onto page two by the card's break-inside rule. */
+    break-inside: auto;
+  }
+  /* The printed sheet is the sheet: no tabs, no page chrome, no buttons. This
+     holds for every report tab, not only the payroll one. */
+  body:has(.report-sheet) .tabs,
+  body:has(.report-sheet) .page-head,
+  body:has(.report-sheet) .toolbar {
+    display: none !important;
+  }
+  body:has(.report-sheet) .report-sheet .table-wrap {
+    overflow: visible !important;
+  }
+  body:has(.report-sheet) .report-sheet table {
+    width: 100% !important;
+    table-layout: fixed;
+    font-size: 9px;
+    page-break-inside: auto;
+  }
+  body:has(.report-sheet) .report-sheet thead {
+    display: table-header-group;
+  }
+  body:has(.report-sheet) .report-sheet th,
+  body:has(.report-sheet) .report-sheet td {
+    padding: 2px 3px !important;
+    white-space: normal;
+    word-break: break-word;
+  }
+  .report-sheet .totals-row td {
+    border-top: 2px solid #0A1730;
+    font-weight: 700;
+    background: #F4F6FA;
+  }
+}
+
+.report-sheet .totals-row td {
+  border-top: 2px solid #0A1730;
+  font-weight: 700;
+  background: #F4F6FA;
+}
+
+/* The report preview pages on screen only; a printed report carries every row. */
+.report-sheet tbody tr.page-off { display: none; }
+
+@media print {
+  .report-sheet tbody tr.page-off { display: table-row !important; }
+}
+
+/* On a laptop the payroll sheet is the widest table in the app, so it runs a
+   size smaller and pins the two money columns the owner looks at first. */
+.report-payroll .table-wrap {
+  overflow-x: auto;
+}
+.report-payroll table {
+  font-size: 12px;
+}
+.report-payroll th,
+.report-payroll td {
+  padding: 5px 6px !important;
+  white-space: nowrap;
+}
+.report-payroll th:nth-last-child(1),
+.report-payroll th:nth-last-child(2),
+.report-payroll td:nth-last-child(1),
+.report-payroll td:nth-last-child(2),
+.report-payroll tfoot td:nth-last-child(1),
+.report-payroll tfoot td:nth-last-child(2) {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #fff;
+}
+.report-payroll th:nth-last-child(2),
+.report-payroll td:nth-last-child(2) {
+  left: 62px;
+}
+.report-payroll th:nth-last-child(1),
+.report-payroll th:nth-last-child(2) {
+  background: #F7F9FC;
+}
+.report-payroll tfoot td:nth-last-child(1),
+.report-payroll tfoot td:nth-last-child(2) {
+  background: #F4F6FA;
+}
+
+/* Printing: no blank first page. The card must be allowed to split across
+   pages, and the header must not claim a page of its own. */
+@media print {
+  body:has(.report-payroll) .report-sheet,
+  body:has(.report-payroll) .report-sheet .card-body,
+  body:has(.report-payroll) .report-sheet .table-wrap {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+  body:has(.report-payroll) .print-head {
+    margin-block-end: 4mm;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  body:has(.report-payroll) .report-sheet th:nth-last-child(1),
+  body:has(.report-payroll) .report-sheet td:nth-last-child(1),
+  body:has(.report-payroll) .report-sheet th:nth-last-child(2),
+  body:has(.report-payroll) .report-sheet td:nth-last-child(2) {
+    position: static;
+  }
+}
+
+/* The disbursement block: the one number the treasury acts on. */
+.grand-total {
+  margin-block-start: 18px;
+  border: 2px solid #0A1730;
+  border-radius: 12px;
+  padding: 16px 18px;
+  background: #F7F9FC;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  justify-content: space-between;
+  break-inside: avoid;
+}
+.grand-total-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.grand-total-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0A1730;
+}
+.grand-total-value {
+  font-size: 30px;
+  font-weight: 800;
+  color: #0A1730;
+  line-height: 1.1;
+}
+.grand-total-sub {
+  font-size: 13px;
+  color: #5A6577;
+}
+.grand-total-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.grand-total-part {
+  border: 1px solid #D8DEE9;
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 130px;
+}
+.grand-total-part .label {
+  font-size: 12px;
+  color: #5A6577;
+}
+.grand-total-part .value {
+  font-size: 17px;
+  font-weight: 700;
+  color: #0A1730;
+}
+
+@media print {
+  body:has(.report-payroll) .grand-total {
+    border-width: 2px;
+    background: #fff;
+  }
+  body:has(.report-payroll) .grand-total-value {
+    font-size: 24px;
+  }
+}
+
+/* ---------------------------- global search ---------------------------- */
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.search-input {
+  width: 240px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.search-input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+.search-results {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 0;
+  min-width: 280px;
+  max-width: 380px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+  z-index: 60;
+}
+.search-results[hidden] { display: none; }
+.search-hit {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--text);
+  font-size: 13px;
+}
+.search-hit:hover { background: var(--bg-soft); }
+.search-empty { padding: 8px 9px; color: var(--muted); font-size: 13px; }
+
+@media (max-width: 720px) {
+  .search-input { width: 150px; }
+}
+
+/* ---------------------------- accounts page ---------------------------- */
+.acc-row {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--card);
+}
+.acc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.acc-identity {
+  display: grid;
+  gap: 2px;
+  margin-inline-end: auto;
+}
+.acc-identity b { font-size: 14px; }
+.acc-identity .muted { font-size: 12px; }
+.page-editor { margin-block-start: 12px; border-block-start: 1px dashed var(--border); padding-block-start: 12px; }
+.page-groups { display: grid; gap: 12px; }
+.page-group-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-block-end: 6px; }
+.page-ticks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 12px;
+}
+.page-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.page-tick input { width: 16px; height: 16px; }
+
+/* ---------------------------- name filter ---------------------------- */
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 8px;
+  color: var(--muted);
+}
+.filter-input {
+  width: 260px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.filter-input:focus { outline: none; border-color: var(--border-strong); }
+.filter-empty { padding: 8px 2px; font-size: 13px; }
+
+/* ---------------------------- document types ---------------------------- */
+.type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  cursor: pointer;
+  background: var(--card);
+}
+.type-chip input { width: 14px; height: 14px; margin: 0; }
+.type-chip:has(input:checked) {
+  border-color: var(--border-strong);
+  background: var(--bg-soft);
+  font-weight: 700;
+}
+.type-chip.restricted { color: var(--text-2); }
+.type-chip-note {
+  font-size: 11px;
+  color: var(--muted);
+}

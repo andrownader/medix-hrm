@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>بوابة الحضور</title>
+    <link rel="stylesheet" href="/css/app.css" />
+    <link rel="icon" href="/assets/medix-icon-32.png" />
+    <style>
+      body.kiosk {
+        background: #0A1730;
+        color: #fff;
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
+      }
+      .kiosk-card {
+        background: #fff;
+        color: #0A1730;
+        border-radius: 24px;
+        padding: 28px 32px 24px;
+        text-align: center;
+        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35);
+        max-width: 460px;
+        width: calc(100vw - 48px);
+      }
+      .kiosk-brand { display: flex; align-items: center; justify-content: center; gap: 12px; font-weight: 800; font-size: 20px; }
+      .kiosk-brand img { width: 44px; height: 44px; border-radius: 12px; object-fit: contain; }
+      .kiosk-branch { color: #475569; font-size: 14px; margin-block: 6px 18px; }
+      .kiosk-qr { display: grid; place-items: center; min-height: 300px; }
+      .kiosk-qr img { width: 280px; height: 280px; image-rendering: pixelated; }
+      .kiosk-hint { font-size: 14px; color: #334155; margin-block-start: 14px; }
+      .kiosk-timer { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-block-start: 16px; }
+      .kiosk-timer span { display: block; height: 100%; background: #2563eb; width: 100%; transition: width 1s linear; }
+      .kiosk-error { color: #b91c1c; font-weight: 700; }
+      .kiosk-setup { display: grid; gap: 10px; margin-block-start: 14px; }
+      .kiosk-setup[hidden] { display: none; }
+      .kiosk-setup input { padding: 10px 12px; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 15px; }
+    </style>
+  </head>
+  <body class="kiosk">
+    <div class="kiosk-card">
+      <div class="kiosk-brand">
+        <img src="/assets/medix-mark.png" alt="MEDIX" />
+        <span>MEDIX</span>
+      </div>
+      <div class="kiosk-branch" id="kiosk-branch">جارٍ التحقق من الجهاز…</div>
+      <div class="kiosk-qr" id="kiosk-qr"></div>
+      <div class="kiosk-timer"><span id="kiosk-progress"></span></div>
+      <div class="kiosk-hint" id="kiosk-hint">امسح الرمز بكاميرا هاتفك لتسجيل الحضور</div>
+      <div class="kiosk-error" id="kiosk-error" hidden></div>
+
+      <div class="kiosk-setup" id="kiosk-setup" hidden>
+        <div class="kiosk-hint">هذا الجهاز غير مصرّح بعد. اطلب من مسؤول الموارد البشرية رمز التجهيز.</div>
+        <input id="setup-secret" placeholder="رمز تجهيز الجهاز" />
+        <button class="btn primary" id="setup-save" type="button">تفعيل هذا الجهاز</button>
+      </div>
+    </div>
+    <script src="/vendor/qrcode.js"></script>
+    <script type="module" src="/js/kiosk.js"></script>
+  </body>
+</html>

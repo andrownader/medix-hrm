@@ -1,0 +1,908 @@
+import { all, get, run, getSetting, companyTimezone } from '../db.js';
+import { badRequest, conflict, forbidden, notFound } from '../http.js';
+import { requirePerm, scopeFor } from './core.js';
+import {
+  approvalReasons,
+  applyPermissionCover,
+  computeMetrics,
+  shiftWindow,
+  distanceMeters,
+  getShift,
+  isWorkingDay,
+  shiftOpenInDepartment,
+} from '../services/attendance.js';
+import { openApproval } from '../services/approvals.js';
+import { notifyEmployee } from '../services/notify.js';
+import { consumeQrToken } from '../kiosk.js';
+import { addDays, toDateString, zonedToUtc } from '../time.js';
+
+const DEFAULT_METHODS = ['gps', 'qr', 'wifi', 'web', 'fingerprint'];
+
+export function currentEmployee(db, user) {
+  if (!user?.employeeId) throw forbidden('هذا الحساب غير مرتبط بملف موظف');
+  const employee = get(
+    db,
+    `SELECT e.*, d.name_ar AS department_ar, d.name_en AS department_en,
+            b.name_ar AS branch_ar, b.name_en AS branch_en, b.latitude AS branch_lat,
+            b.longitude AS branch_lng, b.geofence_radius_m, b.wifi_ssid
+     FROM employees e
+     JOIN departments d ON d.id = e.department_id
+     JOIN branches b ON b.id = e.branch_id
+     WHERE e.id = ?`,
+    [user.employeeId],
+  );
+  if (!employee) throw notFound('Employee record not found');
+  return employee;
+}
+
+function resolveShift(db, employee) {
+  const shift = getShift(db, employee.shift_id);
+  if (shift) return shift;
+  const fallback = get(db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1');
+  if (!fallback) throw badRequest('No shifts configured for this company');
+  return fallback;
+}
+
+export function serializeRecord(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    employeeId: row.employee_id,
+    workDate: row.work_date,
+    checkInAt: row.check_in_at,
+    checkOutAt: row.check_out_at,
+    checkInMethod: row.check_in_method,
+    checkOutMethod: row.check_out_method,
+    workedMinutes: row.worked_minutes,
+    lateMinutes: row.late_minutes,
+    earlyDepartureMinutes: row.early_departure_minutes,
+    overtimeMinutes: row.overtime_minutes,
+    status: row.status,
+    approvalStatus: row.approval_status,
+    approvalRequestId: row.approval_request_id,
+    isRemote: Boolean(row.is_remote),
+    // On a public holiday: worked and took a day off instead of double pay.
+    holidaySubstitute: Boolean(row.holiday_substitute),
+    distanceMeters: row.check_in_distance_m,
+    notes: row.notes,
+  };
+}
+
+function logEvent(db, ctx, { employee, kind, occurredAt, workDate, method, lat, lng, accuracy, distance, result, reason, recordId }) {
+  run(
+    db,
+    `INSERT INTO attendance_events
+       (employee_id, kind, occurred_at, work_date, method, latitude, longitude, accuracy_m, distance_m,
+        branch_id, ip, user_agent, result, reason, attendance_record_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      employee.id, kind, occurredAt, workDate, method, lat ?? null, lng ?? null, accuracy ?? null,
+      distance ?? null, employee.branch_id, ctx.ip, ctx.userAgent, result, reason ?? null, recordId ?? null,
+    ],
+  );
+}
+
+function validateMethod(db, method) {
+  const methods = getSetting(db, 'attendance.methods', DEFAULT_METHODS);
+  if (!methods.includes(method)) {
+    throw badRequest(`Attendance method "${method}" is disabled by company policy`, { allowed: methods });
+  }
+}
+
+/**
+ * GPS is a signal, never a gate. A fix inside the branch ring is "inside", a
+ * fix outside it is flagged, and a fix that cannot be measured against anything
+ * is "unavailable" so the record never looks verified when it was not. That
+ * second case covers both a phone with no fix and a branch whose point was never
+ * set: before, a fix with no branch point came out as "inside", which claimed
+ * something the app had no way to know.
+ */
+export function geofenceFor(db, employee, body) {
+  const lat = body.latitude != null ? Number(body.latitude) : null;
+  const lng = body.longitude != null ? Number(body.longitude) : null;
+  const hasFix = Number.isFinite(lat) && Number.isFinite(lng);
+  const hasBranchPoint = employee.branch_lat != null && employee.branch_lng != null;
+  const distance =
+    hasFix && hasBranchPoint ? distanceMeters(lat, lng, employee.branch_lat, employee.branch_lng) : null;
+  const radius = Number(employee.geofence_radius_m || 400);
+  const outside = distance != null && distance > radius;
+  const locationStatus = !hasFix || !hasBranchPoint ? 'unavailable' : outside ? 'outside' : 'inside';
+  return { lat, lng, distance, radius, outside, locationStatus, hasFix, hasBranchPoint };
+}
+
+export function registerAttendanceRoutes(router) {
+  /* ---------------------- today, for the signed-in employee ---------- */
+  router.get('/api/attendance/today', (ctx) => {
+    const employee = currentEmployee(ctx.db, ctx.user);
+    const tz = companyTimezone(ctx.db);
+    const today = toDateString(new Date(), tz);
+    const shift = resolveShift(ctx.db, employee);
+    // Every record today, because a day can carry more than one shift. `record`
+    // stays the one the card shows: the latest shift of the day.
+    const todaysRecords = all(
+      ctx.db,
+      `SELECT ar.*, sh.code AS shift_code, sh.name_ar AS shift_name_ar, sh.name_en AS shift_name_en
+       FROM attendance_records ar LEFT JOIN shifts sh ON sh.id = ar.shift_id
+       WHERE ar.employee_id = ? AND ar.work_date = ? ORDER BY ar.shift_id, ar.id`,
+      [employee.id, today],
+    );
+    const record = todaysRecords.length ? todaysRecords[todaysRecords.length - 1] : null;
+    return {
+      date: today,
+      records: todaysRecords.map((row) => ({
+        ...serializeRecord(row),
+        shiftId: row.shift_id,
+        shiftAr: row.shift_name_ar,
+        shiftEn: row.shift_name_en,
+        shiftCode: row.shift_code,
+      })),
+      employee: {
+        id: employee.id,
+        nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
+        nameEn: `${employee.first_name_en} ${employee.last_name_en}`,
+        branchAr: employee.branch_ar,
+        branchEn: employee.branch_en,
+      },
+      shift: {
+        id: shift.id,
+        nameAr: shift.name_ar,
+        nameEn: shift.name_en,
+        start: shift.start_time,
+        end: shift.end_time,
+        graceMinutes: shift.grace_minutes,
+        breakMinutes: shift.break_minutes,
+      },
+      workingDay: isWorkingDay(shift, today),
+      record: serializeRecord(record),
+      canCheckIn: !record?.check_in_at,
+      canCheckOut: Boolean(record?.check_in_at) && !record?.check_out_at,
+      geofence: {
+        latitude: employee.branch_lat,
+        longitude: employee.branch_lng,
+        radiusMeters: employee.geofence_radius_m,
+        enforcement: getSetting(ctx.db, 'attendance.geofence_enforcement', 'flag'),
+      },
+      methods: getSetting(ctx.db, 'attendance.methods', DEFAULT_METHODS),
+    };
+  });
+
+  /* ------------------------------ check in --------------------------- */
+  router.post('/api/attendance/check-in', async (ctx) => {
+    requirePerm(ctx.user, 'attendance.check_self');
+    const employee = currentEmployee(ctx.db, ctx.user);
+    const body = await ctx.body();
+    const method = String(body.method || 'web');
+    validateMethod(ctx.db, method);
+
+    const tz = companyTimezone(ctx.db);
+    const now = new Date();
+    const today = toDateString(now, tz);
+    // Which shift is this check-in for? A person can work two shifts in one
+    // day, so an explicit shift wins. If he already has a record today he must
+    // say which shift this is; a genuine second tap on the same shift is caught
+    // below as an already-checked-in shift, not as a new record.
+    const todays = all(
+      ctx.db,
+      'SELECT id, shift_id, check_in_at, check_out_at, status FROM attendance_records WHERE employee_id = ? AND work_date = ?',
+      [employee.id, today],
+    );
+    let shift = null;
+    if (body.shift_id) {
+      shift = getShift(ctx.db, Number(body.shift_id));
+      if (!shift) throw badRequest('الشفت المطلوب مش موجود');
+    } else if (todays.length) {
+      const choices = all(
+        ctx.db,
+        'SELECT id, code, name_ar, name_en FROM shifts WHERE is_active = 1 ORDER BY start_time, id',
+      );
+      throw conflict('عندك سجل النهاردة بالفعل — اختار الشفت اللي بتبدأه', {
+        needsShift: true,
+        shifts: choices.map((row) => ({ id: row.id, code: row.code, nameAr: row.name_ar, nameEn: row.name_en })),
+      });
+    } else {
+      shift = resolveShift(ctx.db, employee);
+    }
+    // A shift the owner closed in this department accepts no attendance.
+    if (!shiftOpenInDepartment(ctx.db, employee.department_id, shift.id)) {
+      throw conflict('الشفت ده مقفول في قسمك، فمينفعش يتسجل عليه حضور', {
+        shiftId: shift.id,
+        shiftAr: shift.name_ar,
+        closed: true,
+      });
+    }
+    const existing = todays.find((row) => Number(row.shift_id) === Number(shift.id));
+
+    if (existing?.check_in_at) {
+      logEvent(ctx.db, ctx, {
+        employee, kind: 'check_in', occurredAt: now.toISOString(), workDate: today, method,
+        result: 'rejected', reason: 'already_checked_in', recordId: existing.id,
+      });
+      throw conflict('You have already checked in for this shift', {
+        checkInAt: existing.check_in_at,
+        shiftId: shift.id,
+        shiftAr: shift.name_ar,
+      });
+    }
+    if (existing?.status === 'on_leave') {
+      throw conflict('You are on approved leave today');
+    }
+
+    // The double-tap window guards the SAME shift. A real second shift minutes
+    // after the first is not a double tap, so it is allowed through.
+    const duplicateWindow = Number(getSetting(ctx.db, 'attendance.duplicate_window_minutes', 2));
+    const recent = get(
+      ctx.db,
+      `SELECT ae.id, ar.shift_id
+       FROM attendance_events ae
+       LEFT JOIN attendance_records ar ON ar.id = ae.attendance_record_id
+       WHERE ae.employee_id = ? AND ae.kind = 'check_in' AND ae.result = 'accepted' AND ae.occurred_at >= ?
+       ORDER BY ae.occurred_at DESC LIMIT 1`,
+      [employee.id, new Date(now.getTime() - duplicateWindow * 60000).toISOString()],
+    );
+    if (recent && Number(recent.shift_id) === Number(shift.id)) {
+      throw conflict('A check-in was just recorded, please wait a moment');
+    }
+
+    const geo = geofenceFor(ctx.db, employee, body);
+
+    // The owner's decision: the ring is a gate now, not a signal. A punch from
+    // outside it is refused, and so is a punch with no usable fix at all -
+    // otherwise turning the location off would walk straight through the gate.
+    // Nothing is recorded as attendance; the attempt itself is logged so the
+    // record can say why the day has no punch. Someone whose phone genuinely
+    // cannot get a fix is entered by HR through the manual record screen.
+    const enforcement = getSetting(ctx.db, 'attendance.geofence_enforcement', 'flag');
+    if (enforcement === 'block') {
+      if (!geo.hasFix || !geo.hasBranchPoint) {
+        logEvent(ctx.db, ctx, {
+          employee,
+          kind: 'check_in',
+          occurredAt: now.toISOString(),
+          workDate: today,
+          method,
+          lat: geo.lat,
+          lng: geo.lng,
+          accuracy: body.accuracy,
+          distance: geo.distance,
+          result: 'rejected',
+          reason: 'no_location',
+        });
+        throw badRequest(
+          'محتاجين نعرف مكانك عشان نسجل الحضور. اسمح للمتصفح بالوصول للموقع، وشغل الـGPS، وحاول تاني. لو موبايلك مش قادر يحدد الموقع خلي مديرك أو الموارد البشرية يسجل حضورك يدوي.',
+        );
+      }
+      if (geo.outside) {
+        logEvent(ctx.db, ctx, {
+          employee,
+          kind: 'check_in',
+          occurredAt: now.toISOString(),
+          workDate: today,
+          method,
+          lat: geo.lat,
+          lng: geo.lng,
+          accuracy: body.accuracy,
+          distance: geo.distance,
+          result: 'rejected',
+          reason: 'out_of_geofence',
+        });
+        throw conflict(
+          `إنت بعيد عن المعمل ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل حضورك.`,
+          { distanceMeters: Math.round(geo.distance), radiusMeters: geo.radius },
+        );
+      }
+    }
+
+    // A QR check-in has to come from a live token issued to a device at this branch.
+    let qrTokenId = null;
+    let kioskDeviceId = null;
+    if (method === 'qr') {
+      const token = String(body.qr_token || '').trim();
+      if (!token) throw badRequest('The QR code is missing');
+      const consumed = consumeQrToken(ctx.db, token, employee);
+      if (consumed.error === 'expired') throw badRequest('That QR code has expired. Scan the current one.');
+      if (consumed.error === 'used') throw badRequest('That QR code was already used. Scan the current one.');
+      if (consumed.error === 'branch') throw badRequest('This QR code belongs to another branch');
+      if (consumed.error) throw badRequest('Unknown QR code');
+      qrTokenId = consumed.token.id;
+      kioskDeviceId = consumed.token.kiosk_device_id;
+    }
+
+    // An approved permission for today covers the lateness it was asked for, so
+    // a late arrival he approved is neither flagged nor deducted.
+    const rawMetrics = computeMetrics({ shift, workDate: today, checkInAt: now.toISOString(), checkOutAt: null, timeZone: tz });
+    const { metrics } = applyPermissionCover(ctx.db, employee.id, today, rawMetrics);
+    const notes =
+      geo.locationStatus === 'unavailable'
+        ? 'location unavailable at check-in'
+        : geo.outside
+          ? `check-in ${geo.distance}m from branch (limit ${geo.radius}m)`
+          : null;
+
+    let recordId;
+    if (existing) {
+      run(
+        ctx.db,
+        `UPDATE attendance_records
+         SET check_in_at = ?, check_in_method = ?, check_in_lat = ?, check_in_lng = ?, check_in_accuracy_m = ?,
+             check_in_distance_m = ?, shift_id = ?, late_minutes = ?, worked_minutes = 0,
+             early_departure_minutes = 0, overtime_minutes = 0, status = ?, approval_status = 'auto_approved',
+             notes = ?, location_status = ?, qr_token_id = ?, kiosk_device_id = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null, geo.distance, shift.id,
+          metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
+          now.toISOString(), existing.id,
+        ],
+      );
+      recordId = existing.id;
+    } else {
+      const inserted = run(
+        ctx.db,
+        `INSERT INTO attendance_records
+           (employee_id, work_date, shift_id, check_in_at, check_in_method, check_in_lat, check_in_lng,
+            check_in_accuracy_m, check_in_distance_m, branch_id, is_remote, worked_minutes, late_minutes,
+            status, approval_status, notes, location_status, qr_token_id, kiosk_device_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'auto_approved', ?, ?, ?, ?)`,
+        [
+          employee.id, today, shift.id, now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null,
+          geo.distance, employee.branch_id, geo.locationStatus === 'unavailable' ? 1 : 0,
+          metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
+        ],
+      );
+      recordId = inserted.lastInsertRowid;
+    }
+
+    logEvent(ctx.db, ctx, {
+      employee, kind: 'check_in', occurredAt: now.toISOString(), workDate: today, method,
+      lat: geo.lat, lng: geo.lng, accuracy: body.accuracy, distance: geo.distance,
+      result: 'accepted', recordId,
+    });
+
+    const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [recordId]);
+    const approval = maybeOpenApproval(ctx, employee, record, { outOfGeofence: geo.outside });
+
+    notifyEmployee(ctx.db, employee.id, {
+      type: metrics.lateMinutes > 0 ? 'late_arrival' : 'check_in',
+      titleAr: metrics.lateMinutes > 0 ? 'تم تسجيل حضورك متأخراً' : 'تم تسجيل حضورك',
+      titleEn: metrics.lateMinutes > 0 ? 'You checked in late' : 'Checked in successfully',
+      bodyAr:
+        metrics.lateMinutes > 0
+          ? `التأخير ${metrics.lateMinutes} دقيقة، والطلب في انتظار موافقة مديرك`
+          : `وقت الحضور ${shift.start_time}`,
+      bodyEn:
+        metrics.lateMinutes > 0
+          ? `${metrics.lateMinutes} minutes late, sent to your manager for approval`
+          : `Shift starts at ${shift.start_time}`,
+      link: '#/attendance',
+    });
+
+    return {
+      record: serializeRecord(get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [recordId])),
+      employeeName: `${employee.first_name_ar} ${employee.last_name_ar}`,
+      employeeCode: employee.employee_code,
+      shiftName: shift.name_ar,
+      lateMinutes: metrics.lateMinutes,
+      outsideGeofence: geo.outside,
+      distanceMeters: geo.distance,
+      locationStatus: geo.locationStatus,
+      method,
+      approval,
+    };
+  });
+
+  /* ----------------------------- check out --------------------------- */
+  router.post('/api/attendance/check-out', async (ctx) => {
+    requirePerm(ctx.user, 'attendance.check_self');
+    const employee = currentEmployee(ctx.db, ctx.user);
+    const body = await ctx.body();
+    const method = String(body.method || 'web');
+    validateMethod(ctx.db, method);
+
+    const tz = companyTimezone(ctx.db);
+    const now = new Date();
+    const today = toDateString(now, tz);
+    // The record to close: the shift named, or the latest one still open, so a
+    // two-shift day closes the shift he is actually finishing.
+    let record = body.shift_id
+      ? get(
+          ctx.db,
+          'SELECT * FROM attendance_records WHERE employee_id = ? AND work_date = ? AND shift_id = ?',
+          [employee.id, today, Number(body.shift_id)],
+        )
+      : get(
+          ctx.db,
+          `SELECT * FROM attendance_records
+           WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
+           ORDER BY check_in_at DESC LIMIT 1`,
+          [employee.id, today],
+        );
+    // A shift that crosses midnight is checked out on the NEXT calendar day, so
+    // the open record can belong to yesterday. Look there before refusing.
+    let nightRecord = record;
+    if (!nightRecord?.check_in_at) {
+      const yesterday = addDays(today, -1);
+      const candidate = get(
+        ctx.db,
+        `SELECT * FROM attendance_records
+         WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
+         ORDER BY check_in_at DESC LIMIT 1`,
+        [employee.id, yesterday],
+      );
+      if (candidate) {
+        const candidateShift = getShift(ctx.db, candidate.shift_id) || resolveShift(ctx.db, employee);
+        if (shiftWindow(candidateShift).crossesMidnight) nightRecord = candidate;
+      }
+    }
+    if (nightRecord && nightRecord !== record) {
+      record = nightRecord;
+    }
+    if (!record?.check_in_at) {
+      logEvent(ctx.db, ctx, {
+        employee, kind: 'check_out', occurredAt: now.toISOString(), workDate: today, method,
+        result: 'rejected', reason: 'no_check_in',
+      });
+      throw conflict('You need to check in before checking out');
+    }
+    if (record.check_out_at) {
+      throw conflict('You have already checked out today', { checkOutAt: record.check_out_at });
+    }
+
+    const shift = getShift(ctx.db, record.shift_id) || resolveShift(ctx.db, employee);
+    const geo = geofenceFor(ctx.db, employee, body);
+    const rawMetrics = computeMetrics({
+      shift,
+      workDate: record.work_date,
+      checkInAt: record.check_in_at,
+      checkOutAt: now.toISOString(),
+      timeZone: tz,
+    });
+    const { metrics } = applyPermissionCover(ctx.db, employee.id, record.work_date, rawMetrics);
+
+    run(
+      ctx.db,
+      `UPDATE attendance_records
+       SET check_out_at = ?, check_out_method = ?, worked_minutes = ?, late_minutes = ?,
+           early_departure_minutes = ?, overtime_minutes = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        now.toISOString(), method, metrics.workedMinutes, metrics.lateMinutes,
+        metrics.earlyDepartureMinutes, metrics.overtimeMinutes, metrics.status, now.toISOString(), record.id,
+      ],
+    );
+
+    logEvent(ctx.db, ctx, {
+      employee, kind: 'check_out', occurredAt: now.toISOString(), workDate: today, method,
+      lat: geo.lat, lng: geo.lng, accuracy: body.accuracy, distance: geo.distance,
+      result: 'accepted', recordId: record.id,
+    });
+
+    const updated = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
+    const approval =
+      updated.approval_status === 'pending'
+        ? { id: updated.approval_request_id, status: 'pending', reasons: ['existing'] }
+        : maybeOpenApproval(ctx, employee, updated, { outOfGeofence: geo.outside });
+
+    notifyEmployee(ctx.db, employee.id, {
+      type: 'check_out',
+      titleAr: 'تم تسجيل انصرافك',
+      titleEn: 'Checked out successfully',
+      bodyAr: `إجمالي ساعات العمل ${(metrics.workedMinutes / 60).toFixed(1)}`,
+      bodyEn: `Total worked hours ${(metrics.workedMinutes / 60).toFixed(1)}`,
+      link: '#/attendance',
+    });
+
+    return {
+      record: serializeRecord(get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id])),
+      metrics,
+      approval,
+    };
+  });
+
+  /* ------------------------------- list ------------------------------ */
+  router.get('/api/attendance', (ctx) => {
+    const scope = scopeFor(ctx.db, ctx.user);
+    if (scope.selfOnly) requirePerm(ctx.user, 'attendance.view_self');
+    else if (scope.departmentIds) requirePerm(ctx.user, 'attendance.view_department');
+    else requirePerm(ctx.user, 'attendance.view_all');
+
+    const from = ctx.query.get('from') || defaultRangeStart(ctx.db);
+    const to = ctx.query.get('to') || toDateString(new Date(), companyTimezone(ctx.db));
+    const page = Math.max(1, Number(ctx.query.get('page') || 1));
+    const pageSize = Math.min(200, Math.max(5, Number(ctx.query.get('pageSize') || 25)));
+
+    const filters = ['ar.work_date BETWEEN ? AND ?'];
+    const params = [from, to];
+
+    if (scope.selfOnly) {
+      filters.push('ar.employee_id = ?');
+      params.push(scope.employeeId);
+    } else if (scope.departmentIds) {
+      filters.push(`e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`);
+      params.push(...scope.departmentIds);
+    }
+    const employeeId = ctx.query.get('employee_id');
+    const departmentId = ctx.query.get('department_id');
+    const branchId = ctx.query.get('branch_id');
+    const shiftId = ctx.query.get('shift_id');
+    const status = ctx.query.get('status');
+    const approvalStatus = ctx.query.get('approval_status');
+    const search = ctx.query.get('search');
+    if (employeeId) {
+      filters.push('ar.employee_id = ?');
+      params.push(Number(employeeId));
+    }
+    if (departmentId) {
+      filters.push('e.department_id = ?');
+      params.push(Number(departmentId));
+    }
+    if (branchId) {
+      filters.push('e.branch_id = ?');
+      params.push(Number(branchId));
+    }
+    if (shiftId) {
+      // Shift is a real dimension: an employee may work more than one shift.
+      filters.push('EXISTS (SELECT 1 FROM employee_shifts es WHERE es.employee_id = e.id AND es.shift_id = ?)');
+      params.push(Number(shiftId));
+    }
+    if (status) {
+      filters.push('ar.status = ?');
+      params.push(status);
+    }
+    if (approvalStatus) {
+      filters.push('ar.approval_status = ?');
+      params.push(approvalStatus);
+    }
+    if (search) {
+      filters.push("(e.first_name_ar LIKE ? OR e.last_name_ar LIKE ? OR e.first_name_en LIKE ? OR e.last_name_en LIKE ? OR e.employee_code LIKE ?)");
+      const like = `%${search}%`;
+      params.push(like, like, like, like, like);
+    }
+
+    const where = filters.join(' AND ');
+    const total = get(
+      ctx.db,
+      `SELECT COUNT(*) AS c FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id WHERE ${where}`,
+      params,
+    );
+    const rows = all(
+      ctx.db,
+      `SELECT ar.*, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
+              d.name_ar AS department_ar, d.name_en AS department_en, b.name_ar AS branch_ar, b.name_en AS branch_en,
+              sh.name_ar AS shift_ar, sh.name_en AS shift_en
+       FROM attendance_records ar
+       JOIN employees e ON e.id = ar.employee_id
+       JOIN departments d ON d.id = e.department_id
+       JOIN branches b ON b.id = e.branch_id
+       LEFT JOIN shifts sh ON sh.id = COALESCE(ar.shift_id, e.shift_id)
+       WHERE ${where}
+       ORDER BY ar.work_date DESC, ar.check_in_at DESC NULLS LAST, e.employee_code
+       LIMIT ? OFFSET ?`,
+      [...params, pageSize, (page - 1) * pageSize],
+    );
+
+    const summary = get(
+      ctx.db,
+      `SELECT COUNT(*) AS records,
+              SUM(CASE WHEN ar.status IN ('present','late','remote') THEN 1 ELSE 0 END) AS present,
+              SUM(CASE WHEN ar.status = 'late' THEN 1 ELSE 0 END) AS late,
+              SUM(CASE WHEN ar.status = 'absent'
+                        AND ar.work_date NOT IN (SELECT holiday_date FROM holidays)
+                        THEN 1 ELSE 0 END) AS absent,
+              SUM(CASE WHEN ar.status = 'on_leave' THEN 1 ELSE 0 END) AS on_leave,
+              SUM(ar.late_minutes) AS late_minutes,
+              SUM(ar.overtime_minutes) AS overtime_minutes,
+              SUM(ar.worked_minutes) AS worked_minutes
+       FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id WHERE ${where}`,
+      params,
+    );
+
+    return {
+      from,
+      to,
+      page,
+      pageSize,
+      total: Number(total?.c || 0),
+      summary: {
+        records: Number(summary?.records || 0),
+        present: Number(summary?.present || 0),
+        late: Number(summary?.late || 0),
+        absent: Number(summary?.absent || 0),
+        onLeave: Number(summary?.on_leave || 0),
+        lateMinutes: Number(summary?.late_minutes || 0),
+        overtimeMinutes: Number(summary?.overtime_minutes || 0),
+        workedHours: Math.round((Number(summary?.worked_minutes || 0) / 60) * 10) / 10,
+      },
+      rows: rows.map((row) => ({
+        ...serializeRecord(row),
+        employeeCode: row.employee_code,
+        nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
+        nameEn: `${row.first_name_en} ${row.last_name_en}`,
+        departmentAr: row.department_ar,
+        departmentEn: row.department_en,
+        shiftId: row.shift_id,
+        shiftAr: row.shift_ar,
+        shiftEn: row.shift_en,
+        branchAr: row.branch_ar,
+        branchEn: row.branch_en,
+      })),
+    };
+  });
+
+  /* ---------------------------- one record --------------------------- */
+  router.get('/api/attendance/:id', (ctx) => {
+    const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
+    if (!record) throw notFound('Attendance record not found');
+    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
+    const allowed =
+      ctx.user.employeeId === record.employee_id ||
+      ctx.user.role === 'super_admin' ||
+      ctx.user.role === 'hr_manager' ||
+      (ctx.user.role === 'department_manager' && ctx.user.employeeId === employee.manager_id);
+    if (!allowed) throw forbidden();
+    return {
+      record: serializeRecord(record),
+      employee: {
+        id: employee.id,
+        code: employee.employee_code,
+        nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
+        nameEn: `${employee.first_name_en} ${employee.last_name_en}`,
+      },
+      events: all(ctx.db, 'SELECT * FROM attendance_events WHERE attendance_record_id = ? ORDER BY occurred_at', [
+        record.id,
+      ]),
+      corrections: all(
+        ctx.db,
+        'SELECT * FROM attendance_corrections WHERE attendance_record_id = ? ORDER BY created_at DESC',
+        [record.id],
+      ),
+    };
+  });
+
+  /* --------------------------- HR correction ------------------------- */
+  /**
+   * The days an admin has to fix: a check-in with no check-out, or a day with
+   * neither. Cancelled days are not in this list because they are decided.
+   */
+  router.get('/api/attendance-missing', (ctx) => {
+    requirePerm(ctx.user, 'attendance.manage');
+    const tz = companyTimezone(ctx.db);
+    const today = toDateString(new Date(), tz);
+    const from = ctx.query.get('from') || `${today.slice(0, 7)}-01`;
+    const to = ctx.query.get('to') || today;
+    const rows = all(
+      ctx.db,
+      `SELECT ar.id, ar.work_date, ar.status, ar.check_in_at, ar.check_out_at, ar.is_cancelled,
+              e.id AS employee_id, e.employee_code, e.first_name_ar, e.last_name_ar,
+              e.first_name_en, e.last_name_en, d.name_ar AS department_ar, d.name_en AS department_en
+       FROM attendance_records ar
+       JOIN employees e ON e.id = ar.employee_id
+       LEFT JOIN departments d ON d.id = e.department_id
+       WHERE ar.work_date BETWEEN ? AND ?
+         AND COALESCE(ar.is_cancelled, 0) = 0
+         AND ar.status NOT IN ('on_leave', 'holiday')
+         AND (ar.check_in_at IS NULL OR ar.check_out_at IS NULL)
+       ORDER BY ar.work_date DESC, e.employee_code`,
+      [from, to],
+    );
+    return {
+      from,
+      to,
+      items: rows.map((row) => ({
+        id: row.id,
+        employeeId: row.employee_id,
+        employeeCode: row.employee_code,
+        nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
+        nameEn: `${row.first_name_en} ${row.last_name_en}`,
+        departmentAr: row.department_ar,
+        departmentEn: row.department_en,
+        workDate: row.work_date,
+        status: row.status,
+        checkInAt: row.check_in_at,
+        checkOutAt: row.check_out_at,
+        missing: !row.check_in_at ? 'in' : 'out',
+      })),
+    };
+  });
+
+  /** Cancelling a day removes it from pay and from absence, with a reason kept. */
+  router.post('/api/attendance/:id/cancel', async (ctx) => {
+    requirePerm(ctx.user, 'attendance.manage');
+    const body = await ctx.body();
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 5) throw badRequest('A reason is required to cancel a day (at least 5 characters)');
+    const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
+    if (!record) throw notFound('Attendance record not found');
+    const before = { ...record };
+    run(
+      ctx.db,
+      `UPDATE attendance_records SET is_cancelled = 1, cancel_reason = ?, status = 'cancelled', updated_at = ?
+       WHERE id = ?`,
+      [reason, new Date().toISOString(), record.id],
+    );
+    const after = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
+    run(
+      ctx.db,
+      `INSERT INTO attendance_corrections (attendance_record_id, corrected_by_user_id, reason, before_json, after_json)
+       VALUES (?, ?, ?, ?, ?)`,
+      [record.id, ctx.user.id, `cancelled: ${reason}`, JSON.stringify(before), JSON.stringify(after)],
+    );
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'attendance.cancel', 'attendance_record', ?, ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify(before), JSON.stringify(after), ctx.ip],
+    );
+    return { record: serializeRecord(after) };
+  });
+
+  router.post('/api/attendance/:id/correct', async (ctx) => {
+    requirePerm(ctx.user, 'attendance.manage');
+    const body = await ctx.body();
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 5) throw badRequest('A correction reason is required (at least 5 characters)');
+
+    const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
+    if (!record) throw notFound('Attendance record not found');
+    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
+    const shift = getShift(ctx.db, record.shift_id) || resolveShift(ctx.db, employee);
+    const tz = companyTimezone(ctx.db);
+
+    const before = { ...record };
+    const checkInAt =
+      body.check_in_time === undefined
+        ? record.check_in_at
+        : body.check_in_time
+          ? zonedToUtc(record.work_date, toMinutes(body.check_in_time), tz)
+          : null;
+    let checkOutAt =
+      body.check_out_time === undefined
+        ? record.check_out_at
+        : body.check_out_time
+          ? zonedToUtc(record.work_date, toMinutes(body.check_out_time), tz)
+          : null;
+
+    // A night shift (23:00-06:00) checks out on the next calendar day. The clock
+    // time alone looks "before" the check-in, so the date moves, not the time.
+    if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt) && body.check_out_time) {
+      if (shiftWindow(shift).crossesMidnight) {
+        checkOutAt = zonedToUtc(addDays(record.work_date, 1), toMinutes(body.check_out_time), tz);
+      }
+    }
+    if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt)) {
+      throw badRequest('وقت الانصراف لازم يكون بعد وقت الحضور');
+    }
+
+    const rawMetrics = checkInAt
+      ? computeMetrics({ shift, workDate: record.work_date, checkInAt, checkOutAt, timeZone: tz })
+      : { lateMinutes: 0, earlyDepartureMinutes: 0, workedMinutes: 0, overtimeMinutes: 0, status: body.status || 'absent' };
+    // A correction is a punch like any other: an approved permission for the day
+    // covers its lateness here too, so a day entered by hand and a day punched by
+    // the employee cannot disagree about what lateness means.
+    const { metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, rawMetrics);
+
+    run(
+      ctx.db,
+      `UPDATE attendance_records
+       SET check_in_at = ?, check_out_at = ?, worked_minutes = ?, late_minutes = ?, early_departure_minutes = ?,
+           overtime_minutes = ?, status = ?, notes = ?, approval_status = 'auto_approved',
+           holiday_substitute = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        checkInAt, checkOutAt, metrics.workedMinutes, metrics.lateMinutes, metrics.earlyDepartureMinutes,
+        metrics.overtimeMinutes, body.status || metrics.status, `HR correction: ${reason}`,
+        body.holiday_substitute ? 1 : 0,
+        new Date().toISOString(), record.id,
+      ],
+    );
+
+    const after = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
+    run(
+      ctx.db,
+      `INSERT INTO attendance_corrections (attendance_record_id, corrected_by_user_id, reason, before_json, after_json)
+       VALUES (?, ?, ?, ?, ?)`,
+      [record.id, ctx.user.id, reason, JSON.stringify(before), JSON.stringify(after)],
+    );
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'attendance.correct', 'attendance_record', ?, ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify(before), JSON.stringify(after), ctx.ip],
+    );
+    notifyEmployee(ctx.db, employee.id, {
+      type: 'attendance_corrected',
+      titleAr: 'تم تعديل سجل حضورك',
+      titleEn: 'Your attendance record was corrected',
+      bodyAr: reason,
+      bodyEn: reason,
+      link: '#/attendance',
+    });
+
+    return { record: serializeRecord(after), correction: { reason } };
+  });
+
+  /* --------------------- HR manual record entry ---------------------- */
+  router.post('/api/attendance/records', async (ctx) => {
+    requirePerm(ctx.user, 'attendance.manage');
+    const body = await ctx.body();
+    const employeeId = Number(body.employee_id);
+    const workDate = String(body.work_date || '');
+    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+      throw badRequest('employee_id and work_date (YYYY-MM-DD) are required');
+    }
+    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]);
+    if (!employee) throw notFound('Employee not found');
+    // One record per day per shift: a second shift on the same date is allowed,
+    // a duplicate of the same shift is not.
+    const shiftId = body.shift_id ? Number(body.shift_id) : employee.shift_id;
+    if (!shiftOpenInDepartment(ctx.db, employee.department_id, shiftId)) {
+      throw conflict('الشفت ده مقفول في قسم الموظف، فمينفعش يتسجل عليه حضور', {
+        shiftId,
+        closed: true,
+      });
+    }
+    const existing = get(
+      ctx.db,
+      'SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ? AND shift_id IS ?',
+      [employeeId, workDate, shiftId],
+    );
+    if (existing) throw conflict('A record already exists for this employee, date and shift');
+
+    const status = body.status || 'on_leave';
+    const inserted = run(
+      ctx.db,
+      `INSERT INTO attendance_records (employee_id, work_date, shift_id, branch_id, status, approval_status, notes)
+       VALUES (?, ?, ?, ?, ?, 'auto_approved', ?)`,
+      [employeeId, workDate, shiftId, employee.branch_id, status, body.notes || null],
+    );
+    return { record: serializeRecord(get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [inserted.lastInsertRowid])) };
+  });
+}
+
+/* -------------------------------------------------------------------- */
+/* helpers                                                              */
+/* -------------------------------------------------------------------- */
+
+function toMinutes(value) {
+  const [h, m] = String(value).split(':').map(Number);
+  if (Number.isNaN(h)) throw badRequest('Times must be in HH:MM format');
+  return h * 60 + (m || 0);
+}
+
+function defaultRangeStart(db) {
+  const today = toDateString(new Date(), companyTimezone(db));
+  return `${today.slice(0, 7)}-01`;
+}
+
+function maybeOpenApproval(ctx, employee, record, { outOfGeofence }) {
+  const reasons = approvalReasons(ctx.db, { ...record, out_of_geofence: outOfGeofence });
+  if (reasons.length === 0) {
+    if (record.approval_status === 'auto_approved' || record.approval_status === 'not_required') {
+      return { id: null, status: record.approval_status, reasons: [] };
+    }
+    return { id: record.approval_request_id, status: record.approval_status, reasons: [] };
+  }
+  const approvalId = openApproval(ctx.db, {
+    companyId: ctx.user.companyId,
+    requestType: 'attendance',
+    requestId: record.id,
+    requester: employee,
+    titleAr: `سجل حضور ${employee.first_name_ar} ${employee.last_name_ar} - ${record.work_date} (${reasonLabelsAr(reasons)})`,
+    titleEn: `Attendance ${employee.first_name_en} ${employee.last_name_en} - ${record.work_date} (${reasons.join(', ')})`,
+  });
+  run(ctx.db, "UPDATE attendance_records SET approval_status = 'pending', approval_request_id = ? WHERE id = ?", [
+    approvalId,
+    record.id,
+  ]);
+  return { id: approvalId, status: 'pending', reasons };
+}
+
+function reasonLabelsAr(reasons) {
+  const map = {
+    late: 'تأخير',
+    early_departure: 'انصراف مبكر',
+    overtime: 'عمل إضافي',
+    out_of_geofence: 'خارج نطاق الفرع',
+    all_checkins: 'كل الحضور',
+  };
+  return reasons.map((r) => map[r] || r).join('، ');
+}

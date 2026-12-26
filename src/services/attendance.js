@@ -1,0 +1,214 @@
+import { all, get, getSetting, companyTimezone } from '../db.js';
+import {
+  addDays,
+  localParts,
+  minutesBetween,
+  minutesOfDay,
+  parseHm,
+  toDateString,
+  weekdayOf,
+  zonedToUtc,
+} from '../time.js';
+
+/** Great-circle distance in metres. */
+export function distanceMeters(lat1, lon1, lat2, lon2) {
+  if ([lat1, lon1, lat2, lon2].some((v) => v === null || v === undefined || Number.isNaN(Number(v)))) {
+    return null;
+  }
+  const R = 6371000;
+  const toRad = (deg) => (Number(deg) * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(a)));
+}
+
+export function getShift(db, shiftId) {
+  if (!shiftId) return null;
+  return get(db, 'SELECT * FROM shifts WHERE id = ?', [shiftId]);
+}
+
+export function workingDays(shift) {
+  try {
+    const parsed = JSON.parse(shift?.working_days || '[0,1,2,3,4]');
+    return Array.isArray(parsed) ? parsed.map(Number) : [0, 1, 2, 3, 4];
+  } catch {
+    return [0, 1, 2, 3, 4];
+  }
+}
+
+export function isWorkingDay(shift, dateString) {
+  return workingDays(shift).includes(weekdayOf(dateString));
+}
+
+export function isHoliday(db, companyId, dateString) {
+  const row = get(
+    db,
+    'SELECT id FROM holidays WHERE company_id = ? AND holiday_date = ? LIMIT 1',
+    [companyId, dateString],
+  );
+  return Boolean(row);
+}
+
+/** Shift geometry in minutes relative to the shift start. */
+export function shiftWindow(shift) {
+  const startMin = parseHm(shift.start_time);
+  const endMinRaw = parseHm(shift.end_time);
+  const crossesMidnight = endMinRaw <= startMin;
+  const endDelta = (crossesMidnight ? endMinRaw + 1440 : endMinRaw) - startMin;
+  const breakMinutes = Number(shift.break_minutes || 0);
+  return {
+    startMin,
+    endDelta,
+    crossesMidnight,
+    breakMinutes,
+    scheduledMinutes: Math.max(0, endDelta - breakMinutes),
+    graceMinutes: Number(shift.grace_minutes || 0),
+    overtimeThreshold: Number(shift.overtime_after_minutes || 0),
+    flexibleWindow: shift.is_flexible ? Number(shift.flexible_window_minutes || 0) : 0,
+  };
+}
+
+/**
+ * Computes lateness, early departure, worked time and overtime for one record.
+ *
+ * The comparison is done between instants, not clock times: the shift start for
+ * a given work date is resolved to a real UTC instant in the company timezone.
+ * That removes the ambiguity of "22:00 shift, check-in after midnight" without
+ * any +/-12h fudging.
+ *
+ * Pure function: no database access, so it is unit-testable.
+ */
+export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZone }) {
+  const geo = shiftWindow(shift);
+  const result = {
+    lateMinutes: 0,
+    earlyDepartureMinutes: 0,
+    workedMinutes: 0,
+    overtimeMinutes: 0,
+    status: 'present',
+    scheduledMinutes: geo.scheduledMinutes,
+    shiftStartMin: geo.startMin,
+    crossesMidnight: geo.crossesMidnight,
+  };
+  if (!checkInAt) return result;
+
+  const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
+  let shiftDate = baseDate;
+  if (geo.crossesMidnight) {
+    // A night shift that started the previous evening: the check-in lands after
+    // midnight, so the shift belongs to the day before.
+    const parts = localParts(new Date(checkInAt), timeZone);
+    if (parts.hour < 12) shiftDate = addDays(baseDate, -1);
+  }
+
+  const startInstant = zonedToUtc(shiftDate, geo.startMin, timeZone);
+  const inDelta = (new Date(checkInAt).getTime() - new Date(startInstant).getTime()) / 60000;
+  const allowedLate = geo.graceMinutes + geo.flexibleWindow;
+  result.lateMinutes = Math.max(0, Math.round(inDelta - allowedLate));
+
+  if (checkOutAt) {
+    const outDelta = (new Date(checkOutAt).getTime() - new Date(startInstant).getTime()) / 60000;
+    result.earlyDepartureMinutes = Math.max(0, Math.round(geo.endDelta - outDelta));
+    const gross = minutesBetween(checkInAt, checkOutAt);
+    result.workedMinutes = Math.max(0, gross - geo.breakMinutes);
+    const rawOvertime = Math.max(0, result.workedMinutes - geo.scheduledMinutes);
+    result.overtimeMinutes = rawOvertime >= geo.overtimeThreshold ? rawOvertime : 0;
+  }
+
+  if (result.lateMinutes > 0) result.status = 'late';
+  else if (result.earlyDepartureMinutes > 0) result.status = 'early_departure';
+  else result.status = 'present';
+
+  return result;
+}
+
+/** Reasons this record needs a manager decision, given company policy. */
+export function approvalReasons(db, record) {
+  const mode = getSetting(db, 'attendance.approval_mode', 'exceptions');
+  if (mode === 'none') return [];
+  const flags = getSetting(db, 'attendance.approval_flags', [
+    'late',
+    'early_departure',
+    'out_of_geofence',
+    'overtime',
+  ]);
+  const reasons = [];
+  if (mode === 'all') reasons.push('all_checkins');
+  if (flags.includes('late') && Number(record.late_minutes) > 0) reasons.push('late');
+  if (flags.includes('early_departure') && Number(record.early_departure_minutes) > 0)
+    reasons.push('early_departure');
+  if (flags.includes('overtime') && Number(record.overtime_minutes) > 0) reasons.push('overtime');
+  if (flags.includes('out_of_geofence') && record.out_of_geofence) reasons.push('out_of_geofence');
+  return reasons;
+}
+
+export function todayFor(db, date = new Date()) {
+  return toDateString(date, companyTimezone(db));
+}
+
+export { addDays, weekdayOf };
+
+/**
+ * An approved permission covers the lateness it was asked for.
+ *
+ * The owner's rule: a late arrival he has approved is not lateness, so it must
+ * not be counted and must not cost a deduction. The permission's own minutes
+ * are the cover; it can never turn recorded lateness into more than it was.
+ * `early_departure` permissions cover the end of the day, not the start, so they
+ * are not counted here.
+ */
+const LATE_COVERING_KINDS = ['late_arrival', 'hourly', 'work_from_home', 'business_mission', 'external_work'];
+
+export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, shiftId = null) {
+  const late = Number(lateMinutes || 0);
+  if (!(late > 0)) return 0;
+  // A permission covers the day and the shift it names, never another shift.
+  // A permission raised without a shift covers the day it names.
+  const shift = shiftId == null ? null : Number(shiftId);
+  const rows = all(
+    db,
+    `SELECT kind, minutes, start_time, end_time FROM permission_requests
+     WHERE employee_id = ? AND request_date = ? AND status = 'approved'
+       AND kind IN (${LATE_COVERING_KINDS.map(() => '?').join(',')})
+       AND (shift_id IS NULL OR ? IS NULL OR shift_id = ?)`,
+    [Number(employeeId), String(workDate), ...LATE_COVERING_KINDS, shift, shift],
+  );
+  let covered = 0;
+  for (const row of rows) {
+    const declared = Number(row.minutes);
+    if (Number.isFinite(declared) && declared > 0) {
+      covered += declared;
+      continue;
+    }
+    const start = parseHm(row.start_time);
+    const end = parseHm(row.end_time);
+    if (start != null && end != null && end > start) covered += end - start;
+  }
+  return Math.min(late, covered);
+}
+
+/** Applies the cover to a metrics object, so the record and the payslip agree. */
+export function applyPermissionCover(db, employeeId, workDate, metrics) {
+  const covered = permissionCoverForLate(db, employeeId, workDate, metrics.lateMinutes);
+  if (!covered) return { covered: 0, metrics };
+  const lateMinutes = Math.max(0, Number(metrics.lateMinutes) - covered);
+  const status = lateMinutes > 0 ? 'late' : Number(metrics.earlyDepartureMinutes) > 0 ? 'early_departure' : 'present';
+  return { covered, metrics: { ...metrics, lateMinutes, status } };
+}
+
+/**
+ * Whether a shift is open in a department. The owner opens and closes shifts per
+ * department; a closed shift accepts no attendance there. A department with no
+ * row for the shift is treated as open, so an older record never blocks anyone.
+ */
+export function shiftOpenInDepartment(db, departmentId, shiftId) {
+  if (!departmentId || !shiftId) return true;
+  const row = get(db, 'SELECT is_open FROM department_shifts WHERE department_id = ? AND shift_id = ?', [
+    departmentId,
+    shiftId,
+  ]);
+  return row ? Number(row.is_open) === 1 : true;
+}
