@@ -785,8 +785,9 @@ export function registerReportRoutes(router) {
     const employee = employeeId
       ? get(
           ctx.db,
-          'SELECT id, employee_code, first_name_ar, last_name_ar FROM employees WHERE id = ?',
-          [Number(employeeId)],
+          // Only a name the reader may see goes on the sheet.
+          `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar FROM employees e WHERE e.id = ?${scopeFilters(ctx).people}`,
+          [Number(employeeId), ...scopeFilters(ctx).params],
         )
       : null;
     const departmentId = ctx.query.get('department_id');

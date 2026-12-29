@@ -10,6 +10,7 @@ import { overAllowanceMode, permissionBalanceFor, requestMinutes } from '../serv
 import { notifyEmployee } from '../services/notify.js';
 import { eachDate, isRealDate, rangeProblem, toDateString, weekdayOf } from '../time.js';
 import { scopeMatches } from '../holiday-scope.js';
+import { leaveAdjustmentDays } from '../leave-balances.js';
 
 function companyWorkingDays(db) {
   return getSetting(db, 'work.working_days', [0, 1, 2, 3, 4]).map(Number);
@@ -623,7 +624,9 @@ export function registerLeaveRoutes(router) {
       for (const balance of balances) {
         if (!balance.row) continue;
         const available =
-          Number(balance.row.entitled_days) + Number(balance.row.carried_over) - Number(balance.row.used_days);
+          Number(balance.row.entitled_days) + leaveAdjustmentDays(ctx.db, {
+            employeeId: employee.id, leaveTypeId, shiftId: balance.shiftId, year,
+          }) + Number(balance.row.carried_over) - Number(balance.row.used_days);
         if (days > available) {
           throw badRequest('Not enough leave balance on one of the shifts for this request', {
             shiftId: balance.shiftId,
@@ -750,6 +753,13 @@ export function registerLeaveRoutes(router) {
       : scope.selfOnly
         ? scope.employeeId
         : ctx.user.employeeId ?? null;
+    // The same reach as the list below: never somebody outside it.
+    if (balanceEmployeeId && balanceEmployeeId !== ctx.user.employeeId) {
+      const person = get(ctx.db, 'SELECT department_id FROM employees WHERE id = ?', [balanceEmployeeId]);
+      if (scope.selfOnly || (scope.departmentIds && !scope.departmentIds.map(Number).includes(Number(person?.department_id)))) {
+        throw forbidden();
+      }
+    }
     const balance = balanceEmployeeId
       ? permissionBalanceFor(ctx.db, balanceEmployeeId, ctx.query.get('month') || new Date().toISOString().slice(0, 10))
       : null;

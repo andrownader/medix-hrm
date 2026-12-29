@@ -102,6 +102,9 @@ export async function renderAdvances(ctx) {
               'success',
               6000,
             );
+            if (result.kept) {
+              toast(t('adv.kept', '{n} موظف مسجل لهم دفعة قبل كده، فضلت زي ما هي').replace('{n}', i18n.fmtNumber(result.kept)), 'success', 6000);
+            }
             await load();
           } catch (error) {
             toast(error.message, 'error', 6000);

@@ -1,5 +1,7 @@
 import { scopeMatches } from './holiday-scope.js';
-import { shiftTimesFor } from './services/shift-times.js';
+import { companyTimezone } from './db.js';
+import { computeMetrics, permissionCoverForLate } from './services/attendance.js';
+import { shiftForRecord, shiftTimesFor } from './services/shift-times.js';
 
 /**
  * Payroll formula.
@@ -175,11 +177,13 @@ export function shiftRatesFor(db, employeeId) {
 
 /** The shift the employee is assigned to, when a day does not override it. */
 export function assignedShiftId(db, employee) {
-  if (employee.shift_id) return Number(employee.shift_id);
+  // The list of shifts he works says which one is the main; the shift on the
+  // record speaks only for a person with no list.
   const primary = db
     .prepare('SELECT shift_id FROM employee_shifts WHERE employee_id = ? ORDER BY is_primary DESC, shift_id LIMIT 1')
     .get(employee.id);
-  return primary ? Number(primary.shift_id) : null;
+  if (primary) return Number(primary.shift_id);
+  return employee.shift_id ? Number(employee.shift_id) : null;
 }
 
 /**
@@ -244,54 +248,6 @@ export function setShiftRate(db, employeeId, shiftId, rate) {
  * A day with no price for its shift is reported as missing, never priced from
  * another shift and never guessed.
  */
-/**
- * The minutes of lateness an approved permission covers on one day.
- *
- * Kept here rather than imported, because this file is the pure formula and must
- * not reach into the API layer. Same rule as permissionCoverForLate: the
- * permission's own minutes (or its time window), only for the kinds that speak
- * about the start of the day, only for the shift it names.
- */
-const LATE_COVERING_KINDS = ['late_arrival', 'hourly', 'work_from_home', 'business_mission', 'external_work'];
-
-function permissionCoverMinutes(db, employeeId, workDate, lateMinutes, shiftId = null) {
-  const late = Number(lateMinutes || 0);
-  if (!(late > 0)) return 0;
-  const shift = shiftId == null ? null : Number(shiftId);
-  const rows = db
-    .prepare(
-      `SELECT minutes, covered_minutes, start_time, end_time FROM permission_requests
-       WHERE employee_id = ? AND request_date = ? AND status = 'approved'
-         AND kind IN (${LATE_COVERING_KINDS.map(() => '?').join(',')})
-         AND (shift_id IS NULL OR ? IS NULL OR shift_id = ?)`,
-    )
-    .all(Number(employeeId), String(workDate), ...LATE_COVERING_KINDS, shift, shift);
-  const toMinutes = (value) => {
-    const match = /^(\d{1,2}):(\d{2})/.exec(String(value || ''));
-    return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-  };
-  let covered = 0;
-  for (const row of rows) {
-    // The covered figure is what the month's allowance could pay for. It is
-    // never more than the request asked for, so a request that ran past the
-    // allowance clears only the part the allowance carried.
-    const paid = Number(row.covered_minutes);
-    if (Number.isFinite(paid) && paid >= 0 && row.covered_minutes != null) {
-      covered += paid;
-      continue;
-    }
-    const declared = Number(row.minutes);
-    if (Number.isFinite(declared) && declared > 0) {
-      covered += declared;
-      continue;
-    }
-    const start = toMinutes(row.start_time);
-    const end = toMinutes(row.end_time);
-    if (start != null && end != null && end > start) covered += end - start;
-  }
-  return Math.min(late, covered);
-}
-
 export function dayPricing(db, employee, from, to, options = {}) {
   // A monthly employee's plain present day costs nothing to price: only a late
   // arrival, overtime, an early departure or an absence needs the shift's price.
@@ -322,6 +278,22 @@ export function dayPricing(db, employee, from, to, options = {}) {
       return { rate: legacy, source: 'legacy' };
     }
     return { rate: null, source: 'none' };
+  };
+
+  const shiftRows = new Map(db.prepare('SELECT * FROM shifts').all().map((row) => [Number(row.id), row]));
+  const timeZone = companyTimezone(db);
+  const lateAfterPermission = (row, shiftId) => {
+    const shift = shiftRows.get(Number(shiftId));
+    if (!row.check_in_at || !shift || !(Number(row.late_minutes) > 0)) return Infinity;
+    const { lateMinutes } = computeMetrics({
+      shift: shiftForRecord(db, shift, { ...row, employee_id: employee.id }),
+      workDate: row.work_date,
+      checkInAt: row.check_in_at,
+      checkOutAt: null,
+      timeZone,
+    });
+    const covered = permissionCoverForLate(db, employee.id, row.work_date, lateMinutes, shiftId);
+    return covered ? lateMinutes - covered : Infinity;
   };
 
   const rows = db
@@ -366,11 +338,21 @@ export function dayPricing(db, employee, from, to, options = {}) {
     // The hourly basis is paid from these: minutes actually worked, summed from
     // the punch pair the attendance engine already measured.
     workedMinutes: 0,
+    holidayExtraMinutes: 0,
   };
 
   for (const row of rows) {
     if (Number(row.is_cancelled || 0) === 1) continue;
-    if (holidayDates.has(row.work_date)) continue;
+    if (holidayDates.has(row.work_date)) {
+      // By the hour, the hours of a holiday are paid as worked and once more, as
+      // the shift is for the others, unless a day off is taken instead.
+      if (row.check_in_at != null) {
+        const minutes = Math.max(0, Number(row.worked_minutes || 0));
+        counts.workedMinutes += minutes;
+        if (Number(row.holiday_substitute || 0) !== 1) counts.holidayExtraMinutes += minutes;
+      }
+      continue;
+    }
     counts.scheduled += 1;
     const shiftId = row.shift_id != null ? Number(row.shift_id) : assigned;
     const priced = rateFor(shiftId);
@@ -378,13 +360,10 @@ export function dayPricing(db, employee, from, to, options = {}) {
       row.check_in_at != null || ['present', 'late', 'remote', 'business_trip'].includes(row.status);
     const onLeave = row.status === 'on_leave';
     const absent = row.status === 'absent';
-    // An approved permission is not lateness. The cover is the permission's own
-    // minutes, for the day and the shift it names - the same rule the punch path
-    // applies in services/attendance.js. Absence and early departure are not
-    // touched by a late-arrival permission.
-    const rawLateMinutes = Number(row.late_minutes || 0);
-    const coveredLateMinutes = permissionCoverMinutes(db, employee.id, row.work_date, rawLateMinutes, shiftId);
-    const lateMinutes = Math.max(0, rawLateMinutes - coveredLateMinutes);
+    // An approved permission is not lateness. The record may already carry what is
+    // left after one, or not yet, so the lateness is worked out from the punch and
+    // the permission comes off it once. The record is never made worse.
+    const lateMinutes = Math.min(Math.max(0, Number(row.late_minutes || 0)), lateAfterPermission(row, shiftId));
     const overtimeMinutes = Number(row.overtime_minutes || 0);
     if (attended) counts.workedMinutes += Math.max(0, Number(row.worked_minutes || 0));
     const earlyMinutes = Number(row.early_covered || 0) === 1 ? 0 : Number(row.early_departure_minutes || 0);
@@ -524,6 +503,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     // pair that would go backwards is already floored there.
     workedMinutes: counts.workedMinutes,
     workedHours: Math.round((counts.workedMinutes / 60) * 100) / 100,
+    holidayExtraHours: Math.round((counts.holidayExtraMinutes / 60) * 100) / 100,
   };
 }
 
@@ -599,8 +579,9 @@ export function computePayFromDays({
   // holiday. A substitute day off, filed instead, pays nothing extra.
   const workedHolidays = (pricing.holidayPay || []).filter((day) => day.worked && !day.substitute);
   const monthlyDayRate = monthlyFigure != null ? money(monthlyFigure / MONTHLY_DAYS) : 0;
-  const holidayAmount =
-    basis === 'monthly' ? money(monthlyDayRate * workedHolidays.length) : money(pricing.holidayTotal || 0);
+  const holidayAmount = basis === 'hourly'
+    ? money(Number(pricing.holidayExtraHours || 0) * Number(hourlyRate || 0))
+    : basis === 'monthly' ? money(monthlyDayRate * workedHolidays.length) : money(pricing.holidayTotal || 0);
   // By the hour: what was actually worked times the hour's price. Nothing is
   // deducted for lateness or absence, because an hour not worked was never paid;
   // the month's other deductions (insurance, a loan, an approved penalty) stand.
@@ -609,7 +590,7 @@ export function computePayFromDays({
   const hourlyMissing = basis === 'hourly' && !(hourlyFigure > 0);
   const hourlyGross = money(hours * hourlyFigure);
   const gross = basis === 'hourly'
-    ? hourlyGross
+    ? money(hourlyGross + holidayAmount)
     : basis === 'monthly'
       ? (monthlyFigure == null ? 0 : money(monthlyFigure + holidayAmount))
       : money(perShiftGross + holidayAmount);

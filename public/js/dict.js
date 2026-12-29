@@ -490,6 +490,7 @@ export const DICT = {
   'adv.paidOn': ['تاريخ الصرف', 'Paid on'],
   'adv.preview': ['معاينة', 'Preview'],
   'adv.saveAll': ['سجّل الدفعة لكل الموظفين', 'Record it for everybody'],
+  'adv.kept': ['{n} موظف مسجل لهم دفعة قبل كده، فضلت زي ما هي', '{n} employees already had an advance, left as it was'],
   'adv.saved': ['اتسجلت دفعة مقدمة بنسبة {p}% لـ {n} موظف، بإجمالي {total} جنيه', 'Advance recorded at {p}% for {n} employees, {total} EGP'],
   'adv.locked': ['الشهر ده معتمد أو مدفوع، فما ينفعش تتسجل فيه دفعة مقدمة. اختار شهر تاني.', 'This month is approved or paid, so no advance can be recorded in it. Pick another month.'],
   'adv.summary': ['الملخص قبل الحفظ', 'Before you save'],

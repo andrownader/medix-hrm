@@ -358,7 +358,7 @@ export function fillRunLines(db, runId, year, month) {
     const employees = all(
       db,
       `SELECT id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en,
-              shift_rate, basic_salary, pay_basis, monthly_salary, hourly_rate
+              shift_rate, basic_salary, pay_basis, monthly_salary, hourly_rate, shift_id, department_id, religion
        FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated' ORDER BY employee_code`,
     );
     for (const employee of employees) {
@@ -398,9 +398,9 @@ export function fillRunLines(db, runId, year, month) {
         reasonAr: row.reason_ar,
       }));
       const deductionAmount = deductionItems.reduce((sum, item) => sum + item.amount, 0);
-      // The advance paid in cash earlier in the month, if any. Its percent is
-      // applied to the month's gross once the gross is known, so the amount is
-      // worked out here and not trusted from the row.
+      // The advance paid in cash earlier in the month, if any: the amount that was
+      // handed over. The month's gross goes on growing after that day, so working
+      // the percentage out again here would take off money nobody received.
       const advanceRow = get(
         db,
         'SELECT * FROM payroll_advances WHERE employee_id = ? AND period_year = ? AND period_month = ?',
@@ -417,17 +417,11 @@ export function fillRunLines(db, runId, year, month) {
         deductionAmount,
         deductionItems,
       };
-      // The advance is a share of the month's gross, so it is worked out from a
-      // first pass and the line is priced again with it in place.
-      let pay = computePayFromDays(payInputs);
-      const advancePercent = advanceRow ? Number(advanceRow.percent || 0) : 0;
-      if (advancePercent > 0) {
-        pay = computePayFromDays({
-          ...payInputs,
-          advanceAmount: Math.round(Number(pay.gross || 0) * (advancePercent / 100) * 100) / 100,
-          advancePaidOn: advanceRow.paid_on || null,
-        });
-      }
+      const pay = computePayFromDays({
+        ...payInputs,
+        advanceAmount: Number(advanceRow?.amount || 0),
+        advancePaidOn: advanceRow?.paid_on || null,
+      });
       const rate = pay.breakdown.shiftRate;
       run(
         db,
@@ -614,7 +608,7 @@ export function registerPayrollRoutes(router) {
     all(
       db,
       `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
-              monthly_salary, hourly_rate
+              monthly_salary, hourly_rate, shift_id, department_id, religion
        FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
        ORDER BY employee_code`,
     );
@@ -666,8 +660,9 @@ export function registerPayrollRoutes(router) {
     const items = advanceEmployees(ctx.db).map((employee) => {
       const grossAmount = money2(gross.get(Number(employee.id)) || 0);
       const row = saved.get(Number(employee.id));
-      const rate = percent === null || !Number.isFinite(percent) ? Number(row?.percent ?? 0) : percent;
-      const amount = money2((grossAmount * rate) / 100);
+      // Somebody already paid shows what he was paid, whatever is being previewed.
+      const rate = row ? Number(row.percent || 0) : percent === null || !Number.isFinite(percent) ? 0 : percent;
+      const amount = row ? money2(row.amount) : money2((grossAmount * rate) / 100);
       return {
         employeeId: Number(employee.id),
         code: employee.employee_code,
@@ -723,10 +718,21 @@ export function registerPayrollRoutes(router) {
     const only = Array.isArray(body.employee_ids) && body.employee_ids.length
       ? new Set(body.employee_ids.map(Number))
       : null;
+    // Cash already handed over is not rewritten by a second press: one person's
+    // advance is changed on his own line.
+    const already = new Set(
+      all(ctx.db, 'SELECT employee_id FROM payroll_advances WHERE period_year = ? AND period_month = ?', [year, month])
+        .map((row) => Number(row.employee_id)),
+    );
+    let kept = 0;
     let written = 0;
     let total = 0;
     for (const employee of advanceEmployees(ctx.db)) {
       if (only && !only.has(Number(employee.id))) continue;
+      if (already.has(Number(employee.id))) {
+        kept += 1;
+        continue;
+      }
       const grossAmount = money2(gross.get(Number(employee.id)) || 0);
       const amount = money2((grossAmount * percent) / 100);
       if (!(amount > 0)) continue;
@@ -756,7 +762,7 @@ export function registerPayrollRoutes(router) {
         ctx.ip || null,
       ],
     );
-    return { ok: true, year, month, percent, paidOn, employees: written, total: money2(total), reprepared: lines };
+    return { ok: true, year, month, percent, paidOn, employees: written, kept, total: money2(total), reprepared: lines };
   });
 
   /** One person's advance changed by hand, or paid on a different day. */
@@ -784,7 +790,10 @@ export function registerPayrollRoutes(router) {
     }
     const paidOn = String(body.paid_on || before?.paid_on || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw badRequest('اكتب تاريخ الصرف', { field: 'paid_on' });
-    const amount = money2((gross * percent) / 100);
+    // Changing only the date leaves the money as it was.
+    const amount = body.percent != null
+      ? money2((gross * percent) / 100)
+      : body.amount != null ? money2(body.amount) : money2(before?.amount);
     run(
       ctx.db,
       `INSERT INTO payroll_advances
@@ -873,7 +882,11 @@ export function registerPayrollRoutes(router) {
     // is not in the transfer file at all. Leaving him in it would pay him twice
     // (once by transfer, once by hand), so the sheet is built from the bank-paid
     // lines only - and a cash line with no account cannot hold the file back.
-    const payable = rows.filter((row) => row.method !== 'manual');
+    // Somebody with nothing left to receive is no transfer either.
+    const payable = rows.filter((row) => row.method !== 'manual' && Number(row.payable_amount || 0) > 0);
+    if (rows.some((row) => row.method !== 'manual') && !payable.length) {
+      throw conflict('مفيش مبالغ مستحقة للتحويل البنكي في الشهر ده');
+    }
     if (!payable.length) {
       throw conflict('كل موظفين الكشف بيقبضوا مانيوال، فمفيش تحويل بنكي في الشهر ده');
     }
@@ -1125,7 +1138,7 @@ export function registerPayrollRoutes(router) {
     all(
       db,
       `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
-              monthly_salary, hourly_rate
+              monthly_salary, hourly_rate, shift_id, department_id, religion
        FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
        ORDER BY employee_code`,
     );
@@ -1514,6 +1527,7 @@ export function registerPayrollRoutes(router) {
         pendingQuestions: PENDING_QUESTIONS,
       });
     }
+    if (runRow.status !== 'draft') throw conflict('الكشف ده معتمد بالفعل');
     // Money is never paid on a line the engine could not price. Server-side, so
     // calling the API directly is refused the same way the button is.
     const gaps = runPriceGaps(ctx.db, runRow.id);

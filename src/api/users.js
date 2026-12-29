@@ -370,6 +370,8 @@ export function registerUserRoutes(router) {
                 locked_until = NULL WHERE id = ?`,
         [hashPassword(password), row.id],
       );
+      // Whoever signed in with the old one is signed out, as after any reset.
+      revokeSessions(ctx.db, row.id);
       out.push({
         code: row.employee_code || '',
         nameAr: `${row.first_name_ar || ''} ${row.last_name_ar || ''}`.trim(),

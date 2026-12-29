@@ -71,6 +71,9 @@ export function shiftWindow(shift) {
   };
 }
 
+/** How long before a shift a punch is still an early arrival for it. */
+const EARLY_ARRIVAL_MS = 2 * 60 * 60 * 1000;
+
 /**
  * Computes lateness, early departure, worked time and overtime for one record.
  *
@@ -96,13 +99,17 @@ export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZon
   if (!checkInAt) return result;
 
   const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
+  // The start this punch belongs to is the nearest one. A shift that crosses
+  // midnight may have started the evening before; a shift that starts just after
+  // midnight may be punched just before it.
+  const away = (date) => new Date(checkInAt).getTime() - new Date(zonedToUtc(date, geo.startMin, timeZone)).getTime();
   let shiftDate = baseDate;
   if (geo.crossesMidnight) {
-    // A night shift that started the previous evening: the check-in lands after
-    // midnight, so the shift belongs to the day before.
-    const parts = localParts(new Date(checkInAt), timeZone);
-    if (parts.hour < 12) shiftDate = addDays(baseDate, -1);
+    const before = addDays(baseDate, -1);
+    if (Math.abs(away(before)) < Math.abs(away(baseDate))) shiftDate = before;
   }
+  const next = addDays(baseDate, 1);
+  if (away(next) < 0 && away(next) >= -EARLY_ARRIVAL_MS && away(baseDate) > 0) shiftDate = next;
 
   const startInstant = zonedToUtc(shiftDate, geo.startMin, timeZone);
   const inDelta = (new Date(checkInAt).getTime() - new Date(startInstant).getTime()) / 60000;
@@ -196,8 +203,8 @@ export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, sh
 }
 
 /** Applies the cover to a metrics object, so the record and the payslip agree. */
-export function applyPermissionCover(db, employeeId, workDate, metrics) {
-  const covered = permissionCoverForLate(db, employeeId, workDate, metrics.lateMinutes);
+export function applyPermissionCover(db, employeeId, workDate, metrics, shiftId = null) {
+  const covered = permissionCoverForLate(db, employeeId, workDate, metrics.lateMinutes, shiftId);
   if (!covered) return { covered: 0, metrics };
   const lateMinutes = Math.max(0, Number(metrics.lateMinutes) - covered);
   const status = lateMinutes > 0 ? 'late' : Number(metrics.earlyDepartureMinutes) > 0 ? 'early_departure' : 'present';

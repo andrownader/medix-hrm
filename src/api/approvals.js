@@ -1,7 +1,8 @@
 import { can } from '../auth.js';
 import { all, get, run, getSetting, companyTimezone } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
-import { permissionCoverForLate } from '../services/attendance.js';
+import { applyPermissionCover, computeMetrics, getShift } from '../services/attendance.js';
+import { shiftForRecord } from '../services/shift-times.js';
 import { requirePerm, scopeFor } from './core.js';
 import { approverHasAccount, canDecide, decideApproval, getApproval, inboxFor, notifyStepApprovers } from '../services/approvals.js';
 import { serializeRecord } from './attendance.js';
@@ -694,31 +695,36 @@ export function applyOutcome(ctx, approval, approved) {
     // the screen agree with the approval.
     if (approved) {
       const request = get(ctx.db, 'SELECT * FROM permission_requests WHERE id = ?', [approval.request_id]);
-      const record = request
-        ? get(ctx.db, 'SELECT * FROM attendance_records WHERE employee_id = ? AND work_date = ? ORDER BY id LIMIT 1', [
-            request.employee_id,
-            request.request_date,
-          ])
-        : null;
-      if (record && Number(record.late_minutes) > 0) {
-        const covered = permissionCoverForLate(
+      // Worked out again from the punch, so a second permission for the same day
+      // is added to the first one's cover and never taken off twice.
+      const records = request
+        ? all(
+            ctx.db,
+            `SELECT * FROM attendance_records
+             WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND late_minutes > 0
+               AND COALESCE(is_cancelled, 0) = 0 AND (? IS NULL OR shift_id = ?)`,
+            [request.employee_id, request.request_date, request.shift_id, request.shift_id],
+          )
+        : [];
+      for (const record of records) {
+        const shift = shiftForRecord(
           ctx.db,
-          request.employee_id,
-          request.request_date,
-          record.late_minutes,
-          request.shift_id,
+          getShift(ctx.db, record.shift_id) || get(ctx.db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1'),
+          record,
         );
-        if (covered > 0) {
-          const lateMinutes = Math.max(0, Number(record.late_minutes) - covered);
-          const status =
-            lateMinutes > 0 ? 'late' : Number(record.early_departure_minutes) > 0 ? 'early_departure' : 'present';
-          run(ctx.db, 'UPDATE attendance_records SET late_minutes = ?, status = ?, updated_at = ? WHERE id = ?', [
-            lateMinutes,
-            status,
-            now,
-            record.id,
-          ]);
-        }
+        if (!shift) continue;
+        const raw = computeMetrics({
+          shift,
+          workDate: record.work_date,
+          checkInAt: record.check_in_at,
+          checkOutAt: record.check_out_at,
+          timeZone: companyTimezone(ctx.db),
+        });
+        const { covered, metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, raw, record.shift_id);
+        if (!covered || metrics.lateMinutes >= Number(record.late_minutes)) continue;
+        run(ctx.db, 'UPDATE attendance_records SET late_minutes = ?, status = ?, updated_at = ? WHERE id = ?', [
+          metrics.lateMinutes, metrics.status, now, record.id,
+        ]);
       }
       // A month that was prepared before this signature still carries the
       // deduction. Rebuild that draft so the payslip and the permission cannot

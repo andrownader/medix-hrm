@@ -1,5 +1,17 @@
-import { all } from './db.js';
+import { all, get } from './db.js';
 import { assignedShiftId } from './payroll.js';
+
+/** Days added to or taken from one person's balance by hand, for a type, a shift and a year. */
+export function leaveAdjustmentDays(db, { employeeId, leaveTypeId, shiftId, year }) {
+  return Number(
+    get(
+      db,
+      `SELECT COALESCE(SUM(days), 0) AS days FROM leave_adjustments
+       WHERE employee_id = ? AND leave_type_id = ? AND year = ? AND (shift_id IS NULL OR shift_id = ?)`,
+      [employeeId, leaveTypeId, year, shiftId ?? null],
+    )?.days || 0,
+  );
+}
 
 /**
  * One leave balance line per leave type, for the screens that summarise a person.
@@ -40,6 +52,9 @@ export function leaveBalancesFor(db, employeeId, employee = null, year = new Dat
     .sort((a, b) => Number(a.leave_type_id) - Number(b.leave_type_id))
     .map((balance) => ({
       ...balance,
+      entitled_days: Number(balance.entitled_days) + leaveAdjustmentDays(db, {
+        employeeId, leaveTypeId: balance.leave_type_id, shiftId: balance.shift_id, year,
+      }),
       nameAr: balance.name_ar,
       nameEn: balance.name_en,
       shiftAr: balance.shift_ar,

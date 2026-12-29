@@ -70,6 +70,30 @@ export function shiftForPunch(db, employee, now, tz) {
   return (fitting.length ? fitting : ranked).sort((a, b) => a.away - b.away)[0].shift;
 }
 
+/** The date a punch belongs to: yesterday, during the part of a night shift after midnight. */
+function nightDate(shift, now, tz) {
+  const today = toDateString(now, tz);
+  const window = shiftWindow(shift);
+  if (!window.crossesMidnight) return today;
+  return minutesOfDay(now, tz) < window.startMin + window.endDelta - 1440 ? addDays(today, -1) : today;
+}
+
+/** Yesterday's night shift still waiting for its check-out, up to six hours after its end. */
+function openNight(db, employee, now, tz) {
+  const record = get(
+    db,
+    `SELECT * FROM attendance_records
+     WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
+       AND COALESCE(is_cancelled, 0) = 0
+     ORDER BY check_in_at DESC LIMIT 1`,
+    [employee.id, addDays(toDateString(now, tz), -1)],
+  );
+  if (!record) return null;
+  const window = shiftWindow(shiftOfRecord(db, record, employee));
+  if (!window.crossesMidnight) return null;
+  return minutesOfDay(now, tz) <= window.startMin + window.endDelta - 1440 + 360 ? record : null;
+}
+
 /** The shift of a day already on record, with the times that day was judged by. */
 function shiftOfRecord(db, record, employee) {
   const shift = getShift(db, record.shift_id);
@@ -165,10 +189,13 @@ export function registerAttendanceRoutes(router) {
       ctx.db,
       `SELECT ar.*, sh.code AS shift_code, sh.name_ar AS shift_name_ar, sh.name_en AS shift_name_en
        FROM attendance_records ar LEFT JOIN shifts sh ON sh.id = ar.shift_id
-       WHERE ar.employee_id = ? AND ar.work_date = ? ORDER BY ar.shift_id, ar.id`,
+       WHERE ar.employee_id = ? AND ar.work_date = ? AND COALESCE(ar.is_cancelled, 0) = 0 ORDER BY ar.shift_id, ar.id`,
       [employee.id, today],
     );
-    const record = todaysRecords.length ? todaysRecords[todaysRecords.length - 1] : null;
+    // A night still open from yesterday is the one to close, while it lasts.
+    const record = todaysRecords.length
+      ? todaysRecords[todaysRecords.length - 1]
+      : openNight(ctx.db, employee, new Date(), tz);
     const shift = record ? shiftOfRecord(ctx.db, record, employee) : shiftForPunch(ctx.db, employee, new Date(), tz);
     return {
       date: today,
@@ -219,7 +246,13 @@ export function registerAttendanceRoutes(router) {
 
     const tz = companyTimezone(ctx.db);
     const now = new Date();
-    const today = toDateString(now, tz);
+    const wanted = body.shift_id
+      ? shiftForEmployee(ctx.db, getShift(ctx.db, Number(body.shift_id)), employee.id)
+      : shiftForPunch(ctx.db, employee, now, tz);
+    if (!wanted) throw badRequest('الشفت المطلوب مش موجود');
+    // Someone late for a night shift arrives after midnight: the day is the one
+    // the shift started on, or tomorrow's shift would find its day already taken.
+    const today = nightDate(wanted, now, tz);
     // Which shift is this check-in for? A person can work two shifts in one
     // day, so an explicit shift wins. If he already has a record today he must
     // say which shift this is; a genuine second tap on the same shift is caught
@@ -236,8 +269,7 @@ export function registerAttendanceRoutes(router) {
     const todays = todaysAll.filter((row) => !Number(row.is_cancelled || 0));
     let shift = null;
     if (body.shift_id) {
-      shift = shiftForEmployee(ctx.db, getShift(ctx.db, Number(body.shift_id)), employee.id);
-      if (!shift) throw badRequest('الشفت المطلوب مش موجود');
+      shift = wanted;
     } else if (todays.length) {
       const choices = all(
         ctx.db,
@@ -248,7 +280,7 @@ export function registerAttendanceRoutes(router) {
         shifts: choices.map((row) => ({ id: row.id, code: row.code, nameAr: row.name_ar, nameEn: row.name_en })),
       });
     } else {
-      shift = shiftForPunch(ctx.db, employee, now, tz);
+      shift = wanted;
     }
     // A shift the owner closed in this department accepts no attendance.
     if (!shiftOpenInDepartment(ctx.db, employee.department_id, shift.id)) {
@@ -365,7 +397,7 @@ export function registerAttendanceRoutes(router) {
     // An approved permission for today covers the lateness it was asked for, so
     // a late arrival he approved is neither flagged nor deducted.
     const rawMetrics = computeMetrics({ shift, workDate: today, checkInAt: now.toISOString(), checkOutAt: null, timeZone: tz });
-    const { metrics } = applyPermissionCover(ctx.db, employee.id, today, rawMetrics);
+    const { metrics } = applyPermissionCover(ctx.db, employee.id, today, rawMetrics, shift.id);
     const notes =
       geo.locationStatus === 'unavailable'
         ? 'location unavailable at check-in'
@@ -378,7 +410,8 @@ export function registerAttendanceRoutes(router) {
       run(
         ctx.db,
         `UPDATE attendance_records
-         SET check_in_at = ?, check_in_method = ?, check_in_lat = ?, check_in_lng = ?, check_in_accuracy_m = ?,
+         SET check_out_at = NULL, check_out_method = NULL,
+             check_in_at = ?, check_in_method = ?, check_in_lat = ?, check_in_lng = ?, check_in_accuracy_m = ?,
              check_in_distance_m = ?, shift_id = ?, late_minutes = ?, worked_minutes = 0,
              early_departure_minutes = 0, overtime_minutes = 0, status = ?, approval_status = 'auto_approved',
              notes = ?, location_status = ?, qr_token_id = ?, kiosk_device_id = ?, outside_geofence = ?,
@@ -475,6 +508,7 @@ export function registerAttendanceRoutes(router) {
           ctx.db,
           `SELECT * FROM attendance_records
            WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
+             AND COALESCE(is_cancelled, 0) = 0
            ORDER BY check_in_at DESC LIMIT 1`,
           [employee.id, today],
         );
@@ -487,6 +521,7 @@ export function registerAttendanceRoutes(router) {
         ctx.db,
         `SELECT * FROM attendance_records
          WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
+           AND COALESCE(is_cancelled, 0) = 0
          ORDER BY check_in_at DESC LIMIT 1`,
         [employee.id, yesterday],
       );
@@ -566,7 +601,7 @@ export function registerAttendanceRoutes(router) {
       checkOutAt: now.toISOString(),
       timeZone: tz,
     });
-    const { metrics } = applyPermissionCover(ctx.db, employee.id, record.work_date, rawMetrics);
+    const { metrics } = applyPermissionCover(ctx.db, employee.id, record.work_date, rawMetrics, record.shift_id);
 
     run(
       ctx.db,
@@ -909,7 +944,7 @@ export function registerAttendanceRoutes(router) {
     // A correction is a punch like any other: an approved permission for the day
     // covers its lateness here too, so a day entered by hand and a day punched by
     // the employee cannot disagree about what lateness means.
-    const { metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, rawMetrics);
+    const { metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, rawMetrics, record.shift_id);
 
     run(
       ctx.db,
