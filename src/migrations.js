@@ -1740,7 +1740,22 @@ export function applyUpdate20261229(db) {
   // How an approved line is paid, and the place of a person in the bank's sheet.
   changes.linePayMethod = ensureColumn(db, 'payroll_lines', 'pay_method', 'TEXT');
   changes.lineAccount = ensureColumn(db, 'payroll_lines', 'bank_account', 'TEXT');
+  // Not read any more: the bank's own template decides the order. It stays because
+  // the live database has it and its backups carry it.
   changes.bankOrder = ensureColumn(db, 'employees', 'bank_order', 'INTEGER');
+
+  // The bank's transfer sheet as uploaded. The latest one is the one in use.
+  if (hasTable(db, 'companies') && hasTable(db, 'users')) {
+    db.exec(`CREATE TABLE IF NOT EXISTS bank_templates (
+      id                  INTEGER PRIMARY KEY,
+      company_id          INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      filename            TEXT NOT NULL,
+      content             BLOB NOT NULL,
+      people              INTEGER NOT NULL,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      uploaded_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+  }
 
   // The two permissions that version brought, with their default holders.
   changes.rolesAndPermissions = ensureRolesAndPermissions(db);

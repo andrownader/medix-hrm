@@ -233,6 +233,9 @@ export const api = {
   createPenalty: (payload) => request('POST', '/api/penalties', payload),
   updatePenalty: (id, payload) => request('PATCH', `/api/penalties/${id}`, payload),
   disablePenalty: (id) => request('DELETE', `/api/penalties/${id}`),
+  bankTemplate: () => request('GET', '/api/payroll/bank-template'),
+  uploadBankTemplate: (payload) => request('POST', '/api/payroll/bank-template', payload),
+  bankTemplateUrl: () => '/api/payroll/bank-template/file',
   bankFileUrl: (runId, format) => `/api/payroll/runs/${runId}/bank-file${format === 'csv' ? '?format=csv' : ''}`,
   bankFile: (runId, format) => download(`/api/payroll/runs/${runId}/bank-file${format === 'csv' ? '?format=csv' : ''}`),
   /** One employee's payslip as a PDF file. */

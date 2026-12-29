@@ -175,6 +175,53 @@ export async function renderPayroll(ctx) {
 
   paintIncentives();
 
+  // The bank's own sheet: whoever is on it, in its order, is in the monthly file.
+  const templateBox = h('div', { class: 'grid', style: { gap: '10px' } }, h('div', { class: 'hint' }, t('common.loading')));
+  const templateCard = card({ title: t('bank.template'), sub: t('bank.templateSub'), body: templateBox });
+
+  function paintTemplate({ template, canUpload }) {
+    const picker = h('input', { type: 'file', accept: '.xlsx', hidden: true });
+    const upload = h('button', { class: 'btn primary sm', type: 'button', onclick: () => picker.click() }, template ? t('bank.replace') : t('bank.upload'));
+    picker.addEventListener('change', async () => {
+      const file = picker.files[0];
+      if (!file) return;
+      upload.disabled = true;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        const result = await api.uploadBankTemplate({ filename: file.name, file: btoa(binary) });
+        toast(t('bank.uploaded').replace('{n}', i18n.fmtNumber(result.template.people)), 'success', 5000);
+        paintTemplate(result);
+      } catch (error) {
+        toast(error.message || t('err.generic'), 'error', 7000);
+        upload.disabled = false;
+        picker.value = '';
+      }
+    });
+    const names = (title, items) =>
+      items.length
+        ? h('div', { class: 'notice' }, h('b', {}, `${title}: ${i18n.fmtNumber(items.length)}`),
+            h('ul', { style: { margin: '6px 0 0', paddingInlineStart: '18px' } }, items.map((item) => h('li', {}, item))))
+        : null;
+    templateBox.replaceChildren(
+      ...[
+        template
+          ? h('div', {}, h('b', {}, template.filename),
+              h('div', { class: 'hint' }, `${i18n.fmtDateTime(`${template.uploadedAt.replace(' ', 'T')}Z`)} · ${t('bank.matched')
+                .replace('{m}', i18n.fmtNumber(template.matched)).replace('{n}', i18n.fmtNumber(template.people))}`))
+          : h('div', { class: 'hint' }, t('bank.none')),
+        template ? names(t('bank.outside'), template.outside.map((row) => `${row.name} · ${row.code}${row.noAccount ? ` · ${t('bank.noAccount')}` : ''}`)) : null,
+        template ? names(t('bank.unknown'), template.unknown) : null,
+        h('div', { class: 'btn-row' },
+          canUpload ? upload : null,
+          canUpload ? picker : null,
+          template ? h('a', { class: 'btn ghost sm', href: api.bankTemplateUrl(), download: '' }, t('bank.download')) : null),
+      ].filter(Boolean),
+    );
+  }
+  api.bankTemplate().then(paintTemplate).catch(() => templateCard.remove());
+
   return h(
     'div',
     {},
@@ -190,6 +237,7 @@ export async function renderPayroll(ctx) {
     }),
     notice ? h('div', { style: { marginBlockEnd: '16px' } }, notice) : null,
     listCard,
+    h('div', { style: { marginBlockStart: '16px' } }, templateCard),
     h('div', { style: { marginBlockStart: '16px' } }, incentivesCard),
   );
 }
@@ -573,17 +621,18 @@ export async function renderPayrollRun(ctx) {
                     setTimeout(() => URL.revokeObjectURL(url), 10000);
                     toast(t('pay.bankSaved', 'الملف نزل على جهازك'), 'success');
                   } catch (error) {
-                    const missing = error.details?.missing;
+                    const outside = error.details?.outside;
+                    const missing = outside || error.details?.missing;
                     if (Array.isArray(missing) && missing.length) {
                       const dialog = modal({
-                        title: t('pay.bankMissingTitle'),
+                        title: outside ? t('bank.outsideTitle') : t('pay.bankMissingTitle'),
                         content: h(
                           'div',
                           {},
                           h(
                             'p',
                             { class: 'muted' },
-                            t('pay.bankMissingLead').replace('{n}', String(missing.length)),
+                            outside ? error.message : t('pay.bankMissingLead').replace('{n}', String(missing.length)),
                           ),
                           h(
                             'ul',

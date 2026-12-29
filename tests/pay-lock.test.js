@@ -1,6 +1,6 @@
 /**
  * An approved month keeps how each person is paid; the cash sheet pays what is
- * left after an advance; the bank file follows the bank's own order.
+ * left after an advance.
  *
  * Run with: node tests/pay-lock.test.js
  */
@@ -21,12 +21,9 @@ const created = await owner.json('POST', '/api/payroll/runs', { year, month });
 const runId = created.body?.run?.id;
 const paid = db.prepare('SELECT employee_id, employee_code, gross_amount FROM payroll_lines WHERE run_id = ? AND net_amount > 0 ORDER BY employee_code').all(runId);
 check('the demo month pays several people', paid.length >= 4, paid.length);
-const [cash, bank, first, second] = paid;
+const [cash, bank] = paid;
 
 await owner.json('PATCH', `/api/employees/${cash.employee_id}`, { pay_method: 'manual' });
-await owner.json('PATCH', `/api/employees/${first.employee_id}`, { bank_order: 1 });
-await owner.json('PATCH', `/api/employees/${second.employee_id}`, { bank_order: 2 });
-check('a place in the bank file is a whole number', (await owner.json('PATCH', `/api/employees/${second.employee_id}`, { bank_order: 1.5 })).status === 400);
 const advance = await owner.json('PATCH', `/api/payroll/advances/${cash.employee_id}`, { year, month, percent: 10, paid_on: '2026-11-15' });
 check('part of the month is paid early', advance.status === 200, advance);
 
@@ -48,9 +45,6 @@ async function bankFile() {
 }
 const original = await bankFile();
 check('the bank file leaves the cash person out', original.status === 200 && !original.codes.includes(cash.employee_code), original.text.slice(0, 200));
-check('people with a place come first, in that order', original.codes[0] === first.employee_code && original.codes[1] === second.employee_code, original.codes.slice(0, 4));
-const rest = original.codes.slice(2);
-check('everybody else follows by code', JSON.stringify(rest) === JSON.stringify([...rest].sort()), rest.slice(0, 5));
 
 // After approval, both people change how they are paid.
 await owner.json('PATCH', `/api/employees/${cash.employee_id}`, { pay_method: 'bank' });

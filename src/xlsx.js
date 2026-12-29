@@ -155,6 +155,26 @@ export function readSheet(buffer) {
   return rows;
 }
 
+/** The first worksheet with every part of the file kept, so it can be written back as it was. */
+export function openSheet(buffer) {
+  const files = readZipEntries(buffer);
+  const sheetPath = firstSheetPath(files);
+  if (!sheetPath) throw new Error('No worksheet in this workbook');
+  const sheet = files.get(sheetPath).toString('utf8');
+  const strings = sharedStrings(files.get('xl/sharedStrings.xml')?.toString('utf8') ?? null);
+  const cells = new Map();
+  for (const xml of sheet.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) || []) {
+    const ref = (xml.match(/\sr="([A-Z]+\d+)"/) || [])[1];
+    if (!ref) continue;
+    const type = (xml.match(/\st="([^"]+)"/) || [])[1] || 'n';
+    const v = (xml.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+    const value = type === 's' ? strings[Number(v)] ?? '' : type === 'inlineStr' ? textOf(xml) : v === undefined ? '' : decodeXml(v.trim());
+    cells.set(ref, { value, formula: /<f\b/.test(xml) });
+  }
+  if (cells.size > MAX_ROWS * 10) throw new Error('This spreadsheet is too large');
+  return { files, sheetPath, sheet, cells };
+}
+
 export default { readSheet };
 
 

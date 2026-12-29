@@ -135,8 +135,6 @@ function shapeEmployee(row, { sensitive }) {
     // Where the treasury pays this person. Restricted like the pay fields.
     bankName: sensitive ? row.bank_name : undefined,
     bankAccount: sensitive ? row.bank_account : undefined,
-    // His place in the bank's sheet; none means after everybody who has one.
-    bankOrder: sensitive ? row.bank_order ?? null : undefined,
   };
 }
 
@@ -755,13 +753,6 @@ export function registerEmployeeRoutes(router) {
         );
       }
     }
-    if (body.bank_order !== undefined) {
-      const place = body.bank_order === '' || body.bank_order === null ? null : Number(body.bank_order);
-      if (place !== null && (!Number.isInteger(place) || place < 1 || place > 9999)) {
-        throw badRequest('الترتيب في ملف البنك لازم يكون رقم صحيح من ١', { field: 'bank_order' });
-      }
-      body.bank_order = place;
-    }
 
     // Punching from anywhere is the owner's call, not the clerk's: the flag is
     // handled apart from the rest of the record, refused without the permission,
@@ -820,7 +811,7 @@ export function registerEmployeeRoutes(router) {
       sick_leave_balance: 'sick_leave_balance', emergency_contact_name: 'emergency_contact_name',
       emergency_contact_phone: 'emergency_contact_phone', email: 'email',
       bank_name: 'bank_name', bank_account: 'bank_account', hourly_rate: 'hourly_rate',
-      religion: 'religion', pay_method: 'pay_method', bank_order: 'bank_order',
+      religion: 'religion', pay_method: 'pay_method',
     };
     const sets = [];
     const params = [];

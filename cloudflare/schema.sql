@@ -124,6 +124,16 @@ CREATE TABLE audit_logs (
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE bank_templates (
+      id                  INTEGER PRIMARY KEY,
+      company_id          INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      filename            TEXT NOT NULL,
+      content             BLOB NOT NULL,
+      people              INTEGER NOT NULL,
+      uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      uploaded_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
 CREATE TABLE branches (
   id                 INTEGER PRIMARY KEY,
   company_id         INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

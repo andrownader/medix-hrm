@@ -39,6 +39,7 @@ const ACTION_LABELS = {
   'leave.year.grant': ['منح أرصدة الإجازات السنوية', 'Yearly leave grant'],
   'leave.cancel': ['إلغاء إجازة', 'Leave cancelled'],
   'payroll.run.create': ['إنشاء كشف مرتب', 'Payroll run created'],
+  'payroll.bank_template': ['رفع قالب البنك', 'Bank template uploaded'],
   'payroll.run.delete': ['حذف كشف مرتب', 'Payroll run deleted'],
   'payroll.run.approve': ['اعتماد كشف مرتب', 'Payroll run approved'],
   'payroll.incentive.add': ['إضافة حافز', 'Bonus added'],

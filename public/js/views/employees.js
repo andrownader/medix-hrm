@@ -683,7 +683,6 @@ export async function renderEmployeeProfile(ctx) {
     ],
     value: employee.payMethod === 'manual' ? 'manual' : 'bank',
   });
-  const bankOrderInput = input({ type: 'number', min: 1, step: 1, value: employee.bankOrder ?? '' });
   const bankCard = canSeePay
     ? card({
         title: t('emp.bank', 'بيانات البنك'),
@@ -694,7 +693,6 @@ export async function renderEmployeeProfile(ctx) {
           field(t('emp.payMethod', 'طريقة القبض'), payMethodSelect),
           field(t('emp.bankName', 'البنك'), bankNameInput),
           field(t('emp.bankAccount', 'رقم الحساب / IBAN'), bankAccountInput),
-          field(t('emp.bankOrder', 'الترتيب في ملف البنك'), bankOrderInput, t('emp.bankOrderHint', 'اختياري. من غير ترتيب بينزل في آخر الملف.')),
           h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
           h(
             'button',
@@ -707,7 +705,6 @@ export async function renderEmployeeProfile(ctx) {
                     pay_method: payMethodSelect.value,
                     bank_name: bankNameInput.value,
                     bank_account: bankAccountInput.value,
-                    bank_order: bankOrderInput.value === '' ? null : Number(bankOrderInput.value),
                   });
                   toast(t('common.saved', 'اتحفظ'), 'success');
                 } catch (error) {

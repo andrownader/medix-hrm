@@ -4,6 +4,7 @@ import { FORMULA_CONFIRMED, FORMULA_VERSION, PENDING_QUESTIONS, computePayFromDa
 import { applyLoanDeductions, loanInstallmentFor, recordLoanDeduction } from './loans.js';
 import { can } from '../auth.js';
 import { normalizeAccount } from '../bank.js';
+import { fillBankTemplate, MAX_TEMPLATE_BYTES, readBankTemplate } from '../bank-template.js';
 import { freezePayMethods, lineAccount, linePayMethod } from '../pay-method.js';
 import { shiftForEmployee } from '../services/shift-times.js';
 import { buildAlexBankXlsx } from '../xlsx.js';
@@ -498,6 +499,40 @@ export function fillRunLines(db, runId, year, month) {
   return employees.length;
 }
 
+/** The bank's sheet in use: the last one uploaded. */
+function currentTemplate(db, companyId) {
+  const row = get(db, 'SELECT * FROM bank_templates WHERE company_id = ? ORDER BY id DESC LIMIT 1', [companyId]);
+  return row ? { ...row, content: Buffer.from(row.content) } : null;
+}
+
+/** What the payroll page says about it: whom the names on it are, and who is missing. */
+function describeTemplate(db, user) {
+  const template = currentTemplate(db, user.companyId);
+  if (!template) return { template: null, canUpload: can(user, 'payroll.manage') };
+  const people = readBankTemplate(template.content).people;
+  const staff = all(
+    db,
+    `SELECT employee_code, first_name_ar || ' ' || last_name_ar AS name, bank_account, pay_method FROM employees
+     WHERE company_id = ? AND archived_at IS NULL AND employment_status <> 'terminated' ORDER BY employee_code`,
+    [user.companyId],
+  ).map((row) => ({ ...row, account: normalizeAccount(row.bank_account) }));
+  const accounts = new Set(staff.filter((row) => row.account).map((row) => row.account));
+  const listed = new Set(people.map((person) => person.account));
+  return {
+    canUpload: can(user, 'payroll.manage'),
+    template: {
+      filename: template.filename,
+      uploadedAt: template.uploaded_at,
+      people: people.length,
+      matched: people.filter((person) => accounts.has(person.account)).length,
+      unknown: people.filter((person) => !accounts.has(person.account)).map((person) => person.payee),
+      outside: staff
+        .filter((row) => row.pay_method !== 'manual' && !listed.has(row.account))
+        .map((row) => ({ code: row.employee_code, name: row.name, noAccount: !row.account })),
+    },
+  };
+}
+
 export function registerPayrollRoutes(router) {
   router.get('/api/payroll/runs', (ctx) => {
     requirePayrollView(ctx.user);
@@ -858,6 +893,54 @@ export function registerPayrollRoutes(router) {
    * quietly leaves people out is worse than no file at all — the refusal names
    * them and counts them.
    */
+  router.get('/api/payroll/bank-template', (ctx) => {
+    requirePayrollView(ctx.user);
+    return describeTemplate(ctx.db, ctx.user);
+  });
+
+  /** The stored file, as it was uploaded. */
+  router.get('/api/payroll/bank-template/file', (ctx) => {
+    requirePayrollView(ctx.user);
+    const template = currentTemplate(ctx.db, ctx.user.companyId);
+    if (!template) throw notFound('لسه مفيش قالب بنك مرفوع');
+    ctx.res.writeHead(200, {
+      'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'content-disposition': `attachment; filename="bank-template.xlsx"; filename*=UTF-8''${encodeURIComponent(template.filename)}`,
+      'content-length': template.content.length,
+      'cache-control': 'private, no-store',
+    });
+    ctx.res.end(template.content);
+    return undefined;
+  });
+
+  /** A new template replaces the one in use, from the next file on. */
+  router.post('/api/payroll/bank-template', async (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const body = await ctx.body();
+    const content = Buffer.from(String(body.file || '').replace(/^data:[^,]+,/, ''), 'base64');
+    if (!content.length) throw badRequest('اختار ملف البنك الأول');
+    if (content.length > MAX_TEMPLATE_BYTES) throw badRequest('الملف كبير، الحد الأقصى ٥٠٠ كيلوبايت');
+    let people;
+    try {
+      people = readBankTemplate(content).people;
+    } catch (error) {
+      throw badRequest(error.message);
+    }
+    const filename = String(body.filename || 'bank-template.xlsx').replace(/[\r\n"\\/]/g, ' ').trim().slice(0, 120) || 'bank-template.xlsx';
+    const id = run(
+      ctx.db,
+      'INSERT INTO bank_templates (company_id, filename, content, people, uploaded_by_user_id) VALUES (?, ?, ?, ?, ?)',
+      [ctx.user.companyId, filename, content, people.length, ctx.user.id],
+    ).lastInsertRowid;
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'payroll.bank_template', 'bank_template', ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(id), JSON.stringify({ filename, people: people.length }), ctx.ip || null],
+    );
+    return describeTemplate(ctx.db, ctx.user);
+  });
+
   router.get('/api/payroll/runs/:id/bank-file', (ctx) => {
     requirePayrollView(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
@@ -867,14 +950,12 @@ export function registerPayrollRoutes(router) {
     }
     const rows = all(
       ctx.db,
-      // The bank's sheet has its own order of people. Whoever has no place in it
-      // yet comes after them, by code.
       `SELECT l.id, l.employee_code, l.employee_name_ar, l.net_amount,
               COALESCE(l.payable_amount, l.net_amount) AS payable_amount,
               l.advance_amount, l.pay_method, l.bank_account, e.bank_name,
               e.bank_account AS employee_bank_account, e.pay_method AS employee_pay_method
        FROM payroll_lines l JOIN employees e ON e.id = l.employee_id
-       WHERE l.run_id = ? ORDER BY e.bank_order IS NULL, e.bank_order, l.employee_code`,
+       WHERE l.run_id = ? ORDER BY l.employee_code`,
       [runRow.id],
     ).map((row) => ({ ...row, approved_account: row.bank_account, bank_account: lineAccount(row), method: linePayMethod(row) }));
     if (!rows.length) throw conflict('الكشف مفيش فيه موظفين، فمفيش ملف بنك');
@@ -884,10 +965,13 @@ export function registerPayrollRoutes(router) {
     // lines only - and a cash line with no account cannot hold the file back.
     // Somebody with nothing left to receive is no transfer either.
     const payable = rows.filter((row) => row.method !== 'manual' && Number(row.payable_amount || 0) > 0);
-    if (rows.some((row) => row.method !== 'manual') && !payable.length) {
+    const format = String(ctx.query.get('format') || 'xlsx').toLowerCase();
+    // The bank's own template names everybody on it every month, paid or not.
+    const template = format === 'csv' ? null : currentTemplate(ctx.db, ctx.user.companyId);
+    if (!template && rows.some((row) => row.method !== 'manual') && !payable.length) {
       throw conflict('مفيش مبالغ مستحقة للتحويل البنكي في الشهر ده');
     }
-    if (!payable.length) {
+    if (!template && !payable.length) {
       throw conflict('كل موظفين الكشف بيقبضوا مانيوال، فمفيش تحويل بنكي في الشهر ده');
     }
     const missing = payable
@@ -911,15 +995,28 @@ export function registerPayrollRoutes(router) {
       );
     }
 
+    if (template) {
+      const listed = new Set(readBankTemplate(template.content).people.map((person) => person.account));
+      const outside = payable
+        .filter((row) => !listed.has(row.bank_account))
+        .map((row) => ({ code: row.employee_code, name: row.employee_name_ar }));
+      if (outside.length) {
+        throw conflict(
+          `${outside.length} موظف ليهم مرتب بنك ورقم حسابهم مش في قالب البنك. ارفع قالب فيه أساميهم، أو خلّي قبضهم كاش قبل اعتماد الشهر`,
+          { outside, outsideCount: outside.length },
+        );
+      }
+    }
+
     // From here the file exists, so the month keeps the account it was paid to.
     for (const row of payable) {
       if (normalizeAccount(row.approved_account) === row.bank_account) continue;
       run(ctx.db, 'UPDATE payroll_lines SET bank_account = ? WHERE id = ?', [row.bank_account, row.id]);
     }
 
-    const format = String(ctx.query.get('format') || 'xlsx').toLowerCase();
     if (format !== 'csv') {
-      const workbook = buildAlexBankXlsx({
+      const amounts = new Map(payable.map((row) => [row.bank_account, Number(row.payable_amount || 0)]));
+      const workbook = template ? fillBankTemplate(template.content, amounts) : buildAlexBankXlsx({
         rows: payable.map((row) => ({
           payee: row.employee_name_ar,
           account: normalizeAccount(row.bank_account),
