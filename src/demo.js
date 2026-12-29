@@ -1,11 +1,28 @@
 import { all, get, run } from './db.js';
-import { seedDatabase } from './seed.js';
+import { DEMO_ACCOUNTS, seedDatabase } from './seed.js';
 
 /** The two roles the demo seed has no account for. They share the demo employee's password. */
 const EXTRA = [
   ['fin@smarthrm.local', 'finance_manager'],
   ['acc@smarthrm.local', 'accountant'],
 ];
+
+const PASSWORDS = Object.fromEntries(DEMO_ACCOUNTS.map((account) => [account.email, account.password]));
+
+/** One account per role, for the sign-in page of a copy with made-up people. Never sent by a real install. */
+export const DEMO_LOGINS = [
+  ['مدير النظام', 'Super Admin', 'admin@smarthrm.local'],
+  ['مدير الموارد البشرية', 'HR Manager', 'hr@smarthrm.local'],
+  ['مدير قسم', 'Department Manager', 'manager@smarthrm.local'],
+  ['المدير المالي', 'Finance Manager', 'fin@smarthrm.local'],
+  ['مدير الحسابات', 'Accounts Manager', 'acc@smarthrm.local'],
+  ['موظف', 'Employee', 'employee@smarthrm.local'],
+].map(([labelAr, labelEn, email]) => ({
+  labelAr,
+  labelEn,
+  email,
+  password: PASSWORDS[email] || PASSWORDS['employee@smarthrm.local'],
+}));
 
 /**
  * Made-up people, and an account for each of the six roles, in an empty
