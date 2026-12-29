@@ -940,11 +940,11 @@ export async function renderEmployeeProfile(ctx) {
           body: h(
             'div',
             { class: 'grid', style: { gap: '10px' } },
-            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
               field(t('emp.adjustType', 'نوع الإجازة'), typeSelect),
               field(t('emp.adjustShift', 'الشفت'), shiftSelect),
             ),
-            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
               field(t('emp.adjustYear', 'السنة'), yearInput),
               field(t('emp.adjustDays', 'أيام (+) أو (-)'), daysInput),
             ),

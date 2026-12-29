@@ -181,7 +181,7 @@ export async function renderEmployeeForm(ctx) {
       sync,
       wrap: h(
         'div',
-        { class: 'grid', style: { gridTemplateColumns: '1fr 130px 170px', gap: '8px', alignItems: 'center' } },
+        { class: 'grid rate-row' },
         h(
           'label',
           { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
@@ -331,7 +331,7 @@ export async function renderEmployeeForm(ctx) {
       { class: 'grid', style: { gap: '12px' } },
       h(
         'div',
-        { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } },
+        { class: 'grid cols-2', style: { gap: '12px' } },
         field(`${t('emp.firstAr', 'الاسم الأول (عربي)')} *`, firstAr),
         field(`${t('emp.lastAr', 'اسم العائلة (عربي)')} *`, lastAr),
         field(`${t('emp.firstEn', 'الاسم الأول (إنجليزي)')} *`, firstEn),
@@ -346,7 +346,7 @@ export async function renderEmployeeForm(ctx) {
       ),
       h(
         'div',
-        { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } },
+        { class: 'grid cols-2', style: { gap: '12px' } },
         field(t('emp.emergencyName'), emergencyName),
         field(t('emp.emergencyPhone'), emergencyPhone),
       ),
@@ -357,7 +357,7 @@ export async function renderEmployeeForm(ctx) {
     title: t('emp.employment'),
     body: h(
       'div',
-      { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } },
+      { class: 'grid cols-2', style: { gap: '12px' } },
       field(`${t('common.department')} *`, department),
       field(`${t('common.branch')} *`, branch),
       field(t('emp.jobTitle', 'المسمى الوظيفي'), jobTitleAr),
@@ -419,11 +419,11 @@ export async function renderEmployeeForm(ctx) {
         body: h(
           'div',
           { class: 'grid', style: { gap: '10px' } },
-          h('div', { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } }, field(t('pay.basis'), basis), monthlyWrap),
+          h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(t('pay.basis'), basis), monthlyWrap),
           h('div', { class: 'hint' }, t('emp.shiftHint')),
           h('div', { class: 'grid', style: { gap: '6px' } }, shiftRows.map((row) => row.wrap)),
           h('div', { class: 'hint' }, t('emp.rateHint', 'سعر الشفت مطلوب عشان المرتب يتحسب')),
-          h('div', { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } },
+          h('div', { class: 'grid cols-2', style: { gap: '12px' } },
             field(t('emp.payMethod', 'طريقة القبض'), payMethod)),
           h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
           bankFields,

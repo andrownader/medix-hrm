@@ -62,7 +62,7 @@ function adminDashboard(ctx, data) {
       value: i18n.fmtNumber(k.absentToday),
       iconName: 'xCircle',
       tone: 'red',
-      foot: `${i18n.fmtNumber(k.onLeave)} ${t('dash.onLeave')}`,
+      foot: `${i18n.fmtNumber(k.onLeaveToday)} ${t('dash.onLeave')}`,
     }),
   );
 

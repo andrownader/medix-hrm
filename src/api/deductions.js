@@ -22,7 +22,7 @@ import { fillRunLines } from './payroll.js';
  * person the owner step is pinned to (approvals.owner_employee_id, which is
  * رامي's employee file) — not every finance role, and not every manager.
  */
-function canDecideDeduction(db, user) {
+export function canDecideDeduction(db, user) {
   if (String(user?.role || '') === 'super_admin') return true;
   const pinned = Number(getSetting(db, 'approvals.owner_employee_id', 0)) || 0;
   return Boolean(pinned && user?.employeeId && Number(user.employeeId) === pinned);

@@ -139,7 +139,7 @@ export async function renderAdvances(ctx) {
         { class: 'grid', style: { gap: '12px' } },
         h(
           'div',
-          { class: 'grid', style: { gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '12px' } },
+          { class: 'grid cols-4 keep-2', style: { gap: '12px' } },
           field(t('common.month', 'الشهر'), monthSelect()),
           field(t('common.year', 'السنة'), yearSelect()),
           field(t('adv.percent', 'النسبة %'), percentInput),

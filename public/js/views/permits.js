@@ -162,7 +162,7 @@ export async function renderPermits(ctx) {
           'div',
           {},
           h('div', { class: 'grid', style: { gap: '12px' } }, targetSelect, kindField, dateField, shiftField),
-          h('div', { class: 'grid', style: { gap: '12px', gridTemplateColumns: '1fr 1fr' } }, startField, endField),
+          h('div', { class: 'grid cols-2 keep-2', style: { gap: '12px' } }, startField, endField),
           h('div', { class: 'grid', style: { gap: '12px' } }, minutesField, reasonField),
           h(
             'div',
