@@ -116,6 +116,17 @@ async function actions(browser) {
   await page.click('#bell');
   await page.waitForSelector('.dropdown .notif .t');
   check('the bell shows titles', (await page.locator('.dropdown .notif .t').allInnerTexts()).every((text) => text.trim()));
+
+  await page.evaluate(() => { location.hash = '#/settings'; });
+  await page.waitForSelector('input[name=branch_name_ar]');
+  const name = `فرع ${Date.now()}`;
+  await page.fill('input[name=branch_name_ar]', name);
+  await page.fill('input[name=branch_lat]', '30.0982732');
+  await page.fill('input[name=branch_lng]', '31.3398222');
+  const card = page.locator('.card:has(input[name=branch_lat])');
+  await card.locator('.btn.primary').click();
+  await card.locator('.bar-row', { hasText: name }).waitFor({ timeout: 15000 });
+  check('a new branch is offered to the door screens at once', (await page.locator('option', { hasText: name }).count()) > 0);
   await context.close();
 }
 

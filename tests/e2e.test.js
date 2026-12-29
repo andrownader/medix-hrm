@@ -392,7 +392,9 @@ async function main() {
       colleagueInbox.body.items.some((item) => item.id === leaveApprovalId),
     );
 
-    const balanceBefore = await employee.get('/api/leaves/balances');
+    // Days in January come off next year's balance, whenever they are asked for.
+    const balancesThen = `/api/leaves/balances?year=${leaveDates.start.slice(0, 4)}`;
+    const balanceBefore = await employee.get(balancesThen);
     const regularBefore = balanceBefore.body.balances.find((balance) => balance.key === 'regular');
 
     const step1 = await colleague.post(`/api/approvals/${leaveApprovalId}/decide`, { decision: 'approve' });
@@ -409,7 +411,7 @@ async function main() {
     const step3 = await admin.post(`/api/approvals/${leaveApprovalId}/decide`, { decision: 'approve' });
     check('owner approval settles the request', step3.status === 200 && step3.body.status === 'approved', step3.body);
 
-    const balanceAfter = await employee.get('/api/leaves/balances');
+    const balanceAfter = await employee.get(balancesThen);
     const regularAfter = balanceAfter.body.balances.find((balance) => balance.key === 'regular');
     check(
       'leave balance is deducted only after the owner approves',

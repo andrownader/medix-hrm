@@ -373,7 +373,7 @@ export function registerAttendanceRoutes(router) {
           reason: 'out_of_geofence',
         });
         throw conflict(
-          `إنت بعيد عن المعمل ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل حضورك.`,
+          `إنت بعيد عن ${employee.branch_ar} ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل حضورك.`,
           { distanceMeters: Math.round(geo.distance), radiusMeters: geo.radius },
         );
       }
@@ -589,7 +589,7 @@ export function registerAttendanceRoutes(router) {
           reason: 'out_of_geofence',
         });
         throw conflict(
-          `إنت بعيد عن المعمل ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل انصرافك. قرب من المعمل وحاول تاني، ولو مش قادر، مديرك أو الموارد البشرية بيقفلوا اليوم يدوي.`,
+          `إنت بعيد عن ${employee.branch_ar} ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل انصرافك. قرب من الفرع وحاول تاني، ولو مش قادر، مديرك أو الموارد البشرية بيقفلوا اليوم يدوي.`,
           { distanceMeters: Math.round(geo.distance), radiusMeters: geo.radius },
         );
       }

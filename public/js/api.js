@@ -258,6 +258,7 @@ export const api = {
   settings: () => request('GET', '/api/settings'),
   saveSettings: (settings) => request('PATCH', '/api/settings', { settings }),
   branches: () => request('GET', '/api/branches'),
+  createBranch: (payload) => request('POST', '/api/branches', payload),
   saveBranch: (id, payload) => request('PATCH', `/api/branches/${id}`, payload),
   prefs: (payload) => request('PATCH', '/api/auth/preferences', payload),
 

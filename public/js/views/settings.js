@@ -764,75 +764,130 @@ export async function renderSettings(ctx) {
       })
     : null;
 
-  // The lab's own point on the map. Attendance compares each punch with it, so
-  // without it every check-in reads «الموقع غير متاح» however close the person
-  // stands. Set it once from the phone of someone standing in the lab.
-  const branchData = await api.branches().catch(() => null);
-  const branch = branchData?.branches?.[0] || null;
-  const labCard = branch
-    ? card({
-        title: t('set.labLocation'),
-        sub: t('set.labLocationHint'),
-        body: (() => {
-          const latInput = input({ type: 'number', step: 'any', value: branch.latitude ?? '', placeholder: '30.0444' });
-          const lngInput = input({ type: 'number', step: 'any', value: branch.longitude ?? '', placeholder: '31.2357' });
-          const radiusInput = input({ type: 'number', value: branch.geofenceRadiusM ?? 400 });
-          const useMine = h(
-            'button',
-            {
-              class: 'btn ghost sm',
-              onclick: () => {
-                if (!navigator.geolocation) return toast(t('set.labNoGeo'), 'error', 5000);
-                useMine.disabled = true;
-                navigator.geolocation.getCurrentPosition(
-                  (position) => {
-                    latInput.value = position.coords.latitude.toFixed(6);
-                    lngInput.value = position.coords.longitude.toFixed(6);
-                    toast(`${t('set.labAccuracy')}: ${Math.round(position.coords.accuracy)} ${t('set.meters')}`, 'success', 5000);
-                    useMine.disabled = false;
-                  },
-                  () => {
-                    toast(t('set.labGeoDenied'), 'error', 5000);
-                    useMine.disabled = false;
-                  },
-                  { enableHighAccuracy: true, timeout: 10000 },
-                );
-              },
+  // The branches and their points on the map. Attendance compares each punch
+  // with the point of the person's own branch.
+  const branchCard = card({
+    title: t('set.branches'),
+    sub: t('set.branchesHint'),
+    body: h('div', { class: 'grid', style: { gap: '10px' } }, h('div', { class: 'hint' }, t('common.loading'))),
+  });
+
+  async function paintBranches(editing = null) {
+    const box = branchCard.querySelector('.grid');
+    const { branches } = await api.branches().catch(() => ({ branches: [] }));
+    const rows = branches.map((branch) =>
+      h(
+        'div',
+        { class: 'bar-row', style: { alignItems: 'center' } },
+        h(
+          'div',
+          {},
+          h('b', {}, i18n.pick(branch, 'name')),
+          h(
+            'div',
+            { class: 'hint' },
+            // A Latin code between two numbers would shuffle an Arabic line.
+            h('bdi', {}, `${branch.staff} ${t('set.branchStaff')}`),
+            ' · ',
+            h('bdi', {}, branch.latitude == null ? t('set.labUnset') : `${branch.geofenceRadiusM} ${t('set.meters')}`),
+            ' · ',
+            `${t('set.branchCode')} `,
+            h('bdi', {}, branch.code),
+          ),
+        ),
+        h(
+          'span',
+          { class: 'btn-row' },
+          branch.latitude == null
+            ? null
+            : h(
+                'a',
+                {
+                  class: 'btn ghost sm',
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  href: `https://www.google.com/maps/search/?api=1&query=${branch.latitude},${branch.longitude}`,
+                },
+                t('set.branchMap'),
+              ),
+          h('button', { class: 'btn ghost sm', onclick: () => paintBranches(branch) }, t('common.edit')),
+        ),
+      ),
+    );
+
+    const nameAr = input({ name: 'branch_name_ar', value: editing?.nameAr ?? '' });
+    const nameEn = input({ name: 'branch_name_en', value: editing?.nameEn ?? '' });
+    const lat = input({ name: 'branch_lat', type: 'number', step: 'any', value: editing?.latitude ?? '', placeholder: '30.0444' });
+    const lng = input({ name: 'branch_lng', type: 'number', step: 'any', value: editing?.longitude ?? '', placeholder: '31.2357' });
+    const radius = input({ name: 'branch_radius', type: 'number', value: editing?.geofenceRadiusM ?? 50 });
+    const useMine = h(
+      'button',
+      {
+        class: 'btn ghost sm',
+        onclick: () => {
+          if (!navigator.geolocation) return toast(t('set.labNoGeo'), 'error', 5000);
+          useMine.disabled = true;
+          navigator.geolocation.getCurrentPosition(
+            (position) => {
+              lat.value = position.coords.latitude.toFixed(6);
+              lng.value = position.coords.longitude.toFixed(6);
+              toast(`${t('set.labAccuracy')}: ${Math.round(position.coords.accuracy)} ${t('set.meters')}`, 'success', 5000);
+              useMine.disabled = false;
             },
-            t('set.labUseMine'),
-          );
-          const saveButton = h(
-            'button',
-            {
-              class: 'btn primary sm',
-              onclick: async () => {
-                saveButton.disabled = true;
-                try {
-                  await api.saveBranch(branch.id, {
-                    latitude: latInput.value === '' ? null : Number(latInput.value),
-                    longitude: lngInput.value === '' ? null : Number(lngInput.value),
-                    geofence_radius_m: Number(radiusInput.value || 400),
-                  });
-                  toast(t('common.saved'), 'success');
-                  ctx.refresh?.();
-                } catch (error) {
-                  toast(error.message, 'error', 5000);
-                } finally {
-                  saveButton.disabled = false;
-                }
-              },
+            () => {
+              toast(t('set.labGeoDenied'), 'error', 5000);
+              useMine.disabled = false;
             },
-            t('common.save'),
+            { enableHighAccuracy: true, timeout: 10000 },
           );
-          return [
-            h('div', { class: 'field-row' }, field(t('set.labLat'), latInput), field(t('set.labLng'), lngInput)),
-            h('div', { class: 'field-row' }, field(t('set.labRadius'), radiusInput), h('div', { class: 'field' }, h('label', {}, '\u00a0'), useMine)),
-            h('div', { class: 'hint' }, branch.latitude == null ? t('set.labUnset') : `${branch.latitude}, ${branch.longitude} · ${branch.geofenceRadiusM} ${t('set.meters')}`),
-            h('div', { class: 'btn-row', style: { marginBlockStart: '8px' } }, saveButton),
-          ];
-        })(),
-      })
-    : null;
+        },
+      },
+      t('set.labUseMine'),
+    );
+    const save = h(
+      'button',
+      {
+        class: 'btn primary sm',
+        onclick: async () => {
+          const payload = {
+            name_ar: nameAr.value.trim(),
+            name_en: nameEn.value.trim(),
+            latitude: lat.value === '' ? null : Number(lat.value),
+            longitude: lng.value === '' ? null : Number(lng.value),
+            geofence_radius_m: Number(radius.value || 50),
+          };
+          try {
+            if (editing) await api.saveBranch(editing.id, payload);
+            else await api.createBranch(payload);
+            toast(t(editing ? 'common.saved' : 'set.branchAdded'), 'success');
+            // The other pages pick a branch from the list loaded at sign-in.
+            Object.assign(ctx.meta, await api.meta());
+            await Promise.all([paintBranches(), paintKiosk()]);
+          } catch (error) {
+            toast(error.message, 'error', 5000);
+          }
+        },
+      },
+      t(editing ? 'common.save' : 'set.branchAdd'),
+    );
+    const form = h(
+      'div',
+      { class: 'grid', style: { gap: '8px', marginBlockStart: '10px' } },
+      h('b', {}, editing ? `${t('common.edit')}: ${i18n.pick(editing, 'name')}` : t('set.branchNew')),
+      h('div', { class: 'field-row' }, field(t('shifts.nameAr'), nameAr), field(t('shifts.nameEn'), nameEn)),
+      h('div', { class: 'field-row' }, field(t('set.labLat'), lat), field(t('set.labLng'), lng)),
+      h('div', { class: 'field-row' }, field(t('set.labRadius'), radius), h('div', { class: 'field' }, h('label', {}, '\u00a0'), useMine)),
+      h(
+        'div',
+        { class: 'btn-row' },
+        save,
+        editing ? h('button', { class: 'btn ghost sm', onclick: () => paintBranches() }, t('common.cancel')) : null,
+      ),
+    );
+    box.replaceChildren(...rows, form);
+    if (editing) nameAr.focus();
+  }
+  paintBranches();
 
   return h(
     'div',
@@ -841,7 +896,7 @@ export async function renderSettings(ctx) {
     tabbed({
       key: 'settings',
       tabs: [
-        { id: 'attendance', label: t('nav.attendanceShort'), body: [attendanceCard, labCard, shiftsCard, kioskCard] },
+        { id: 'attendance', label: t('nav.attendanceShort'), body: [attendanceCard, branchCard, shiftsCard, kioskCard] },
         { id: 'leave', label: t('set.tab.leave'), body: [leaveCard, entitlementCard, holidaysCard] },
         { id: 'pay', label: t('nav.pay'), body: [insuranceCard, penaltiesCard] },
         { id: 'approvals', label: t('set.tab.approvals'), body: [chainCard, notifyCard] },
