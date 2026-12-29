@@ -202,7 +202,9 @@ export async function renderPayrollRun(ctx) {
   const rowsForTotals = data.lines || [];
   const sum = (key, get = (row) => Number(row[key] || 0)) => rowsForTotals.reduce((total, row) => total + get(row), 0);
   const money = (value) => i18n.fmtNumber(Number(value || 0));
-  const treasuryTotal = sum('netAmount');
+  // What is still to leave the treasury: an advance was already handed over.
+  const treasuryTotal = sum('payableAmount', (row) => Number(row.payableAmount ?? row.netAmount ?? 0));
+  const advanceTotal = sum('advanceAmount');
   const totals = {
     paidShifts: sum('paidShifts'),
     scheduledShifts: sum('scheduledShifts'),
@@ -216,7 +218,7 @@ export async function renderPayrollRun(ctx) {
     insurance: sum('insuranceAmount'),
     loan: sum('loanAmount'),
     approved: sum('deductionAmount'),
-    net: treasuryTotal,
+    net: sum('netAmount'),
   };
   const printedAt = new Date().toLocaleString(i18n.locale?.() === 'en' ? 'en-GB' : 'ar-EG', {
     dateStyle: 'short',
@@ -418,7 +420,7 @@ export async function renderPayrollRun(ctx) {
     footer: data.formulaConfirmed
       ? [
           '',
-          t('pay.treasuryTotal'),
+          advanceTotal ? t('pay.netTotal', 'إجمالي الصافي') : t('pay.treasuryTotal'),
           '',
           '',
           i18n.fmtNumber(totals.paidShifts),

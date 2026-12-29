@@ -1,3 +1,4 @@
+import { shiftTimesFor } from '../services/shift-times.js';
 import { all, get, run, getSetting, setSetting, getCompany } from '../db.js';
 import { defaultPagesForRole } from '../pages.js';
 import { secureCookieFor } from '../config.js';
@@ -676,6 +677,8 @@ function employeeDashboard(ctx, today) {
      WHERE e.id = ?`,
     [employeeId],
   );
+  const ownTimes = shiftTimesFor(ctx.db, employeeId).get(Number(employee.shift_id));
+  if (ownTimes) Object.assign(employee, { start_time: ownTimes.startTime, end_time: ownTimes.endTime });
   const todayRecord = get(
     ctx.db,
     'SELECT * FROM attendance_records WHERE employee_id = ? AND work_date = ? ORDER BY id LIMIT 1',

@@ -105,7 +105,7 @@ CREATE TABLE attendance_records (
   approved_at             TEXT,
   notes                   TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at              TEXT NOT NULL DEFAULT (datetime('now')), qr_token_id INTEGER REFERENCES qr_tokens(id), kiosk_device_id INTEGER REFERENCES kiosk_devices(id), location_status TEXT, is_cancelled INTEGER NOT NULL DEFAULT 0, cancel_reason TEXT, holiday_substitute INTEGER NOT NULL DEFAULT 0, outside_geofence INTEGER NOT NULL DEFAULT 0,
+  updated_at              TEXT NOT NULL DEFAULT (datetime('now')), qr_token_id INTEGER REFERENCES qr_tokens(id), kiosk_device_id INTEGER REFERENCES kiosk_devices(id), location_status TEXT, is_cancelled INTEGER NOT NULL DEFAULT 0, cancel_reason TEXT, holiday_substitute INTEGER NOT NULL DEFAULT 0, outside_geofence INTEGER NOT NULL DEFAULT 0, shift_start TEXT, shift_end TEXT,
   -- A day can carry more than one shift for the same person, so the day alone
   -- is not the key: the pair of day and shift is.
   UNIQUE (employee_id, work_date, shift_id)
@@ -228,6 +228,16 @@ CREATE TABLE employee_shift_rates (
   UNIQUE (employee_id, shift_id)
 );
 
+CREATE TABLE employee_shift_times (
+      id          INTEGER PRIMARY KEY,
+      employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+      start_time  TEXT NOT NULL,
+      end_time    TEXT NOT NULL,
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (employee_id, shift_id)
+    );
+
 CREATE TABLE employee_shifts (
   id          INTEGER PRIMARY KEY,
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
@@ -281,7 +291,7 @@ CREATE TABLE employees (
   archived_at             TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
-, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT);
+, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT, bank_order INTEGER);
 
 CREATE TABLE holidays (
   id          INTEGER PRIMARY KEY,
@@ -493,7 +503,7 @@ CREATE TABLE payroll_lines (
   net_amount         REAL,
   currency           TEXT,
   snapshot_json      TEXT,
-  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, advance_amount REAL, advance_paid_on TEXT, payable_amount REAL, hourly_rate REAL, worked_hours REAL,
+  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, hourly_rate REAL, worked_hours REAL, advance_amount REAL, advance_paid_on TEXT, payable_amount REAL, pay_method TEXT, bank_account TEXT,
   UNIQUE (run_id, employee_id)
 );
 
@@ -544,7 +554,7 @@ CREATE TABLE permission_requests (
   submitted_at        TEXT NOT NULL DEFAULT (datetime('now')),
   decided_at          TEXT,
   created_at          TEXT NOT NULL DEFAULT (datetime('now'))
-, covered_minutes INTEGER, created_by_user_id INTEGER REFERENCES users(id));
+, created_by_user_id INTEGER REFERENCES users(id), covered_minutes INTEGER);
 
 CREATE TABLE permissions (
   id      INTEGER PRIMARY KEY,

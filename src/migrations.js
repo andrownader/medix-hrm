@@ -1648,6 +1648,105 @@ export function ensureOptionalEmail(db) {
   return plan.length;
 }
 
+/**
+ * Everything the 29 December version adds to a database.
+ *
+ * Apart from the rest because the live database runs this alone: it was loaded
+ * already upgraded and never passes through the older steps. Every line here can
+ * run again without changing anything, and none of them touches what people typed.
+ */
+export function applyUpdate20261229(db) {
+  const changes = {};
+  // Asked for after that version: a bonus's origin, on an installation that
+  // already had the bonuses.
+  changes.adjustmentSource = ensureColumn(db, 'payroll_adjustments', 'source', "TEXT NOT NULL DEFAULT 'single'");
+  changes.adjustmentPercent = ensureColumn(db, 'payroll_adjustments', 'percent', 'REAL');
+  changes.permissionAllowance = ensurePermissionAllowance(db);
+  changes.leaveAdjustments = ensureLeaveAdjustments(db);
+  changes.payrollAdvances = ensurePayrollAdvances(db);
+  changes.advancesPage = grantAdvancesPage(db);
+  changes.bulkIncentivesPage = grantBulkIncentivesPage(db);
+  // The department a shift is worked in. A person can work shift A in one
+  // department and shift B in another, so the department is set per shift next
+  // to its price; a shift with none falls back to the employee's own department.
+  changes.shiftRateDepartment = ensureColumn(
+    db,
+    'employee_shift_rates',
+    'department_id',
+    'INTEGER REFERENCES departments(id)',
+  );
+  changes.attendanceDepartment = ensureColumn(
+    db,
+    'attendance_records',
+    'department_id',
+    'INTEGER REFERENCES departments(id)',
+  );
+  changes.attendanceDepartmentBackfill = backfillAttendanceDepartment(db);
+
+  // Punching from anywhere: the owner clears one person, the ring steps aside for
+  // him alone, and the record keeps the fact that the punch was taken outside.
+  changes.locationExemption = ensureColumn(
+    db,
+    'employees',
+    'allow_any_location',
+    'INTEGER NOT NULL DEFAULT 0',
+  );
+  changes.attendanceOutsideGeofence = ensureColumn(
+    db,
+    'attendance_records',
+    'outside_geofence',
+    'INTEGER NOT NULL DEFAULT 0',
+  );
+
+  // How the treasury pays this person: a bank transfer to the account on the
+  // record, or cash by hand. The account itself is the same column the bank file
+  // already reads - this only says whether the person is paid through it.
+  changes.payMethod = ensureColumn(
+    db,
+    'employees',
+    'pay_method',
+    "TEXT NOT NULL DEFAULT 'bank'",
+  );
+
+  // Religion on the employee, a scope on the holiday. A religious holiday is a
+  // closed day for its own people and a normal working day for the rest, and a
+  // person with no religion keeps the national holidays only.
+  changes.employeeReligion = ensureColumn(db, 'employees', 'religion', 'TEXT');
+  changes.holidayScope = ensureColumn(
+    db,
+    'holidays',
+    'scope',
+    "TEXT NOT NULL DEFAULT 'all'",
+  );
+  changes.holidayScopeBackfill = db
+    .prepare("UPDATE holidays SET scope = 'all' WHERE scope IS NULL OR scope = ''")
+    .run().changes;
+
+  // One person's own hours on a shift, and the hours each day was judged by.
+  if (hasTable(db, 'employees') && hasTable(db, 'shifts')) {
+    db.exec(`CREATE TABLE IF NOT EXISTS employee_shift_times (
+      id          INTEGER PRIMARY KEY,
+      employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+      start_time  TEXT NOT NULL,
+      end_time    TEXT NOT NULL,
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (employee_id, shift_id)
+    )`);
+  }
+  changes.dayShiftStart = ensureColumn(db, 'attendance_records', 'shift_start', 'TEXT');
+  changes.dayShiftEnd = ensureColumn(db, 'attendance_records', 'shift_end', 'TEXT');
+
+  // How an approved line is paid, and the place of a person in the bank's sheet.
+  changes.linePayMethod = ensureColumn(db, 'payroll_lines', 'pay_method', 'TEXT');
+  changes.lineAccount = ensureColumn(db, 'payroll_lines', 'bank_account', 'TEXT');
+  changes.bankOrder = ensureColumn(db, 'employees', 'bank_order', 'INTEGER');
+
+  // The two permissions that version brought, with their default holders.
+  changes.rolesAndPermissions = ensureRolesAndPermissions(db);
+  return changes;
+}
+
 export function applyMigrations(db) {
   const summary = { version: SCHEMA_VERSION, changes: {} };
 
@@ -1693,17 +1792,12 @@ export function applyMigrations(db) {
   summary.changes.kiosk = ensureKiosk(db);
   summary.changes.payrollAdjustments = ensurePayrollAdjustments(db);
   summary.changes.insurance = ensureInsuranceSettings(db);
-  summary.changes.permissionAllowance = ensurePermissionAllowance(db);
-  summary.changes.leaveAdjustments = ensureLeaveAdjustments(db);
   summary.changes.locationStatus = ensureLocationStatus(db);
   summary.changes.cancelledDay = ensureColumn(db, 'attendance_records', 'is_cancelled', 'INTEGER NOT NULL DEFAULT 0');
   summary.changes.cancelledReason = ensureColumn(db, 'attendance_records', 'cancel_reason', 'TEXT');
   summary.changes.multiShiftDay = ensureMultiShiftAttendance(db);
   summary.changes.generousRadius = widenDefaultRadius(db);
   summary.changes.loans = ensureLoanModule(db);
-  summary.changes.payrollAdvances = ensurePayrollAdvances(db);
-  summary.changes.advancesPage = grantAdvancesPage(db);
-  summary.changes.bulkIncentivesPage = grantBulkIncentivesPage(db);
   summary.changes.themeLight = resetThemeToLight(db);
   summary.changes.bootstrapOrg = ensureBootstrapOrg(db);
   summary.changes.schemaTables = ensureSchemaTables(db);
@@ -1735,61 +1829,7 @@ export function applyMigrations(db) {
 
   summary.changes.shiftRates = backfillShiftRates(db);
 
-  // The department a shift is worked in. A person can work shift A in one
-  // department and shift B in another, so the department is set per shift next
-  // to its price; a shift with none falls back to the employee's own department.
-  summary.changes.shiftRateDepartment = ensureColumn(
-    db,
-    'employee_shift_rates',
-    'department_id',
-    'INTEGER REFERENCES departments(id)',
-  );
-  summary.changes.attendanceDepartment = ensureColumn(
-    db,
-    'attendance_records',
-    'department_id',
-    'INTEGER REFERENCES departments(id)',
-  );
-  summary.changes.attendanceDepartmentBackfill = backfillAttendanceDepartment(db);
-
-  // Punching from anywhere: the owner clears one person, the ring steps aside for
-  // him alone, and the record keeps the fact that the punch was taken outside.
-  summary.changes.locationExemption = ensureColumn(
-    db,
-    'employees',
-    'allow_any_location',
-    'INTEGER NOT NULL DEFAULT 0',
-  );
-  summary.changes.attendanceOutsideGeofence = ensureColumn(
-    db,
-    'attendance_records',
-    'outside_geofence',
-    'INTEGER NOT NULL DEFAULT 0',
-  );
-
-  // How the treasury pays this person: a bank transfer to the account on the
-  // record, or cash by hand. The account itself is the same column the bank file
-  // already reads - this only says whether the person is paid through it.
-  summary.changes.payMethod = ensureColumn(
-    db,
-    'employees',
-    'pay_method',
-    "TEXT NOT NULL DEFAULT 'bank'",
-  );
-
-  // Religion on the employee, a scope on the holiday. A religious holiday is a
-  // closed day for its own people and a normal working day for the rest, and a
-  // person with no religion keeps the national holidays only.
-  summary.changes.employeeReligion = ensureColumn(db, 'employees', 'religion', 'TEXT');
-  summary.changes.holidayScope = ensureColumn(
-    db,
-    'holidays',
-    'scope',
-    "TEXT NOT NULL DEFAULT 'all'",
-  );
-  summary.changes.holidayScopeBackfill = db
-    .prepare("UPDATE holidays SET scope = 'all' WHERE scope IS NULL OR scope = ''")
-    .run().changes;
+  Object.assign(summary.changes, applyUpdate20261229(db));
 
   summary.changes.shifts = ensureShifts(db);
   summary.changes.shiftModel = ensureShiftModel(db);

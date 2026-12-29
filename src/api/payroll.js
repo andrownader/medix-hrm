@@ -4,6 +4,8 @@ import { FORMULA_CONFIRMED, FORMULA_VERSION, PENDING_QUESTIONS, computePayFromDa
 import { applyLoanDeductions, loanInstallmentFor, recordLoanDeduction } from './loans.js';
 import { can } from '../auth.js';
 import { normalizeAccount } from '../bank.js';
+import { freezePayMethods, lineAccount, linePayMethod } from '../pay-method.js';
+import { shiftForEmployee } from '../services/shift-times.js';
 import { buildAlexBankXlsx } from '../xlsx.js';
 import { buildPayslipsPdf, payslipFileName, monthFileName } from '../payslip-pdf.js';
 import { canPrintAnyPayslip, canPrintPayslip, PAYSLIP_REFUSAL } from '../payslip-access.js';
@@ -59,20 +61,21 @@ function insuranceFor(db) {
 export function ownPayslip(db, line) {
   const company = get(db, 'SELECT name_ar, name_en FROM companies ORDER BY id LIMIT 1');
   // The shift this person actually works, for the header of the sheet.
-  const shift =
+  const assigned =
     get(
       db,
-      `SELECT s.name_ar, s.name_en, s.start_time, s.end_time
+      `SELECT s.id, s.name_ar, s.name_en, s.start_time, s.end_time
        FROM employee_shifts es JOIN shifts s ON s.id = es.shift_id
        WHERE es.employee_id = ? ORDER BY es.is_primary DESC, s.start_time LIMIT 1`,
       [line.employee_id],
     ) ||
     get(
       db,
-      `SELECT s.name_ar, s.name_en, s.start_time, s.end_time
+      `SELECT s.id, s.name_ar, s.name_en, s.start_time, s.end_time
        FROM employees e JOIN shifts s ON s.id = e.shift_id WHERE e.id = ?`,
       [line.employee_id],
     );
+  const shift = shiftForEmployee(db, assigned, line.employee_id);
   const breakdown = line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown ?? null : null;
   const adjustments = line.adjustments_json ? JSON.parse(line.adjustments_json) : null;
   const deductions = [
@@ -855,19 +858,22 @@ export function registerPayrollRoutes(router) {
     }
     const rows = all(
       ctx.db,
-      `SELECT l.employee_code, l.employee_name_ar, l.net_amount,
+      // The bank's sheet has its own order of people. Whoever has no place in it
+      // yet comes after them, by code.
+      `SELECT l.id, l.employee_code, l.employee_name_ar, l.net_amount,
               COALESCE(l.payable_amount, l.net_amount) AS payable_amount,
-              l.advance_amount, e.bank_name, e.bank_account, e.pay_method
+              l.advance_amount, l.pay_method, l.bank_account, e.bank_name,
+              e.bank_account AS employee_bank_account, e.pay_method AS employee_pay_method
        FROM payroll_lines l JOIN employees e ON e.id = l.employee_id
-       WHERE l.run_id = ? ORDER BY l.employee_code`,
+       WHERE l.run_id = ? ORDER BY e.bank_order IS NULL, e.bank_order, l.employee_code`,
       [runRow.id],
-    );
+    ).map((row) => ({ ...row, approved_account: row.bank_account, bank_account: lineAccount(row), method: linePayMethod(row) }));
     if (!rows.length) throw conflict('الكشف مفيش فيه موظفين، فمفيش ملف بنك');
     // A person paid by hand is not a missing account: he is paid in cash, so he
     // is not in the transfer file at all. Leaving him in it would pay him twice
     // (once by transfer, once by hand), so the sheet is built from the bank-paid
     // lines only - and a cash line with no account cannot hold the file back.
-    const payable = rows.filter((row) => row.pay_method !== 'manual');
+    const payable = rows.filter((row) => row.method !== 'manual');
     if (!payable.length) {
       throw conflict('كل موظفين الكشف بيقبضوا مانيوال، فمفيش تحويل بنكي في الشهر ده');
     }
@@ -890,6 +896,12 @@ export function registerPayrollRoutes(router) {
         `رقم الحساب مش أرقام في ${malformed.length} موظف، والملف مش هيتعمل غير لما يتصلح`,
         { invalid: malformed, invalidCount: malformed.length },
       );
+    }
+
+    // From here the file exists, so the month keeps the account it was paid to.
+    for (const row of payable) {
+      if (normalizeAccount(row.approved_account) === row.bank_account) continue;
+      run(ctx.db, 'UPDATE payroll_lines SET bank_account = ? WHERE id = ?', [row.bank_account, row.id]);
     }
 
     const format = String(ctx.query.get('format') || 'xlsx').toLowerCase();
@@ -1508,6 +1520,7 @@ export function registerPayrollRoutes(router) {
     if (gaps.count) {
       throw conflict(priceGapMessage(gaps), { priceGaps: gaps });
     }
+    freezePayMethods(ctx.db, runRow.id);
     run(ctx.db, "UPDATE payroll_runs SET status = 'approved', approved_by_user_id = ?, approved_at = ? WHERE id = ?", [
       ctx.user.id,
       new Date().toISOString(),

@@ -14,8 +14,9 @@ import {
 import { openApproval } from '../services/approvals.js';
 import { notifyEmployee } from '../services/notify.js';
 import { consumeQrToken } from '../kiosk.js';
-import { addDays, isRealDate, rangeProblem, toDateString, zonedToUtc } from '../time.js';
+import { addDays, isRealDate, minutesOfDay, rangeProblem, toDateString, zonedToUtc } from '../time.js';
 import { departmentForShift } from '../payroll.js';
+import { shiftForEmployee, shiftForRecord } from '../services/shift-times.js';
 
 const DEFAULT_METHODS = ['gps', 'qr', 'wifi', 'web', 'fingerprint'];
 
@@ -38,10 +39,41 @@ export function currentEmployee(db, user) {
 
 function resolveShift(db, employee) {
   const shift = getShift(db, employee.shift_id);
-  if (shift) return shift;
+  if (shift) return shiftForEmployee(db, shift, employee.id);
   const fallback = get(db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1');
   if (!fallback) throw badRequest('No shifts configured for this company');
-  return fallback;
+  return shiftForEmployee(db, fallback, employee.id);
+}
+
+/**
+ * The shift a first punch of the day belongs to, for a person on more than one:
+ * the one running now or starting within the hour, else the nearest start. With
+ * one shift, or none, it is the assigned one.
+ */
+export function shiftForPunch(db, employee, now, tz) {
+  const mine = all(
+    db,
+    `SELECT s.* FROM employee_shifts es JOIN shifts s ON s.id = es.shift_id
+     WHERE es.employee_id = ? AND s.is_active = 1 ORDER BY es.is_primary DESC, s.id`,
+    [employee.id],
+  ).filter((shift) => shiftOpenInDepartment(db, employee.department_id, shift.id));
+  if (mine.length < 2) return resolveShift(db, employee);
+  const minute = minutesOfDay(now, tz);
+  const ranked = mine.map((row) => {
+    const shift = shiftForEmployee(db, row, employee.id);
+    const window = shiftWindow(shift);
+    const since = (minute - window.startMin + 1440) % 1440;
+    const until = (window.startMin - minute + 1440) % 1440;
+    return { shift, fits: since < window.endDelta || until <= 60, away: Math.min(since, until) };
+  });
+  const fitting = ranked.filter((row) => row.fits);
+  return (fitting.length ? fitting : ranked).sort((a, b) => a.away - b.away)[0].shift;
+}
+
+/** The shift of a day already on record, with the times that day was judged by. */
+function shiftOfRecord(db, record, employee) {
+  const shift = getShift(db, record.shift_id);
+  return shift ? shiftForRecord(db, shift, record) : shiftForRecord(db, resolveShift(db, employee), record);
 }
 
 export function serializeRecord(row) {
@@ -127,7 +159,6 @@ export function registerAttendanceRoutes(router) {
     const employee = currentEmployee(ctx.db, ctx.user);
     const tz = companyTimezone(ctx.db);
     const today = toDateString(new Date(), tz);
-    const shift = resolveShift(ctx.db, employee);
     // Every record today, because a day can carry more than one shift. `record`
     // stays the one the card shows: the latest shift of the day.
     const todaysRecords = all(
@@ -138,6 +169,7 @@ export function registerAttendanceRoutes(router) {
       [employee.id, today],
     );
     const record = todaysRecords.length ? todaysRecords[todaysRecords.length - 1] : null;
+    const shift = record ? shiftOfRecord(ctx.db, record, employee) : shiftForPunch(ctx.db, employee, new Date(), tz);
     return {
       date: today,
       records: todaysRecords.map((row) => ({
@@ -204,7 +236,7 @@ export function registerAttendanceRoutes(router) {
     const todays = todaysAll.filter((row) => !Number(row.is_cancelled || 0));
     let shift = null;
     if (body.shift_id) {
-      shift = getShift(ctx.db, Number(body.shift_id));
+      shift = shiftForEmployee(ctx.db, getShift(ctx.db, Number(body.shift_id)), employee.id);
       if (!shift) throw badRequest('الشفت المطلوب مش موجود');
     } else if (todays.length) {
       const choices = all(
@@ -216,7 +248,7 @@ export function registerAttendanceRoutes(router) {
         shifts: choices.map((row) => ({ id: row.id, code: row.code, nameAr: row.name_ar, nameEn: row.name_en })),
       });
     } else {
-      shift = resolveShift(ctx.db, employee);
+      shift = shiftForPunch(ctx.db, employee, now, tz);
     }
     // A shift the owner closed in this department accepts no attendance.
     if (!shiftOpenInDepartment(ctx.db, employee.department_id, shift.id)) {
@@ -350,12 +382,12 @@ export function registerAttendanceRoutes(router) {
              check_in_distance_m = ?, shift_id = ?, late_minutes = ?, worked_minutes = 0,
              early_departure_minutes = 0, overtime_minutes = 0, status = ?, approval_status = 'auto_approved',
              notes = ?, location_status = ?, qr_token_id = ?, kiosk_device_id = ?, outside_geofence = ?,
-             is_cancelled = 0, cancel_reason = NULL, updated_at = ?
+             is_cancelled = 0, cancel_reason = NULL, shift_start = ?, shift_end = ?, updated_at = ?
          WHERE id = ?`,
         [
           now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null, geo.distance, shift.id,
           metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
-          geo.outside ? 1 : 0, now.toISOString(), existing.id,
+          geo.outside ? 1 : 0, shift.start_time, shift.end_time, now.toISOString(), existing.id,
         ],
       );
       recordId = existing.id;
@@ -365,14 +397,15 @@ export function registerAttendanceRoutes(router) {
         `INSERT INTO attendance_records
            (employee_id, work_date, shift_id, department_id, check_in_at, check_in_method, check_in_lat, check_in_lng,
             check_in_accuracy_m, check_in_distance_m, branch_id, is_remote, worked_minutes, late_minutes,
-            status, approval_status, notes, location_status, qr_token_id, kiosk_device_id, outside_geofence)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'auto_approved', ?, ?, ?, ?, ?)`,
+            status, approval_status, notes, location_status, qr_token_id, kiosk_device_id, outside_geofence,
+            shift_start, shift_end)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'auto_approved', ?, ?, ?, ?, ?, ?, ?)`,
         [
           employee.id, today, shift.id, departmentForShift(ctx.db, employee, shift.id),
           now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null,
           geo.distance, employee.branch_id, geo.locationStatus === 'unavailable' ? 1 : 0,
           metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
-          geo.outside ? 1 : 0,
+          geo.outside ? 1 : 0, shift.start_time, shift.end_time,
         ],
       );
       recordId = inserted.lastInsertRowid;
@@ -458,7 +491,7 @@ export function registerAttendanceRoutes(router) {
         [employee.id, yesterday],
       );
       if (candidate) {
-        const candidateShift = getShift(ctx.db, candidate.shift_id) || resolveShift(ctx.db, employee);
+        const candidateShift = shiftOfRecord(ctx.db, candidate, employee);
         if (shiftWindow(candidateShift).crossesMidnight) nightRecord = candidate;
       }
     }
@@ -480,7 +513,7 @@ export function registerAttendanceRoutes(router) {
       throw conflict('You have already checked out today', { checkOutAt: record.check_out_at });
     }
 
-    const shift = getShift(ctx.db, record.shift_id) || resolveShift(ctx.db, employee);
+    const shift = shiftOfRecord(ctx.db, record, employee);
     const geo = geofenceFor(ctx.db, employee, body);
     // The same gate as check-in. The owner's decision: a punch is only a punch at
     // the branch, in both directions. The manual path stays open on purpose - a
@@ -836,7 +869,13 @@ export function registerAttendanceRoutes(router) {
     const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
     if (!record) throw notFound('Attendance record not found');
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
-    const shift = getShift(ctx.db, record.shift_id) || resolveShift(ctx.db, employee);
+    // A day keeps the times it was punched on. HR can ask for today's instead,
+    // for a day judged before the person's hours were set right.
+    const shift = shiftOfRecord(
+      ctx.db,
+      body.use_current_times ? { ...record, shift_start: null, shift_end: null } : record,
+      employee,
+    );
     const tz = companyTimezone(ctx.db);
 
     const before = { ...record };
@@ -877,12 +916,12 @@ export function registerAttendanceRoutes(router) {
       `UPDATE attendance_records
        SET check_in_at = ?, check_out_at = ?, worked_minutes = ?, late_minutes = ?, early_departure_minutes = ?,
            overtime_minutes = ?, status = ?, notes = ?, approval_status = 'auto_approved',
-           holiday_substitute = ?, updated_at = ?
+           holiday_substitute = ?, shift_start = ?, shift_end = ?, updated_at = ?
        WHERE id = ?`,
       [
         checkInAt, checkOutAt, metrics.workedMinutes, metrics.lateMinutes, metrics.earlyDepartureMinutes,
         metrics.overtimeMinutes, body.status || metrics.status, `HR correction: ${reason}`,
-        body.holiday_substitute ? 1 : 0,
+        body.holiday_substitute ? 1 : 0, shift.start_time, shift.end_time,
         new Date().toISOString(), record.id,
       ],
     );

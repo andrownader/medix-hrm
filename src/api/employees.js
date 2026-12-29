@@ -24,6 +24,7 @@ import {
   shiftRatesFor,
 } from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
+import { isShiftTime, setShiftTimes, shiftForEmployee, shiftTimesFor } from '../services/shift-times.js';
 import { accountProblem, normalizeAccount } from '../bank.js';
 import { employeeEmailProblem } from '../payslip-access.js';
 import { isRealDate } from '../time.js';
@@ -134,6 +135,8 @@ function shapeEmployee(row, { sensitive }) {
     // Where the treasury pays this person. Restricted like the pay fields.
     bankName: sensitive ? row.bank_name : undefined,
     bankAccount: sensitive ? row.bank_account : undefined,
+    // His place in the bank's sheet; none means after everybody who has one.
+    bankOrder: sensitive ? row.bank_order ?? null : undefined,
   };
 }
 
@@ -167,8 +170,8 @@ function shiftRateRows(db, employeeId) {
       code: shift.code,
       nameAr: shift.name_ar,
       nameEn: shift.name_en,
-      startTime: shift.start_time,
-      endTime: shift.end_time,
+      startTime: shiftForEmployee(db, { ...shift }, employeeId).start_time,
+      endTime: shiftForEmployee(db, { ...shift }, employeeId).end_time,
       rate: rates.has(Number(shift.id)) ? rates.get(Number(shift.id)) : null,
       // The department this shift is worked in, when it differs from his own.
       departmentId: departments.has(Number(shift.id)) ? departments.get(Number(shift.id)) : null,
@@ -320,6 +323,7 @@ export function registerEmployeeRoutes(router) {
        FROM attendance_records WHERE employee_id = ? AND work_date >= date('now','-30 day')`,
       [id],
     );
+    const ownTimes = shiftTimesFor(ctx.db, id);
     // Every shift this employee works, with both names so the UI can stay Arabic.
     const shifts = all(
       ctx.db,
@@ -334,6 +338,8 @@ export function registerEmployeeRoutes(router) {
       nameEn: shift.name_en,
       startTime: shift.start_time,
       endTime: shift.end_time,
+      // His own hours on this shift, when they differ from the shift's.
+      ownTimes: ownTimes.get(Number(shift.id)) || null,
       isPrimary: Boolean(shift.is_primary),
     }));
     const balances = leaveBalancesFor(ctx.db, id, row);
@@ -712,6 +718,51 @@ export function registerEmployeeRoutes(router) {
       run(ctx.db, 'UPDATE employees SET shift_id = ? WHERE id = ?', [shiftIdsUpdated[0] ?? null, id]);
     }
 
+    // His own hours on a shift: a pair keeps them, null goes back to the shift's.
+    const timesUpdated = [];
+    if (body.shift_times !== undefined) {
+      if (!body.shift_times || typeof body.shift_times !== 'object' || Array.isArray(body.shift_times)) {
+        throw badRequest('مواعيد الشفتات مش مكتوبة صح', { field: 'shift_times' });
+      }
+      const current = shiftTimesFor(ctx.db, id);
+      for (const [key, value] of Object.entries(body.shift_times)) {
+        const shift = get(ctx.db, 'SELECT id, name_ar FROM shifts WHERE id = ?', [Number(key)]);
+        if (!shift) throw badRequest('الشفت مش موجود', { field: 'shift_times' });
+        const times = value ? { startTime: String(value.start || ''), endTime: String(value.end || '') } : null;
+        if (times && (!isShiftTime(times.startTime) || !isShiftTime(times.endTime))) {
+          throw badRequest(`اكتب ميعاد البداية والنهاية لـ ${shift.name_ar}`, { field: 'shift_times' });
+        }
+        if (times && times.startTime === times.endTime) {
+          throw badRequest(`ميعاد البداية والنهاية لـ ${shift.name_ar} لازم يكونوا مختلفين`, { field: 'shift_times' });
+        }
+        const before = current.get(Number(shift.id)) || null;
+        if (before?.startTime === times?.startTime && before?.endTime === times?.endTime) continue;
+        timesUpdated.push({ shiftId: Number(shift.id), before, after: times });
+      }
+      // Checked as a whole first, so one bad pair saves none of them.
+      for (const row of timesUpdated) setShiftTimes(ctx.db, id, row.shiftId, row.after);
+      if (timesUpdated.length) {
+        run(
+          ctx.db,
+          `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+           VALUES (?, ?, 'employee.shift_times', 'employee', ?, ?, ?, ?)`,
+          [
+            ctx.user.companyId, ctx.user.id, String(id),
+            JSON.stringify(timesUpdated.map((row) => ({ shiftId: row.shiftId, ...(row.before || {}) }))),
+            JSON.stringify(timesUpdated.map((row) => ({ shiftId: row.shiftId, ...(row.after || {}) }))),
+            ctx.ip,
+          ],
+        );
+      }
+    }
+    if (body.bank_order !== undefined) {
+      const place = body.bank_order === '' || body.bank_order === null ? null : Number(body.bank_order);
+      if (place !== null && (!Number.isInteger(place) || place < 1 || place > 9999)) {
+        throw badRequest('الترتيب في ملف البنك لازم يكون رقم صحيح من ١', { field: 'bank_order' });
+      }
+      body.bank_order = place;
+    }
+
     // Punching from anywhere is the owner's call, not the clerk's: the flag is
     // handled apart from the rest of the record, refused without the permission,
     // and written to the audit log with the value it replaced.
@@ -769,7 +820,7 @@ export function registerEmployeeRoutes(router) {
       sick_leave_balance: 'sick_leave_balance', emergency_contact_name: 'emergency_contact_name',
       emergency_contact_phone: 'emergency_contact_phone', email: 'email',
       bank_name: 'bank_name', bank_account: 'bank_account', hourly_rate: 'hourly_rate',
-      religion: 'religion', pay_method: 'pay_method',
+      religion: 'religion', pay_method: 'pay_method', bank_order: 'bank_order',
     };
     const sets = [];
     const params = [];
@@ -782,7 +833,7 @@ export function registerEmployeeRoutes(router) {
       body.shift_rates !== undefined ||
       body.shift_rate !== undefined ||
       body.shift_departments !== undefined;
-    if (!sets.length && shiftIdsUpdated === null && !hasRates && locationFlag === null) {
+    if (!sets.length && shiftIdsUpdated === null && !hasRates && locationFlag === null && body.shift_times === undefined) {
       throw badRequest('Nothing to update');
     }
     if (sets.length) {

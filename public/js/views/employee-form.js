@@ -224,7 +224,8 @@ export async function renderEmployeeForm(ctx) {
         gender: gender.value,
         religion: religion.value || null,
         pay_method: payMethod.value,
-        bank_account: payMethod.value === 'bank' ? bankAccount.value.trim() : '',
+        // Cash hides the account and leaves it as it was: an approved month may still need it.
+        ...(payMethod.value === 'bank' ? { bank_account: bankAccount.value.trim() } : {}),
         address: address.value.trim(),
         emergency_contact_name: emergencyName.value.trim(),
         emergency_contact_phone: emergencyPhone.value.trim(),

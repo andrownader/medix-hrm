@@ -8,6 +8,7 @@ import { can } from '../auth.js';
 import { csvEscape } from '../csv.js';
 import { DICT } from '../../public/js/dict.js';
 import { scopeMatches } from '../holiday-scope.js';
+import { linePayMethod } from '../pay-method.js';
 
 /**
  * One report engine, many report types. Every type returns the same envelope:
@@ -45,6 +46,12 @@ const PAYROLL_COLUMNS = [
   { key: 'loanAmount', width: 9, labelAr: 'خصم سلفة', labelEn: 'Loan', type: 'number' },
   { key: 'deductionAmount', labelAr: 'الجزاءات', labelEn: 'Penalties', type: 'number', width: 11 },
   { key: 'netAmount', width: 12, labelAr: 'الصافي', labelEn: 'Net', type: 'number' },
+];
+
+/** Only on a month with an advance: what was handed over early, and what is left. */
+const ADVANCE_COLUMNS = [
+  { key: 'advanceAmount', width: 11, labelAr: 'دفعة مقدمة', labelEn: 'Paid early', type: 'number' },
+  { key: 'payableAmount', width: 12, labelAr: 'الباقي المستحق', labelEn: 'Still to pay', type: 'number' },
 ];
 
 const COLUMNS = {
@@ -251,15 +258,15 @@ function buildPayrollReport(ctx) {
       rowCount: 0,
     };
   }
-  const allLines = all(ctx.db, 'SELECT * FROM payroll_lines WHERE run_id = ? ORDER BY employee_code', [runRow.id]);
-  const methodOf = new Map(
-    all(ctx.db, "SELECT id, CASE WHEN pay_method = 'manual' THEN 'manual' ELSE 'bank' END AS method FROM employees").map(
-      (row) => [Number(row.id), row.method],
-    ),
+  const allLines = all(
+    ctx.db,
+    `SELECT l.*, e.pay_method AS employee_pay_method, e.bank_account AS employee_bank_account
+     FROM payroll_lines l LEFT JOIN employees e ON e.id = l.employee_id
+     WHERE l.run_id = ? ORDER BY l.employee_code`,
+    [runRow.id],
   );
-  const lines = payMethod
-    ? allLines.filter((line) => (methodOf.get(Number(line.employee_id)) || 'bank') === payMethod)
-    : allLines;
+  const lines = payMethod ? allLines.filter((line) => linePayMethod(line) === payMethod) : allLines;
+  const hasAdvance = lines.some((line) => Number(line.advance_amount || 0) > 0);
   const departmentNames = new Map(
     all(ctx.db, 'SELECT id, name_ar FROM departments').map((row) => [Number(row.id), row.name_ar]),
   );
@@ -272,7 +279,7 @@ function buildPayrollReport(ctx) {
     return {
       employeeCode: line.employee_code,
       employee: `${line.employee_name_ar || ''}`.trim() || line.employee_name_en || '',
-      payMethod: methodOf.get(Number(line.employee_id)) || 'bank',
+      payMethod: linePayMethod(line),
       // Which departments this line's money was earned in, from the run's own
       // snapshot; his home department when the snapshot predates the split.
       department: (() => {
@@ -301,6 +308,8 @@ function buildPayrollReport(ctx) {
       loanAmount: numberOrNull(line.loan_amount),
       deductionAmount: numberOrNull(snapshot.breakdown?.deductionAmount ?? adjustments.deductionAmount ?? 0),
       netAmount: numberOrNull(line.net_amount),
+      advanceAmount: Number(line.advance_amount || 0),
+      payableAmount: Number(line.payable_amount ?? line.net_amount ?? 0),
       deductionReasons: (adjustments.deductionItems || []).map((item) => item.reasonAr).filter(Boolean).join(' · '),
       grossAmount: numberOrNull(line.gross_amount),
     };
@@ -322,6 +331,7 @@ function buildPayrollReport(ctx) {
         loanAmount: sum('loanAmount'),
         deductionAmount: sum('deductionAmount'),
         netAmount: sum('netAmount'),
+        ...(hasAdvance ? { advanceAmount: sum('advanceAmount'), payableAmount: sum('payableAmount') } : {}),
       },
     },
   ];
@@ -335,9 +345,13 @@ function buildPayrollReport(ctx) {
   const grandTotal = {
     labelAr: 'الإجمالي المطلوب صرفه من الخزنة',
     labelEn: 'Total to disburse from the treasury',
-    net: sum('netAmount'),
+    // Money already handed over early does not leave the treasury a second time.
+    net: sum('payableAmount'),
     employees: rows.length,
     components: [
+      ...(hasAdvance
+        ? [{ labelAr: 'إجمالي الدفعات المقدمة', labelEn: 'Total paid early', key: 'advanceAmount', value: sum('advanceAmount') }]
+        : []),
       { labelAr: 'إجمالي الجزاءات', labelEn: 'Total penalties', key: 'deductionAmount', value: sum('deductionAmount') },
       { labelAr: 'إجمالي خصم السلف', labelEn: 'Total loan deductions', key: 'loanAmount', value: sum('loanAmount') },
       { labelAr: 'إجمالي التأمينات', labelEn: 'Total insurance', key: 'insuranceAmount', value: sum('insuranceAmount') },
@@ -346,7 +360,7 @@ function buildPayrollReport(ctx) {
   };
   return {
     type: 'payroll',
-    columns: PAYROLL_COLUMNS,
+    columns: hasAdvance ? [...PAYROLL_COLUMNS, ...ADVANCE_COLUMNS] : PAYROLL_COLUMNS,
     rows,
     totals,
     summary,

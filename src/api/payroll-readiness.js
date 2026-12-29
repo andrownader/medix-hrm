@@ -1,3 +1,4 @@
+import { shiftForEmployee } from '../services/shift-times.js';
 import { all, get } from '../db.js';
 import { forbidden } from '../http.js';
 import { can } from '../auth.js';
@@ -46,7 +47,7 @@ function inspectEmployee(db, employee, { shifts }) {
   const shiftDepartments = shiftDepartmentsFor(db, employee.id);
   const assigned = assignedShiftId(db, employee);
   const shiftRows = (enabled.length ? enabled : assigned ? [assigned] : []).map((shiftId) => {
-    const shift = shifts.find((row) => Number(row.id) === Number(shiftId)) || null;
+    const shift = shiftForEmployee(db, shifts.find((row) => Number(row.id) === Number(shiftId)) || null, employee.id);
     const rate = rates.has(Number(shiftId)) ? Number(rates.get(Number(shiftId))) : null;
     return {
       id: Number(shiftId),

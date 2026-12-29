@@ -17,6 +17,7 @@ const ACTION_LABELS = {
   'attendance.correct': ['تصحيح حضور', 'Attendance corrected'],
   'employee.create': ['إضافة موظف', 'Employee created'],
   'employee.update': ['تعديل بيانات موظف', 'Employee updated'],
+  'employee.shift_times': ['تعديل مواعيد شفت موظف', 'Employee shift hours changed'],
   'employee.roster': ['استيراد قائمة موظفين', 'Employee roster imported'],
   'employee.archive': ['أرشفة موظف', 'Employee archived'],
   'user.create': ['إنشاء حساب', 'Account created'],

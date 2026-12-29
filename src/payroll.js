@@ -1,4 +1,5 @@
 import { scopeMatches } from './holiday-scope.js';
+import { shiftTimesFor } from './services/shift-times.js';
 
 /**
  * Payroll formula.
@@ -299,6 +300,11 @@ export function dayPricing(db, employee, from, to, options = {}) {
   const shiftDepartments = shiftDepartmentsFor(db, employee.id);
   const fallbackDepartment = employee.department_id != null ? Number(employee.department_id) : null;
   const hours = shiftHoursById(db);
+  // His own hours on a shift set the hour's price: the shift price buys the
+  // hours he works, not the hours of the shift he shares.
+  for (const [shiftId, times] of shiftTimesFor(db, employee.id)) {
+    hours.set(shiftId, shiftLengthHours({ start_time: times.startTime, end_time: times.endTime }));
+  }
   const assigned = assignedShiftId(db, employee);
   // Only the shifts the employee is actually on can carry a price. Unticking a
   // shift keeps its stored price but stops it counting, so payroll follows.
@@ -322,6 +328,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     .prepare(
       `SELECT ar.id, ar.work_date, ar.shift_id, ar.status, ar.late_minutes, ar.overtime_minutes,
               ar.early_departure_minutes, ar.worked_minutes, ar.check_in_at, ar.is_cancelled, ar.holiday_substitute,
+              ar.shift_start, ar.shift_end,
               CASE WHEN EXISTS (
                 SELECT 1 FROM permission_requests pr
                 WHERE pr.employee_id = ar.employee_id AND pr.request_date = ar.work_date
@@ -412,7 +419,11 @@ export function dayPricing(db, employee, from, to, options = {}) {
 
     if (priced.rate != null && (paidDay || absent || lateMinutes || overtimeMinutes || earlyMinutes)) {
       const key = shiftId ?? 'none';
-      const shiftHours = hours.get(Number(shiftId)) || SHIFT_HOURS;
+      // The day's own times when it has them, so a change made mid-month does
+      // not re-price the days already worked.
+      const shiftHours = row.shift_start && row.shift_end
+        ? shiftLengthHours({ start_time: row.shift_start, end_time: row.shift_end })
+        : hours.get(Number(shiftId)) || SHIFT_HOURS;
       const bucket = byShift.get(key) || {
         shiftId, rate: priced.rate, hours: shiftHours, days: 0, paidDays: 0, absenceDays: 0,
         // The department this shift-day was worked in, for the pay line and the

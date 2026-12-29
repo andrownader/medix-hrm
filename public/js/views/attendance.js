@@ -546,6 +546,8 @@ export async function renderAttendanceRecords(ctx) {
         ]
       : [];
 
+    // A day keeps the hours it was punched on; this judges it by today's instead.
+    const currentTimesBox = h('input', { type: 'checkbox' });
     const dialog = modal({
       title: t('att.correct'),
       sub: `${i18n.lang === 'ar' ? row.nameAr : row.nameEn} · ${i18n.fmtDate(row.workDate)}`,
@@ -553,6 +555,12 @@ export async function renderAttendanceRecords(ctx) {
         h('div', { class: 'field-row' }, field(t('att.checkInTime'), inInput), field(t('att.checkOutTime'), outInput)),
         field(t('common.status'), statusSelect),
         ...holidayFields,
+        h(
+          'label',
+          { class: 'check-row', style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+          currentTimesBox,
+          h('span', {}, t('att.useCurrentTimes', 'احسب اليوم ده بمواعيد الشفت الحالية للموظف')),
+        ),
         field(t('common.reason'), reason, t('att.correctSub')),
       ],
       footer: [
@@ -572,6 +580,7 @@ export async function renderAttendanceRecords(ctx) {
                   check_out_time: outInput.value || null,
                   status: statusSelect.value,
                   holiday_substitute: onHoliday && substituteBox.checked ? 1 : 0,
+                  ...(currentTimesBox.checked ? { use_current_times: true } : {}),
                   reason: reason.value.trim(),
                 });
                 toast(t('att.corrected'), 'success');

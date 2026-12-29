@@ -525,7 +525,37 @@ export async function renderEmployeeProfile(ctx) {
           syncLocks();
         },
       });
-      return { shift, box };
+      // The same shift at other hours, for this person only. Optional: with the
+      // tick off, the shift's own times apply.
+      const own = (employee.shifts || []).find((row) => Number(row.id) === Number(shift.id))?.ownTimes || null;
+      const ownBox = h('input', { type: 'checkbox', checked: Boolean(own) });
+      const start = input({ type: 'time', value: own?.startTime || shift.startTime, 'aria-label': t('emp.ownStart', 'من') });
+      const end = input({ type: 'time', value: own?.endTime || shift.endTime, 'aria-label': t('emp.ownEnd', 'إلى') });
+      const times = h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'auto 1fr auto 1fr', gap: '6px', alignItems: 'center', fontSize: '13px' } },
+        h('span', {}, t('emp.ownStart', 'من')), start,
+        h('span', {}, t('emp.ownEnd', 'إلى')), end,
+      );
+      const ownRow = h(
+        'div',
+        { style: { display: 'grid', gap: '6px', marginInlineStart: '24px' } },
+        h(
+          'label',
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
+          ownBox,
+          h('span', {}, t('emp.ownTimes', 'مواعيد مختلفة للموظف ده')),
+        ),
+        times,
+      );
+      const syncOwn = () => {
+        ownRow.style.display = box.checked ? 'grid' : 'none';
+        times.style.display = ownBox.checked ? 'grid' : 'none';
+      };
+      ownBox.addEventListener('change', syncOwn);
+      box.addEventListener('change', syncOwn);
+      syncOwn();
+      return { shift, box, ownBox, start, end, ownRow };
     });
     const save = h(
       'button',
@@ -535,8 +565,17 @@ export async function renderEmployeeProfile(ctx) {
           const button = event.currentTarget;
           button.disabled = true;
           try {
+            const ticked = boxes.filter((entry) => entry.box.checked);
+            if (ticked.some((entry) => entry.ownBox.checked && (!entry.start.value || !entry.end.value))) {
+              toast(t('emp.ownTimesMissing', 'اكتب ميعاد البداية والنهاية'), 'error', 5000);
+              return;
+            }
             await api.updateEmployee(employee.id, {
-              shift_ids: boxes.filter((entry) => entry.box.checked).map((entry) => Number(entry.shift.id)),
+              shift_ids: ticked.map((entry) => Number(entry.shift.id)),
+              shift_times: Object.fromEntries(ticked.map((entry) => [
+                Number(entry.shift.id),
+                entry.ownBox.checked ? { start: entry.start.value, end: entry.end.value } : null,
+              ])),
             });
             toast(t('common.saved'), 'success');
             ctx.refresh();
@@ -554,13 +593,19 @@ export async function renderEmployeeProfile(ctx) {
       { class: 'grid', style: { gap: '6px' } },
       boxes.map((entry) =>
         h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
-          entry.box,
-          h('span', {}, `${i18n.pick(entry.shift, 'name')} · ${entry.shift.startTime}–${entry.shift.endTime}`),
+          'div',
+          { style: { display: 'grid', gap: '6px' } },
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
+            entry.box,
+            h('span', {}, `${i18n.pick(entry.shift, 'name')} · ${entry.shift.startTime}–${entry.shift.endTime}`),
+          ),
+          entry.ownRow,
         ),
       ),
       h('div', { class: 'hint' }, t('emp.shiftHint')),
+      h('div', { class: 'hint' }, t('emp.ownTimesHint', 'التأخير والإضافي بيتحسبوا على مواعيده هو. التغيير بيمشي على الأيام الجاية بس.')),
       save,
     );
   })();
@@ -635,6 +680,7 @@ export async function renderEmployeeProfile(ctx) {
     ],
     value: employee.payMethod === 'manual' ? 'manual' : 'bank',
   });
+  const bankOrderInput = input({ type: 'number', min: 1, step: 1, value: employee.bankOrder ?? '' });
   const bankCard = canSeePay
     ? card({
         title: t('emp.bank', 'بيانات البنك'),
@@ -645,6 +691,7 @@ export async function renderEmployeeProfile(ctx) {
           field(t('emp.payMethod', 'طريقة القبض'), payMethodSelect),
           field(t('emp.bankName', 'البنك'), bankNameInput),
           field(t('emp.bankAccount', 'رقم الحساب / IBAN'), bankAccountInput),
+          field(t('emp.bankOrder', 'الترتيب في ملف البنك'), bankOrderInput, t('emp.bankOrderHint', 'اختياري. من غير ترتيب بينزل في آخر الملف.')),
           h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
           h(
             'button',
@@ -657,6 +704,7 @@ export async function renderEmployeeProfile(ctx) {
                     pay_method: payMethodSelect.value,
                     bank_name: bankNameInput.value,
                     bank_account: bankAccountInput.value,
+                    bank_order: bankOrderInput.value === '' ? null : Number(bankOrderInput.value),
                   });
                   toast(t('common.saved', 'اتحفظ'), 'success');
                 } catch (error) {

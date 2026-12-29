@@ -6,6 +6,7 @@ import { CLOUD_SCHEMA, provideBundledFiles } from './files.js';
 import { handleCloudRoutes } from './routes.js';
 import { createLoginLimiter, ensureLoginFailures } from './login-limit.js';
 import { runTick } from './tick.js';
+import { applyUpdate20261229 } from '../src/migrations.js';
 
 const TICK_MS = 30 * 60 * 1000;
 
@@ -28,6 +29,8 @@ export class Hrm extends DurableObject {
     ctx.blockConcurrencyWhile(async () => {
       const row = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_meta'").get();
       if (!row) this.db.exec(CLOUD_SCHEMA);
+      // An object created by an earlier version gets what this one adds, all of it or none.
+      else this.db.transaction(() => applyUpdate20261229(this.db));
       ensureLoginFailures(this.db);
       this.limiter = createLoginLimiter(this.db);
       this.api = createApi(this.db, { setupAllowed: false });

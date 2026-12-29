@@ -293,6 +293,9 @@ async function main() {
       )
       .get();
     db4.prepare("UPDATE employees SET pay_method = 'manual', bank_account = NULL WHERE id = ?").run(cashNoAccount.id);
+    // The month keeps the choice it was approved with, so the lines say it too,
+    // as they would had both been paid in cash before the approval.
+    db4.prepare("UPDATE payroll_lines SET pay_method = 'manual' WHERE run_id = ? AND employee_id IN (?, ?)").run(runId, cash.id, cashNoAccount.id);
     db4.close();
 
     const withCash = await owner.request('GET', `/api/payroll/runs/${runId}/bank-file`);
