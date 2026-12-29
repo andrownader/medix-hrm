@@ -1,4 +1,5 @@
 /** Thin fetch wrapper: JSON in, JSON out, one place for error handling. */
+import { trackRequest } from './feedback.js';
 
 export class ApiError extends Error {
   constructor(status, payload) {
@@ -11,6 +12,11 @@ export class ApiError extends Error {
 
 let onUnauthorized = () => {};
 let onSetupRequired = () => {};
+let onChanged = () => {};
+/** Told after every change the server accepted, so counters can catch up. */
+export function setChangedHandler(fn) {
+  onChanged = fn;
+}
 export function setUnauthorizedHandler(fn) {
   onUnauthorized = fn;
 }
@@ -18,7 +24,24 @@ export function setSetupRequiredHandler(fn) {
   onSetupRequired = fn;
 }
 
+// Small saves nobody waits for: the theme, the language, a glance at the bell.
+const QUIET = ['/api/auth/preferences', '/api/auth/logout', '/api/notifications?limit=1'];
+
 async function request(method, path, body, settings = {}) {
+  const write = method !== 'GET';
+  const done = QUIET.includes(path) ? () => {} : trackRequest({ write });
+  let ok = false;
+  try {
+    const payload = await send(method, path, body, settings);
+    ok = true;
+    if (write) onChanged(path);
+    return payload;
+  } finally {
+    done(ok);
+  }
+}
+
+async function send(method, path, body, settings) {
   const options = {
     method,
     credentials: 'same-origin',
@@ -62,6 +85,18 @@ async function request(method, path, body, settings = {}) {
  * dropping the person on a page of JSON.
  */
 async function download(path) {
+  const done = trackRequest({ write: true });
+  let ok = false;
+  try {
+    const file = await fetchFile(path);
+    ok = true;
+    return file;
+  } finally {
+    done(ok);
+  }
+}
+
+async function fetchFile(path) {
   let response;
   try {
     response = await fetch(path, { credentials: 'same-origin', headers: { 'x-requested-with': 'fetch' } });

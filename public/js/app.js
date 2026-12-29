@@ -1,6 +1,7 @@
-import { api, setSetupRequiredHandler, setUnauthorizedHandler } from './api.js';
+import { api, setChangedHandler, setSetupRequiredHandler, setUnauthorizedHandler } from './api.js';
+import { installPressFeedback } from './feedback.js';
 import i18n from './i18n.js';
-import { h, clear, icon, avatar, toast, brandMark, logoMark } from './ui.js';
+import { h, clear, icon, avatar, toast, themedMark } from './ui.js';
 import { renderLogin, renderPasswordChange } from './views/login.js';
 import { renderSetup } from './views/setup.js';
 import { renderDashboard } from './views/dashboard.js';
@@ -43,7 +44,7 @@ export const state = {
 /* -------------------------------- routes -------------------------------- */
 
 const ROUTES = [
-  { pattern: /^#\/dashboard$/, view: renderDashboard, title: 'nav.dashboard' },
+  { pattern: /^#\/dashboard$/, view: renderDashboard, title: 'nav.home' },
   {
     pattern: /^#\/attendance\/me$/,
     view: renderMyAttendance,
@@ -83,65 +84,104 @@ const ROUTES = [
   { pattern: /^#\/audit$/, view: renderAudit, title: 'audit.title', perm: 'audit.view' },
 ];
 
-const NAV = [
+/**
+ * The menu: a few places, each holding the pages that belong to one job. The
+ * pages of a place are its tabs. What an account may open is decided exactly as
+ * before, page by page; a place with nothing open in it is not shown.
+ */
+const SECTIONS = [
+  { key: 'home', label: 'nav.home', icon: 'home', items: [{ route: '#/dashboard', label: 'nav.dashboard' }] },
   {
-    label: 'nav.overview',
-    items: [{ route: '#/dashboard', label: 'nav.dashboard', icon: 'dashboard' }],
-  },
-  {
-    label: 'nav.workforce',
+    key: 'requests',
+    label: 'nav.requests',
+    icon: 'request',
+    badge: 'approvals',
     items: [
-      {
-        route: '#/attendance/me',
-        label: 'nav.myAttendance',
-        icon: 'clock',
-        perm: 'attendance.check_self',
-        requiresEmployee: true,
-      },
-      {
-        route: '#/attendance',
-        label: 'nav.attendance',
-        icon: 'calendar',
-        perm: ['attendance.view_all', 'attendance.view_department'],
-      },
-      { route: '#/approvals', label: 'nav.approvals', icon: 'inbox', perm: 'notifications.view', badge: 'approvals' },
+      { route: '#/approvals', label: 'nav.approvals', perm: 'notifications.view', badge: 'approvals' },
+      { route: '#/leaves', label: 'nav.leaves', perm: 'leaves.view_self' },
+      { route: '#/permits', label: 'nav.permits', perm: 'permissions.request' },
+      { route: '#/loans', label: 'nav.loans', perm: 'loans.view_self' },
+      { route: '#/deductions', label: 'nav.deductions', when: () => handlesDeductions() && !can('payroll.view') },
     ],
   },
   {
+    key: 'attendance',
+    label: 'nav.attendanceShort',
+    icon: 'clock',
+    items: [
+      { route: '#/attendance', label: 'nav.attendance', perm: ['attendance.view_all', 'attendance.view_department'] },
+      { route: '#/attendance/missing', label: 'att.missingTitle', perm: 'attendance.manage' },
+    ],
+  },
+  {
+    key: 'employees',
     label: 'nav.people',
+    icon: 'users',
     items: [
-      {
-        route: '#/employees',
-        label: 'nav.employees',
-        icon: 'users',
-        perm: ['employees.view_all', 'employees.view_department'],
-      },
-      { route: '#/employees/import', label: 'imp.title', icon: 'download', perm: 'employees.manage' },
-      { route: '#/leaves', label: 'nav.leaves', icon: 'file', perm: 'leaves.view_self' },
-      { route: '#/permits', label: 'nav.permits', icon: 'check', perm: 'permissions.request' },
-      { route: '#/loans', label: 'nav.loans', icon: 'briefcase', perm: 'loans.view_self' },
+      { route: '#/employees', label: 'nav.employees', perm: ['employees.view_all', 'employees.view_department'] },
+      { route: '#/payroll/readiness', label: 'nav.payrollReadiness', when: () => can('employees.manage') && !can('payroll.view') },
+      { route: '#/departments', label: 'nav.departments', perm: 'org.manage' },
+      { route: '#/shifts', label: 'shifts.title', perm: 'shifts.manage', page: 'departments' },
+      { route: '#/announcements', label: 'ann.nav', perm: 'employees.manage' },
+      { route: '#/employees/import', label: 'imp.title', perm: 'employees.manage' },
     ],
   },
   {
-    label: 'nav.administration',
+    // In the order a month is closed, so the numbers on the tabs mean something.
+    key: 'pay',
+    label: 'nav.pay',
+    icon: 'wallet',
+    numbered: true,
     items: [
-      { route: '#/reports', label: 'nav.reports', icon: 'chart', perm: 'reports.view_self' },
-      { route: '#/departments', label: 'nav.departments', icon: 'building', perm: 'org.manage' },
-      { route: '#/payroll', label: 'nav.payroll', icon: 'chart', perm: 'payroll.view' },
-      { route: '#/payroll/readiness', label: 'nav.payrollReadiness', icon: 'check', perm: ['employees.manage', 'payroll.view'] },
-      { route: '#/advances', label: 'adv.nav', icon: 'briefcase', perm: 'payroll.manage' },
-      { route: '#/bulk-incentives', label: 'bin.nav', icon: 'chart', perm: 'payroll.manage' },
-      { route: '#/payslips', label: 'nav.payslips', icon: 'file', perm: ['payroll.view'] },
-      { route: '#/deductions', label: 'nav.deductions', icon: 'clipboard', when: (user) => can('employees.view_department') || user.decidesDeductions },
-      { route: '#/my-payslips', label: 'nav.myPayslips', icon: 'file' },
-      { route: '#/announcements', label: 'ann.nav', icon: 'inbox', perm: 'employees.manage' },
-      { route: '#/accounts', label: 'acc.title', icon: 'shield', page: 'accounts' },
-      { route: '#/permissions', label: 'nav.permissions', icon: 'shield', perm: 'users.manage' },
-      { route: '#/approval-chains', label: 'nav.approvalChains', icon: 'check', perm: 'settings.manage' },
-      { route: '#/audit', label: 'nav.audit', icon: 'file', perm: 'audit.view' },
-      { route: '#/settings', label: 'nav.settings', icon: 'settings', perm: 'settings.manage' },
+      { route: '#/payroll/readiness', label: 'nav.payrollReadiness', perm: 'payroll.view' },
+      { route: '#/bulk-incentives', label: 'bin.nav', perm: 'payroll.manage' },
+      { route: '#/advances', label: 'adv.nav', perm: 'payroll.manage' },
+      { route: '#/deductions', label: 'nav.deductions', when: () => handlesDeductions() && can('payroll.view') },
+      { route: '#/payroll', label: 'nav.payrollRuns', perm: 'payroll.view' },
+      { route: '#/payslips', label: 'nav.payslips', perm: 'payroll.view' },
     ],
   },
+  { key: 'reports', label: 'nav.reports', icon: 'bars', items: [{ route: '#/reports', label: 'nav.reports', perm: 'reports.view_self' }] },
+  {
+    key: 'settings',
+    label: 'nav.settings',
+    icon: 'sliders',
+    items: [
+      { route: '#/settings', label: 'nav.settings', perm: 'settings.manage' },
+      { route: '#/accounts', label: 'nav.accounts', page: 'accounts' },
+      { route: '#/permissions', label: 'nav.rolePermissions', perm: 'users.manage' },
+      { route: '#/approval-chains', label: 'nav.approvalChains', perm: 'settings.manage' },
+      { route: '#/audit', label: 'nav.audit', perm: 'audit.view' },
+    ],
+  },
+];
+
+/** A person's own pages, opened from his name. */
+const MY_PAGES = [
+  { route: '#/attendance/me', label: 'nav.myAttendance', perm: 'attendance.check_self', requiresEmployee: true },
+  { route: '#/my-payslips', label: 'nav.myPay' },
+  { route: '#/profile', label: 'nav.profile', requiresEmployee: true },
+  { route: '#/notifications', label: 'nav.notifications' },
+];
+
+/** For an employee his own pages are the whole site, so they are the menu. */
+const EMPLOYEE_SECTIONS = [
+  SECTIONS[0],
+  { key: 'my-attendance', label: 'nav.myAttendance', icon: 'clock', items: [MY_PAGES[0]] },
+  {
+    key: 'my-requests',
+    label: 'nav.myRequests',
+    icon: 'request',
+    badge: 'approvals',
+    items: [
+      { route: '#/leaves', label: 'nav.leaves', perm: 'leaves.view_self' },
+      { route: '#/permits', label: 'nav.permits', perm: 'permissions.request' },
+      { route: '#/loans', label: 'nav.loans', perm: 'loans.view_self' },
+      // A colleague's leave can wait on him as the substitute.
+      { route: '#/approvals', label: 'nav.approvals', badge: 'approvals', when: () => state.approvalsCount > 0 },
+    ],
+  },
+  { key: 'my-pay', label: 'nav.myPay', icon: 'wallet', items: [MY_PAGES[1]] },
 ];
 
 /* ------------------------------- helpers -------------------------------- */
@@ -204,9 +244,49 @@ export function can(permission) {
   return state.user.permissions.includes(permission);
 }
 
+function handlesDeductions() {
+  return can('employees.view_department') || Boolean(state.user?.decidesDeductions);
+}
+
 /** The employee search answers only people who may open the employee list. */
 export function canSearchEmployees() {
   return can(['employees.view_all', 'employees.view_department']) && canOpenPage('employees');
+}
+
+function isOpen(item) {
+  return (
+    (!item.perm || can(item.perm)) &&
+    (!item.when || item.when()) &&
+    (!item.requiresEmployee || state.user.employeeId) &&
+    canOpenPage(item.page || pageForRoute(item.route) || null)
+  );
+}
+
+/** The places this account has, each with only the pages it may open. */
+function mySections() {
+  const own = state.user.role === 'employee';
+  const base = own ? EMPLOYEE_SECTIONS : SECTIONS;
+  const taken = new Set(base.flatMap((section) => section.items.map((item) => item.route)));
+  // An employee who was given an extra page finds it under its own place.
+  const extra = own
+    ? SECTIONS.slice(1).map((section) => ({ ...section, items: section.items.filter((item) => !taken.has(item.route)) }))
+    : [];
+  return [...base, ...extra]
+    .map((section) => ({ ...section, items: section.items.filter(isOpen) }))
+    .filter((section) => section.items.length);
+}
+
+/** The menu entry a screen belongs to: the longest route that starts it. */
+function currentPlace(sections) {
+  const hash = (location.hash || '#/dashboard').split('?')[0];
+  let best = { section: null, item: null, length: 0 };
+  const consider = (section, item) => {
+    if (hash !== item.route && !hash.startsWith(`${item.route}/`)) return;
+    if (item.route.length > best.length) best = { section, item, length: item.route.length };
+  };
+  for (const section of sections) for (const item of section.items) consider(section, item);
+  for (const item of MY_PAGES.filter(isOpen)) consider({ key: 'me', items: MY_PAGES.filter(isOpen) }, item);
+  return best;
 }
 
 export function navigate(route) {
@@ -239,27 +319,31 @@ function currentTheme() {
 let shell = null;
 let viewEl = null;
 let navEl = null;
+let tabsEl = null;
+let bottomEl = null;
 
 function buildShell() {
-  navEl = h('nav', { class: 'sidebar-scroll' });
+  navEl = h('nav', { class: 'sidebar-scroll', 'aria-label': t('nav.menu') });
+  bottomEl = h('nav', { class: 'bottom-bar', 'aria-label': t('nav.menu') });
+  tabsEl = h('nav', { class: 'section-tabs', hidden: true });
   const sidebar = h(
     'aside',
     { class: 'sidebar', id: 'sidebar' },
     h(
       'div',
       { class: 'sidebar-head' },
-      brandMark({ size: 36, subtitle: false, light: true }),
-      // The lab's own mark sits under MEDIX, beside its name: the product is
-      // MEDIX, the company it runs for is the lab.
-      h(
-        'span',
-        { class: 'sub sidebar-company' },
-        h('span', { class: 'sidebar-company-logo' }, logoMark({ size: 20, tile: true })),
-        h('span', { class: 'sidebar-company-name' }, i18n.pick(state.meta.company, 'name')),
-      ),
+      themedMark({ size: 46 }),
+      h('span', { class: 'sidebar-company' }, i18n.pick(state.meta.company, 'name')),
     ),
     navEl,
-    h('div', { class: 'sidebar-foot' }, pinButton(), userChip()),
+    h(
+      'div',
+      { class: 'sidebar-foot' },
+      h('div', { class: 'sidebar-tools' }, langToggle(), themeButton()),
+      pinButton(),
+      userChip(),
+      h('button', { class: 'logout-btn', type: 'button', onclick: logout }, icon('logout', { size: 17 }), t('nav.logout')),
+    ),
   );
 
   viewEl = h('div', { class: 'content-inner', id: 'view' });
@@ -307,58 +391,80 @@ function buildShell() {
       onfocus: () => {
         if (results.childElementCount) results.hidden = false;
       },
-      onblur: () => setTimeout(() => { results.hidden = true; }, 160),
+      onblur: () =>
+        setTimeout(() => {
+          results.hidden = true;
+          document.querySelector('.topbar')?.classList.remove('searching');
+        }, 160),
     });
     return h('div', { class: 'search-box' }, icon('search', { size: 16 }), input, results);
   }
 
+  const canSearch = canSearchEmployees();
   const topbar = h(
     'header',
     { class: 'topbar' },
     h(
-      'button',
-      {
-        class: 'icon-btn',
-        style: { display: 'none' },
-        id: 'menu-btn',
-        onclick: toggleSidebar,
-        'aria-label': 'menu',
-      },
-      icon('menu'),
-    ),
-    h(
       'div',
-      {},
+      { class: 'page-names' },
       h('div', { class: 'page-title', id: 'page-title' }, ''),
       h('div', { class: 'page-sub', id: 'page-sub' }, ''),
     ),
     h('div', { class: 'topbar-spacer' }),
-    canSearchEmployees() ? employeeSearchBox() : null,
+    canSearch ? employeeSearchBox() : null,
+    canSearch
+      ? h(
+          'button',
+          {
+            class: 'icon-btn phone-only',
+            type: 'button',
+            'aria-label': t('search.employee'),
+            onclick: () => {
+              topbar.classList.add('searching');
+              topbar.querySelector('.search-input')?.focus();
+            },
+          },
+          icon('search'),
+        )
+      : null,
     langToggle(),
-    h(
-      'button',
-      {
-        class: 'icon-btn',
-        onclick: () => {
-          const next = currentTheme() === 'dark' ? 'light' : 'dark';
-          applyTheme(next);
-          api.prefs({ theme: next }).catch(() => {});
-          if (shell) refreshIcons();
-        },
-        'aria-label': 'theme',
-      },
-      icon(currentTheme() === 'dark' ? 'sun' : 'moon'),
-    ),
+    themeButton(),
     bellButton(),
+    // An employee's bottom bar is full, so his name opens the rest.
+    state.user.role === 'employee'
+      ? h(
+          'button',
+          { class: 'icon-btn phone-only', type: 'button', 'aria-label': t('nav.account'), onclick: () => toggleSidebar() },
+          icon('user'),
+        )
+      : null,
   );
 
-  shell = h('div', { class: 'shell' }, sidebar, h('div', { class: 'main' }, topbar, h('main', { class: 'content' }, viewEl)));
+  shell = h('div', { class: 'shell' }, sidebar, h('div', { class: 'main' }, topbar, h('main', { class: 'content' }, tabsEl, viewEl)), bottomEl);
   return shell;
 }
 
+function themeButton() {
+  return h(
+    'button',
+    {
+      class: 'icon-btn theme-btn',
+      type: 'button',
+      'aria-label': t('nav.theme'),
+      title: t('nav.theme'),
+      onclick: () => {
+        const next = currentTheme() === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        api.prefs({ theme: next }).catch(() => {});
+        refreshIcons();
+      },
+    },
+    icon(currentTheme() === 'dark' ? 'sun' : 'moon'),
+  );
+}
+
 function refreshIcons() {
-  const btn = document.querySelector('.topbar .icon-btn[aria-label="theme"]');
-  if (btn) {
+  for (const btn of document.querySelectorAll('.theme-btn')) {
     clear(btn).append(icon(currentTheme() === 'dark' ? 'sun' : 'moon'));
   }
 }
@@ -369,7 +475,11 @@ function langToggle() {
       'button',
       {
         class: i18n.lang === lang ? 'active' : '',
+        type: 'button',
+        lang,
+        'aria-pressed': String(i18n.lang === lang),
         onclick: () => {
+          if (i18n.lang === lang) return;
           i18n.setLang(lang);
           api.prefs({ locale: lang }).catch(() => {});
           rebuild();
@@ -381,43 +491,52 @@ function langToggle() {
 }
 
 function userChip() {
-  const name = i18n.pick(state.user.employee || {}, 'firstName');
-  const fullName = state.user.employee
-    ? `${i18n.pick(state.user.employee, 'firstName')} ${i18n.pick(state.user.employee, 'lastName')}`
-    : state.user.email;
+  const employee = state.user.employee;
+  const firstName = employee ? i18n.pick(employee, 'firstName') : '';
+  const fullName = employee ? `${firstName} ${i18n.pick(employee, 'lastName')}` : state.user.email;
   return h(
-    'div',
-    { class: 'user-chip' },
+    'button',
+    {
+      class: 'user-chip',
+      id: 'user-chip',
+      type: 'button',
+      title: t('nav.account'),
+      onclick: () => {
+        const first = MY_PAGES.find(isOpen);
+        closeDrawer();
+        if (first) navigate(first.route);
+      },
+    },
     avatar(fullName, 'sm'),
     h(
       'div',
-      { class: 'meta', style: { flex: '1', minWidth: '0' } },
-      h('div', { class: 'name' }, fullName || name),
+      { class: 'meta' },
+      h('div', { class: 'name' }, firstName || fullName),
       h('div', { class: 'role' }, i18n.pick(state.user, 'roleName')),
-    ),
-    h(
-      'button',
-      {
-        class: 'icon-btn',
-        style: { width: '30px', height: '30px', border: '0', background: 'transparent', color: '#8fa4c9' },
-        title: t('nav.logout'),
-        'aria-label': t('nav.logout'),
-        onclick: logout,
-      },
-      icon('logout', { size: 16 }),
     ),
   );
 }
 
 function bellButton() {
-  const dot = h('span', { class: 'dot', id: 'notif-dot', style: { display: state.unread ? 'block' : 'none' } });
+  const count = h('span', { class: 'count', id: 'notif-count', hidden: !state.unread }, unreadText());
   const button = h(
     'button',
-    { class: 'icon-btn', onclick: (event) => toggleNotifications(event.currentTarget), 'aria-label': 'notifications' },
+    {
+      class: 'icon-btn',
+      id: 'bell',
+      type: 'button',
+      onclick: (event) => toggleNotifications(event.currentTarget),
+      'aria-label': t('nav.notifications'),
+      title: t('nav.notifications'),
+    },
     icon('bell'),
-    dot,
+    count,
   );
   return h('div', { style: { position: 'relative' } }, button);
+}
+
+function unreadText() {
+  return state.unread > 9 ? '+9' : i18n.fmtNumber(state.unread);
 }
 
 let dropdownEl = null;
@@ -480,7 +599,7 @@ async function toggleNotifications(anchor) {
                     if (n.link) navigate(n.link);
                   },
                 },
-                h('div', { class: 'ico' }, '•'),
+                h('div', { class: 'ico' }, icon('bell', { size: 18 })),
                 h(
                   'div',
                   { class: 'body' },
@@ -492,6 +611,22 @@ async function toggleNotifications(anchor) {
             )
           : h('div', { style: { padding: '24px', textAlign: 'center', color: 'var(--muted)' } }, t('notif.empty')),
       ),
+      h(
+        'div',
+        { class: 'dropdown-foot' },
+        h(
+          'button',
+          {
+            class: 'btn sm soft block',
+            onclick: () => {
+              panel.remove();
+              dropdownEl = null;
+              navigate('#/notifications');
+            },
+          },
+          t('notif.all'),
+        ),
+      ),
     );
   } catch {
     panel.remove();
@@ -500,8 +635,30 @@ async function toggleNotifications(anchor) {
 }
 
 function updateNotifDot() {
-  const dot = document.getElementById('notif-dot');
-  if (dot) dot.style.display = state.unread ? 'block' : 'none';
+  const count = document.getElementById('notif-count');
+  if (!count) return;
+  count.hidden = !state.unread;
+  count.textContent = unreadText();
+}
+
+let lastGlance = Date.now();
+/** A look at the bell while the person works, at most once a minute. */
+async function glanceAtBell(force = false) {
+  if (!state.user || (!force && Date.now() - lastGlance < 60000)) return;
+  lastGlance = Date.now();
+  try {
+    const data = await api.get('/api/notifications?limit=1');
+    const more = data.unread > state.unread;
+    state.unread = data.unread;
+    updateNotifDot();
+    if (more) {
+      const bell = document.getElementById('bell');
+      bell?.classList.add('ring');
+      setTimeout(() => bell?.classList.remove('ring'), 900);
+    }
+  } catch {
+    /* the bell can wait for the next look */
+  }
 }
 
 /* The drawer slides away on a phone so the screen is the content's, and the
@@ -569,6 +726,11 @@ function syncSidebar() {
   if (btn) btn.setAttribute('aria-pressed', sidebarPinned() ? 'true' : 'false');
 }
 
+function closeDrawer() {
+  const sidebar = document.getElementById('sidebar');
+  if (window.innerWidth <= 900 && sidebar?.classList.contains('open') && !sidebarPinned()) toggleSidebar();
+}
+
 function toggleSidebar() {
   const sidebar = document.getElementById('sidebar');
   if (!sidebar) return;
@@ -583,53 +745,95 @@ function toggleSidebar() {
   syncSidebar();
 }
 
+function badgeFor(entry) {
+  if (entry.badge !== 'approvals' || !(state.approvalsCount > 0)) return null;
+  return h('span', { class: 'pill' }, i18n.fmtNumber(state.approvalsCount));
+}
+
 function buildNav() {
-  clear(navEl);
-  const active = location.hash || '#/dashboard';
-  for (const group of NAV) {
-    const items = group.items.filter(
-      (item) =>
-        (!item.perm || can(item.perm)) &&
-        (!item.when || item.when(state.user)) &&
-        (!item.requiresEmployee || state.user.employeeId) &&
-        canOpenPage(pageForRoute(item.route)),
+  const sections = mySections();
+  const { section: open, item: openItem } = currentPlace(sections);
+  const go = (section) => {
+    closeDrawer();
+    navigate(section.items[0].route);
+  };
+  const entry = (cls, section) => {
+    const active = open?.key === section.key;
+    return h(
+      'button',
+      {
+        class: `${cls}${active ? ' active' : ''}`,
+        type: 'button',
+        'aria-current': active ? 'page' : undefined,
+        onclick: () => go(section),
+      },
+      icon(section.icon, { size: 23, cls: 'ico' }),
+      h('span', {}, t(section.label)),
+      badgeFor(section),
     );
-    if (!items.length) continue;
-    navEl.append(
+  };
+
+  clear(navEl).append(...sections.map((section) => entry('nav-item', section)));
+  document.getElementById('user-chip')?.classList.toggle('active', open?.key === 'me');
+
+  // The phone shows four places. Whoever has more finds them behind the last key.
+  const fits = sections.length <= 4 && state.user.role === 'employee';
+  const shown = sections.slice(0, 4);
+  clear(bottomEl).append(...shown.map((section) => entry('bottom-item', section)));
+  if (!fits) {
+    const hidden = open && !shown.some((section) => section.key === open.key);
+    bottomEl.append(
       h(
-        'div',
-        { class: 'nav-group' },
-        h('div', { class: 'nav-group-label' }, t(group.label)),
-        items.map((item) => {
-          const badge =
-            item.badge === 'approvals' && state.approvalsCount > 0
-              ? h('span', { class: 'pill' }, i18n.fmtNumber(state.approvalsCount))
-              : null;
-          return h(
-            'button',
-            {
-              class: `nav-item${active.startsWith(item.route) && (item.route !== '#/dashboard' || active === '#/dashboard') ? ' active' : ''}`,
-              onclick: () => {
-                if (window.innerWidth <= 900 && document.querySelector('.sidebar-scrim')) toggleSidebar();
-                navigate(item.route);
-              },
-            },
-            icon(item.icon, { size: 18, cls: 'ico' }),
-            h('span', {}, t(item.label)),
-            badge,
-          );
-        }),
+        'button',
+        { class: `bottom-item${hidden ? ' active' : ''}`, type: 'button', onclick: () => toggleSidebar() },
+        icon('menu', { size: 23 }),
+        h('span', {}, t('nav.more')),
       ),
     );
   }
+
+  const tabs = open?.items || [];
+  tabsEl.hidden = tabs.length < 2;
+  clear(tabsEl).append(
+    ...tabs.map((item, i) =>
+      h(
+        'button',
+        {
+          class: `section-tab${item === openItem ? ' active' : ''}`,
+          type: 'button',
+          'aria-current': item === openItem ? 'page' : undefined,
+          onclick: () => navigate(item.route),
+        },
+        open.numbered ? h('span', { class: 'n' }, i18n.fmtNumber(i + 1)) : null,
+        t(item.label),
+        badgeFor(item),
+      ),
+    ),
+  );
+  const on = tabsEl.querySelector('.active');
+  // Only the strip moves: scrollIntoView would also pull the page.
+  if (on) tabsEl.scrollLeft += on.getBoundingClientRect().left - tabsEl.getBoundingClientRect().left - 40;
 }
 
 /* ------------------------------- routing -------------------------------- */
 
-let rendering = false;
+// Each drawing of a screen has a number. A slow answer for a screen the person
+// has already left finds a newer number and is dropped.
+let drawing = 0;
+let shownHash = null;
 
 async function renderRoute() {
   if (!state.user) return;
+  const turn = (drawing += 1);
+  const hash = location.hash || '#/dashboard';
+  // The same screen again, after a save: it stays where it is and dims.
+  const again = hash === shownHash && Boolean(viewEl.firstChild);
+  viewEl.classList.remove('refreshing');
+  if (!again) {
+    shownHash = null;
+    window.scrollTo(0, 0);
+    glanceAtBell();
+  }
   const route = parseRoute();
   buildNav();
   const titleEl = document.getElementById('page-title');
@@ -682,21 +886,22 @@ async function renderRoute() {
     return;
   }
 
-  clear(viewEl).append(h('div', { class: 'view-enter' }, h('div', { class: 'skeleton', style: { height: '22px', width: '180px' } })));
-  rendering = true;
+  if (again) viewEl.classList.add('refreshing');
+  else clear(viewEl).append(pageSkeleton());
   try {
     const node = await route.view({
       params: route.params,
       user: state.user,
       meta: state.meta,
       navigate,
-      refresh: renderRoute,
+      refresh: () => renderRoute(),
       reloadShell: rebuild,
     });
-    if (!rendering) return;
-    clear(viewEl).append(h('div', { class: 'view-enter' }, node));
+    if (turn !== drawing) return;
+    clear(viewEl).append(again ? h('div', {}, node) : h('div', { class: 'view-enter' }, node));
+    shownHash = hash;
   } catch (error) {
-    if (!rendering) return;
+    if (turn !== drawing) return;
     // A screen the account may not open says so plainly, instead of showing the
     // raw server message as if something had gone wrong.
     const denied = error && error.status === 403;
@@ -729,8 +934,20 @@ async function renderRoute() {
       ),
     );
   } finally {
-    rendering = false;
+    if (turn === drawing) viewEl.classList.remove('refreshing');
   }
+}
+
+/** The shape of a page while its figures are on the way. */
+function pageSkeleton() {
+  const block = (height, width = '100%') => h('div', { class: 'skeleton', style: { height, width, borderRadius: '18px' } });
+  return h(
+    'div',
+    { class: 'grid', 'aria-busy': 'true', 'aria-label': t('common.loading') },
+    block('30px', '220px'),
+    h('div', { class: 'grid kpi' }, block('104px'), block('104px'), block('104px'), block('104px')),
+    block('260px'),
+  );
 }
 
 /**
@@ -755,11 +972,10 @@ function installErrorReporter() {
 function rebuild() {
   const app = document.getElementById('app');
   clear(app).append(buildShell());
-  const menu = document.getElementById('menu-btn');
-  if (menu && window.innerWidth <= 900) menu.style.display = 'grid';
   const sidebar = document.getElementById('sidebar');
   if (sidebar && window.innerWidth <= 900 && sidebarPinned()) sidebar.classList.add('open');
   syncSidebar();
+  shownHash = null;
   renderRoute();
 }
 
@@ -769,6 +985,28 @@ async function boot() {
   i18n.setLang(i18n.lang);
   applyTheme(localStorage.getItem('hrm.theme') || 'light');
   installErrorReporter();
+  installPressFeedback();
+  window.addEventListener(
+    'scroll',
+    () => document.querySelector('.topbar')?.classList.toggle('lifted', window.scrollY > 6),
+    { passive: true },
+  );
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) glanceAtBell();
+  });
+  // A decision or a new request changes what is waiting: the number on the menu
+  // follows it, instead of staying as it was at sign-in.
+  let counting = null;
+  setChangedHandler((path) => {
+    if (!/^\/api\/(approvals|leaves|loans|permission-requests|attendance)/.test(path)) return;
+    clearTimeout(counting);
+    counting = setTimeout(async () => {
+      if (!state.user) return;
+      const before = state.approvalsCount;
+      await refreshCounts();
+      if (state.user && before !== state.approvalsCount) buildNav();
+    }, 500);
+  });
 
   setUnauthorizedHandler(() => {
     state.user = null;
@@ -829,9 +1067,14 @@ function showApp() {
   document.getElementById('login-root').hidden = true;
   if (!location.hash) location.hash = '#/dashboard';
   rebuild();
-  window.addEventListener('hashchange', () => {
-    renderRoute();
-  });
+  // Once per page load: signing in again must not draw every screen twice.
+  if (!window.__hrmRouting) {
+    window.__hrmRouting = true;
+    window.addEventListener('hashchange', () => {
+      closeDrawer();
+      renderRoute();
+    });
+  }
 }
 
 async function showLogin() {
@@ -920,8 +1163,6 @@ async function logout() {
 }
 
 window.addEventListener('resize', () => {
-  const menu = document.getElementById('menu-btn');
-  if (menu) menu.style.display = window.innerWidth <= 900 ? 'grid' : 'none';
   const sidebar = document.getElementById('sidebar');
   if (sidebar && window.innerWidth <= 900 && sidebarPinned()) sidebar.classList.add('open');
   syncSidebar();

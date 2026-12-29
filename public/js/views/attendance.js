@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
+import { holdButton } from '../feedback.js';
 import {
   h,
   card,
@@ -33,20 +34,34 @@ function getPosition() {
   });
 }
 
-/* ---------------------------- my attendance ------------------------------ */
+/* ----------------------------- punch panel -------------------------------- */
 
-export async function renderMyAttendance(ctx) {
-  if (!ctx.user.employeeId) {
-    return h(
-      'div',
-      {},
-      pageHead({ title: t('nav.myAttendance') }),
-      card({ title: t('noEmployee.title'), body: h('p', { class: 'muted' }, t('noEmployee.body')) }),
-    );
-  }
-  const data = await api.today();
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const minutesOf = (hm) => {
+  const [hours, minutes] = String(hm || '0:0').split(':').map(Number);
+  return hours * 60 + minutes;
+};
+
+/** Where the shift and this minute sit on a line that starts an hour before it. */
+function shiftPlace(from, to, now) {
+  const length = to > from ? to - from : to + 1440 - from;
+  const span = length + 120;
+  // Before the shift counts as before it, not as the end of the last one.
+  let since = now - from;
+  if (since < -720) since += 1440;
+  const at = Math.min(100, Math.max(0, ((since + 60) / span) * 100));
+  return { start: (60 / span) * 100, width: (length / span) * 100, now: at };
+}
+
+/**
+ * Checking in and out. Used on "my attendance" and on the employee's home, so
+ * both ask for the location and answer in the same words.
+ */
+export function punchPanel(ctx, data) {
   const record = data.record;
+  const enforcement = (data.geofence && data.geofence.enforcement) || 'flag';
+  const canIn = data.canCheckIn;
+  const canOut = data.canCheckOut;
+  let punchCard;
 
   const clock = h('div', { class: 'punch-clock num', id: 'punch-clock' }, '--:--:--');
   const clockFormatter = new Intl.DateTimeFormat(i18n.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', {
@@ -69,7 +84,7 @@ export async function renderMyAttendance(ctx) {
   const timer = setInterval(tick, 1000);
   tick();
 
-  const geoNote = h('div', { class: 'hint', id: 'geo-note' }, `${t('att.branch')}: ${i18n.pick(data.employee, 'branch')} · ${t('att.insideGeofence')} (${i18n.fmtNumber(data.geofence.radiusMeters)} م)`);
+  const geoNote = h('div', { class: 'punch-note', id: 'geo-note' }, `${t('att.branch')}: ${i18n.pick(data.employee, 'branch')} · ${t('att.insideGeofence')} (${i18n.fmtNumber(data.geofence.radiusMeters)} م)`);
 
   // A second shift on the same day is a real check-in, not a duplicate tap: the
   // server answers "which shift?" and the person picks one.
@@ -100,9 +115,10 @@ export async function renderMyAttendance(ctx) {
     punchCard.after(wrap);
   }
 
-  async function punch(kind, shiftId) {
-    const buttons = document.querySelectorAll('#punch-actions .btn');
-    buttons.forEach((b) => (b.disabled = true));
+  async function punch(kind, shiftId, button) {
+    // The phone is asked where it is first, which can take seconds: the button
+    // is held from the tap, not from the request.
+    const release = holdButton(button);
     let payload = shiftId ? { method: 'web', shift_id: shiftId } : { method: 'web' };
     try {
       const position = await getPosition();
@@ -134,66 +150,90 @@ export async function renderMyAttendance(ctx) {
       } else {
         toast(t(kind === 'in' ? 'att.checkedInAt' : 'att.checkedOutAt'), 'success');
       }
+      release(true);
       ctx.refresh();
     } catch (error) {
+      release(false);
       if (kind === 'in' && error.details && error.details.needsShift) {
         askShift(error.details.shifts || [], (picked) => punch('in', picked));
         return;
       }
       toast(error.message, 'error', 5000);
-      buttons.forEach((b) => (b.disabled = false));
     }
   }
 
-  const enforcement = (data.geofence && data.geofence.enforcement) || 'flag';
-  const canIn = data.canCheckIn;
-  const canOut = data.canCheckOut;
+  const [from, to] = [minutesOf(data.shift.start), minutesOf(data.shift.end)];
+  const now = new Date();
+  const place = shiftPlace(from, to, now.getHours() * 60 + now.getMinutes());
 
-  const punchCard = h(
+  // One button at a time: the step that comes next. The other one would only
+  // be a grey key to wonder about.
+  const next = canIn
+    ? h('button', { class: 'btn primary lg', onclick: (event) => punch('in', null, event.currentTarget) }, icon('login'), t('att.checkIn'))
+    : canOut
+      ? h('button', { class: 'btn out lg', onclick: (event) => punch('out', null, event.currentTarget) }, icon('logout'), t('att.checkOut'))
+      : null;
+
+  const meta = (label, value) =>
+    h('div', { class: 'on-glass' }, h('div', { class: 'k' }, label), h('div', { class: 'v num' }, value));
+
+  punchCard = h(
     'div',
-    { class: 'punch-card' },
+    { class: 'navy-panel punch-card' },
+    h(
+      'div',
+      { class: 'punch-top' },
+      h('span', { class: 'soft' }, i18n.pick(data.shift, 'name')),
+      h('span', { class: 'on-glass num', dir: 'ltr' }, `${data.shift.start} – ${data.shift.end}`),
+    ),
     clock,
+    h('div', { class: 'punch-date' }, i18n.fmtDate(data.date, { weekday: 'long' })),
     h(
       'div',
-      { class: 'punch-date' },
-      `${i18n.fmtDate(data.date, { weekday: 'long' })} · ${i18n.pick(data.shift, 'name')} \u2066${data.shift.start}–${data.shift.end}\u2069`,
+      { class: 'punch-line on-glass', 'aria-hidden': 'true' },
+      h('i', { style: { insetInlineStart: `${place.start}%`, width: `${place.width}%` } }),
+      h('span', { class: 'now', style: { insetInlineStart: `${place.now}%` } }),
     ),
+    h('div', { class: 'punch-actions', id: 'punch-actions' }, next),
     h(
       'div',
-      { class: 'punch-actions', id: 'punch-actions' },
-      h(
-        'button',
-        { class: 'btn primary lg', disabled: !canIn, onclick: () => punch('in') },
-        icon('login'),
-        t('att.checkIn'),
-      ),
-      h(
-        'button',
-        { class: 'btn ghost lg', disabled: !canOut, onclick: () => punch('out') },
-        icon('logout'),
-        t('att.checkOut'),
-      ),
-    ),
-    // A disabled button that says nothing reads as a broken button: say why the
-    // punch is closed, in the same words the server would refuse with.
-    h(
-      'div',
-      { class: 'hint', style: { marginBlockStart: '8px' } },
+      { class: 'punch-note' },
       !record
-        ? t('att.punchHintFirstIn', 'سجّل حضورك الأول، وبعدها بيتفتح تسجيل الانصراف.')
+        ? null
         : record.checkOutAt
-          ? `${t('att.punchHintDone', 'سجلت حضورك وانصرافك النهاردة.')} ${t('att.checkOut')}: ${i18n.fmtTime(record.checkOutAt)}`
-          : `${t('att.punchHintCanOut', 'سجلت حضورك — تقدر تسجل انصرافك دلوقتي.')} ${t('att.checkIn')}: ${i18n.fmtTime(record.checkInAt)}`,
+          ? t('att.punchHintDone', 'سجلت حضورك وانصرافك النهاردة.')
+          : t('att.punchHintCanOut', 'سجلت حضورك — تقدر تسجل انصرافك دلوقتي.'),
     ),
     geoNote,
-    h(
-      'div',
-      { class: 'punch-meta' },
-      h('div', {}, h('div', { class: 'k' }, t('att.checkIn')), h('div', { class: 'v num' }, i18n.fmtTime(record?.checkInAt))),
-      h('div', {}, h('div', { class: 'k' }, t('att.checkOut')), h('div', { class: 'v num' }, i18n.fmtTime(record?.checkOutAt))),
-      h('div', {}, h('div', { class: 'k' }, t('att.worked')), h('div', { class: 'v num' }, i18n.fmtDuration(record?.workedMinutes || 0))),
-    ),
+    record
+      ? h(
+          'div',
+          { class: 'punch-meta' },
+          meta(t('att.checkIn'), i18n.fmtTime(record.checkInAt)),
+          meta(t('att.checkOut'), i18n.fmtTime(record.checkOutAt)),
+          meta(t('att.worked'), i18n.fmtDuration(record.workedMinutes || 0)),
+        )
+      : null,
   );
+  return punchCard;
+}
+
+/* ---------------------------- my attendance ------------------------------ */
+
+export async function renderMyAttendance(ctx) {
+  if (!ctx.user.employeeId) {
+    return h(
+      'div',
+      {},
+      pageHead({ title: t('nav.myAttendance') }),
+      card({ title: t('noEmployee.title'), body: h('p', { class: 'muted' }, t('noEmployee.body')) }),
+    );
+  }
+  const data = await api.today();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const record = data.record;
+
+  const punchCard = punchPanel(ctx, data);
 
   const shiftCard = card({
     title: t('att.shiftLabel'),
@@ -272,6 +312,7 @@ export async function renderMyAttendance(ctx) {
         { label: t('att.approvalStatus'), render: (r) => statusBadge(r.approvalStatus) },
       ],
       rows: history.rows,
+      pageSize: 10,
       empty: emptyState(t('common.noData'), ''),
     }),
   });

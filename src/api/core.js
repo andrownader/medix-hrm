@@ -28,7 +28,7 @@ import {
 } from '../http.js';
 import { STEP_IS_MINE, stepIsMineParams } from '../services/approvals.js';
 import { unreadCount } from '../services/notify.js';
-import { addDays, toDateString } from '../time.js';
+import { addDays, minutesOfDay, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
 import { leaveBalancesFor } from '../leave-balances.js';
 import { canDecideDeduction } from './deductions.js';
@@ -417,6 +417,49 @@ export function registerCoreRoutes(router) {
       lastNameEn: row.last_name_en,
     }));
 
+    // Who has no record at all today and no approved leave covering it. They are
+    // "not recorded yet", which is not the same as absent.
+    const notRecorded = get(
+      ctx.db,
+      `SELECT COUNT(*) AS c FROM employees e
+       WHERE e.employment_status IN ('active','probation') ${departmentFilter}
+         AND NOT EXISTS (SELECT 1 FROM attendance_records ar WHERE ar.employee_id = e.id AND ar.work_date = ?)
+         AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'approved'
+                           AND ? BETWEEN lr.start_date AND lr.end_date)`,
+      [...(scope.departmentIds || []), today, today],
+    );
+
+    // Today by shift: when it runs, how many belong to it, and the minute each
+    // person came in. Times only, never whose.
+    const punches = all(
+      ctx.db,
+      `SELECT COALESCE(ar.shift_id, e.shift_id) AS shift_id, ar.check_in_at, ar.late_minutes
+       FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
+       WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL ${departmentFilter}
+       ORDER BY ar.check_in_at`,
+      [today, ...(scope.departmentIds || [])],
+    );
+    const shiftBoard = all(
+      ctx.db,
+      `SELECT s.id, s.name_ar, s.name_en, s.start_time, s.end_time,
+              (SELECT COUNT(*) FROM employees e
+                WHERE e.shift_id = s.id AND e.employment_status IN ('active','probation') ${departmentFilter}) AS staff
+       FROM shifts s WHERE s.is_active = 1 ORDER BY s.start_time, s.id`,
+      scope.departmentIds || [],
+    )
+      .map((shift) => ({
+        id: shift.id,
+        nameAr: shift.name_ar,
+        nameEn: shift.name_en,
+        start: shift.start_time,
+        end: shift.end_time,
+        staff: Number(shift.staff || 0),
+        arrivals: punches
+          .filter((row) => Number(row.shift_id) === Number(shift.id))
+          .map((row) => ({ minute: minutesOfDay(new Date(row.check_in_at), tz), late: Number(row.late_minutes || 0) > 0 })),
+      }))
+      .filter((shift) => shift.staff || shift.arrivals.length);
+
     const pendingList = all(
       ctx.db,
       `SELECT ar.id, ar.request_type, ar.title_ar, ar.title_en, ar.created_at, ar.current_level, ar.total_levels,
@@ -447,6 +490,7 @@ export function registerCoreRoutes(router) {
         absentToday: Number(totals?.absent || 0),
         lateToday: Number(totals?.late || 0),
         onLeaveToday: Number(totals?.on_leave || 0),
+        notRecordedToday: Number(notRecorded?.c || 0),
         remoteToday: Number(totals?.remote || 0),
         workingNow: Number(totals?.working_now || 0),
         pendingApprovals: Number(pendingApprovals?.c || 0),
@@ -455,6 +499,8 @@ export function registerCoreRoutes(router) {
       trend,
       byDepartment,
       byBranch,
+      shiftBoard,
+      nowMinute: minutesOfDay(new Date(), tz),
       recentActivity,
       pendingApprovals: pendingList,
     };
