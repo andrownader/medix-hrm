@@ -106,7 +106,7 @@ async function main() {
     db.prepare(
       "INSERT INTO settings (key, value_json) VALUES ('attendance.geofence_enforcement', '\"block\"') ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
     ).run();
-    const branch = db.prepare('SELECT latitude, longitude, geofence_radius_m FROM branches ORDER BY id LIMIT 1').get();
+    const branch = db.prepare('SELECT name_ar, latitude, longitude, geofence_radius_m FROM branches ORDER BY id LIMIT 1').get();
     const employee = db.prepare(
       "SELECT e.* FROM employees e JOIN users u ON u.employee_id = e.id WHERE u.email = 'employee@smarthrm.local'",
     ).get();
@@ -129,7 +129,7 @@ async function main() {
     const farOut = await staff.post('/api/attendance/check-out', { method: 'gps', ...outside });
     check('checking out outside the radius is refused', farOut.status === 409, farOut.body);
     const message = String(farOut.body?.error?.message || '');
-    check('the refusal says how far he is', /بعيد عن المعمل \d+ متر/.test(message), message);
+    check('the refusal says how far he is', /بعيد عن \D+ \d+ متر/.test(message) && message.includes(branch.name_ar), message);
     check('and what the limit is', message.includes(String(branch.geofence_radius_m)), message);
     check('and what to do about it', message.includes('الموارد البشرية'), message);
     check(
@@ -184,7 +184,8 @@ async function main() {
     const db2 = new DatabaseSync(DB_FILE);
     const nightShift = db2.prepare("SELECT id FROM shifts WHERE code = 'SH-NIGHT'").get()
       || db2.prepare('SELECT id FROM shifts ORDER BY start_time DESC LIMIT 1').get();
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    // Cairo's yesterday: after its midnight UTC is still a day behind.
+    const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 24 * 60 * 60 * 1000));
     db2.prepare(
       `INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, check_in_method, check_in_lat, check_in_lng)
        VALUES (?, ?, ?, 'present', ?, 'gps', ?, ?)`,
