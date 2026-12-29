@@ -534,6 +534,7 @@ input, select, textarea, button {
   text-align: center;
 }
 .sidebar-head img { display: block; }
+.sidebar-marks { display: flex; align-items: center; gap: 8px; flex: none; }
 .sidebar-company { font-size: 11.5px; font-weight: 600; line-height: 1.35; color: var(--text-2); }
 .sidebar-scroll {
   flex: 1;
@@ -2487,6 +2488,43 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   body:has(.report-payroll) .report-sheet td:nth-last-child(2) {
     position: static;
   }
+}
+
+/* Report columns take the width their content needs. Equal columns with
+   unbreakable cells ran a long name over the department beside it. Words wrap,
+   numbers, codes and dates stay whole. */
+@media print {
+  body:has(.report-sheet) .report-sheet table.table {
+    table-layout: auto;
+    zoom: 1;
+    font-size: 7.6pt !important;
+  }
+  body:has(.report-sheet) .report-sheet table.table th {
+    position: static;
+    font-size: 7pt;
+    line-height: 1.3;
+    vertical-align: bottom;
+    white-space: normal;
+    word-break: normal;
+  }
+  body:has(.report-sheet) .report-sheet table.table td {
+    line-height: 1.35;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+  body:has(.report-sheet) .report-sheet table.table td.num,
+  body:has(.report-sheet) .report-sheet table.table .nowrap { white-space: nowrap; }
+  body:has(.report-sheet) .report-sheet table.table :is(th, td) { padding: 2.5px 5px !important; }
+  body:has(.report-sheet) .report-sheet table.table .badge {
+    font-size: inherit;
+    padding: 0;
+    background: none;
+  }
+  /* The payroll sheet has the most columns, so it prints a size smaller. */
+  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table { font-size: 6.6pt !important; }
+  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table th { font-size: 6.2pt; }
+  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table :is(th, td) { padding: 2px 3px !important; }
 }
 
 /* The disbursement block: the one number the treasury acts on. */
