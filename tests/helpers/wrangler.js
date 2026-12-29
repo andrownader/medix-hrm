@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,24 +38,29 @@ async function waitForHealth(base, timeoutMs = 60000) {
   throw new Error(`wrangler dev did not become healthy at ${base}`);
 }
 
-async function waitForPortFree(base, timeoutMs = 15000) {
+/** Whether a server could start on the port. One that has stopped answering may still hold it. */
+function canListen(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen({ port, host: '127.0.0.1', exclusive: true }, () => probe.close(() => resolve(true)));
+  });
+}
+
+async function waitForPortFree(port, timeoutMs = 15000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    try {
-      await fetch(`${base}/api/health`);
-    } catch {
-      return;
-    }
+    if (await canListen(port)) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  throw new Error(`port still busy at ${base}`);
+  throw new Error(`port ${port} is still busy`);
 }
 
 /** Start `wrangler dev` on a fresh persist folder. */
 export async function startCloud({ port, vars = {} } = {}) {
   const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'medix-wrangler-'));
   const secret = vars.SESSION_SECRET || `cloud-test-session-secret-${port}-value`;
-  await waitForPortFree(`http://127.0.0.1:${port}`);
+  await waitForPortFree(port);
   const args = [
     'wrangler',
     'dev',
@@ -104,7 +110,7 @@ export async function startCloud({ port, vars = {} } = {}) {
     base,
     async stop() {
       killTree(child.pid);
-      await waitForPortFree(base);
+      await waitForPortFree(port);
       try {
         fs.rmSync(persist, { recursive: true, force: true });
       } catch {

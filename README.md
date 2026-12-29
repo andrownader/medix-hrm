@@ -122,3 +122,6 @@ Cloudflare. `data/`, databases, exports, password lists and backups are ignored 
 | `npm run check:browser` | every page, every role (`BROWSER=chrome` uses the installed Chrome) |
 | `npx wrangler preview` | makes or updates the copy of the branch you are on |
 | `npx wrangler rollback` | puts the version before this one back on the live site |
+
+GitHub's computers run on UTC and the company on Cairo time. A test that reads the computer's own clock passes
+in Egypt and fails there: `TZ=UTC npm run check` shows it before the push.
