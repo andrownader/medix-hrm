@@ -1,4 +1,4 @@
 {
-  "live": false,
-  "why": "master holds the redesign. It goes live when the customer has checked it and the owner says so: change live to true in a pull request."
+  "live": true,
+  "why": "The owner put the redesign live on 2026-12-29. Every merge to master now goes to the live site. Set live to false to stop that."
 }

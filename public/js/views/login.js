@@ -52,15 +52,6 @@ function dayPicture() {
   );
 }
 
-const DEMO = [
-  { labelAr: 'مدير النظام', labelEn: 'Super Admin', email: 'admin@smarthrm.local', password: 'Admin@12345' },
-  { labelAr: 'مدير الموارد البشرية', labelEn: 'HR Manager', email: 'hr@smarthrm.local', password: 'Hr@12345' },
-  { labelAr: 'مدير قسم', labelEn: 'Department Manager', email: 'manager@smarthrm.local', password: 'Manager@12345' },
-  { labelAr: 'المدير المالي', labelEn: 'Finance Manager', email: 'fin@smarthrm.local', password: 'Employee@12345' },
-  { labelAr: 'مدير الحسابات', labelEn: 'Accounts Manager', email: 'acc@smarthrm.local', password: 'Employee@12345' },
-  { labelAr: 'موظف', labelEn: 'Employee', email: 'employee@smarthrm.local', password: 'Employee@12345' },
-];
-
 /**
  * A first-time PIN (or one HR just reset) has to be replaced before the app
  * opens. The employee already proved the old PIN by signing in with it.
@@ -315,7 +306,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       button.setAttribute('aria-pressed', String(on));
     });
     const demos =
-      mode === 'email' && isDemo
+      mode === 'email' && isDemo && setupInfo.demoAccounts?.length
         ? h(
             'div',
             { class: 'demo-accounts' },
@@ -323,7 +314,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
             h(
               'div',
               { class: 'demo-grid' },
-              DEMO.map((account) =>
+              setupInfo.demoAccounts.map((account) =>
                 h(
                   'button',
                   {

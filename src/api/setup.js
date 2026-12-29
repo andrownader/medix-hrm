@@ -3,6 +3,7 @@ import { get, getSetting } from '../db.js';
 import { badRequest, conflict, sendJson, sessionCookie } from '../http.js';
 import { createSession } from '../auth.js';
 import { createInitialInstall, isDemoInstall, needsSetup, validateEmail, validatePassword } from '../install.js';
+import { DEMO_LOGINS } from '../demo.js';
 import { publicUser } from './core.js';
 
 /**
@@ -14,6 +15,7 @@ export function registerSetupRoutes(router) {
     required: needsSetup(ctx.db),
     demoInstall: isDemoInstall(ctx.db),
     demoEnabled: config.demo,
+    ...(config.demo || isDemoInstall(ctx.db) ? { demoAccounts: DEMO_LOGINS } : {}),
     env: config.env,
     company: get(ctx.db, 'SELECT name_ar, name_en FROM companies ORDER BY id LIMIT 1'),
   }));

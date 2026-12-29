@@ -21,8 +21,11 @@ async function signIn(base, email, secret) {
   return { status: response.status, body: await response.json() };
 }
 
+const status = async (base) => (await fetch(`${base}/api/setup/status`)).json();
+
 let cloud = await startCloud({ port: PORT, vars: { HRM_DEMO: '1', HRM_OBJECT_NAME: 'branch' } });
 try {
+  check('a branch copy offers its six demo accounts', (await status(cloud.base)).demoAccounts?.length === 6);
   for (const [email, secret, role] of [
     ['admin@smarthrm.local', password['admin@smarthrm.local'], 'super_admin'],
     ['hr@smarthrm.local', password['hr@smarthrm.local'], 'hr_manager'],
@@ -42,6 +45,17 @@ cloud = await startCloud({ port: PORT, vars: { HRM_DEMO: '1', HRM_OBJECT_NAME: '
 try {
   const answer = await signIn(cloud.base, 'admin@smarthrm.local', password['admin@smarthrm.local']);
   check('the live object stays empty even with the demo flag on', answer.status === 401, answer);
+} finally {
+  await cloud.stop();
+}
+
+// The settings the live site is deployed with.
+cloud = await startCloud({ port: PORT });
+try {
+  const info = await status(cloud.base);
+  check('the live site offers no demo accounts', !('demoAccounts' in info) && !info.demoEnabled && !info.demoInstall, info);
+  const page = await (await fetch(`${cloud.base}/js/views/login.js`)).text();
+  check('and its sign-in page carries none', page.includes('renderLogin') && !page.includes('@smarthrm.local') && !page.includes('@12345'));
 } finally {
   await cloud.stop();
 }
