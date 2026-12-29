@@ -8,7 +8,7 @@ import { startCloud } from './helpers/wrangler.js';
 import { check, finish } from './helpers/app.js';
 import { DEMO_ACCOUNTS } from '../src/seed.js';
 
-const PORT = 4312;
+const PORT = 4321;
 const password = Object.fromEntries(DEMO_ACCOUNTS.map((account) => [account.email, account.password]));
 const staff = password['employee@smarthrm.local'];
 
