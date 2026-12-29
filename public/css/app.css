@@ -85,7 +85,7 @@
   --card: #ffffff;
   --card-2: #f5f8fe;
   --glass: rgba(255, 255, 255, 0.78);
-  --glass-strong: rgba(255, 255, 255, 0.86);
+  --glass-strong: rgba(255, 255, 255, 0.93);
   --glass-edge: rgba(255, 255, 255, 0.95);
   --border: #dbe5f5;
   --border-strong: #b9c9e4;
@@ -130,7 +130,7 @@
   --shadow-lg: 0 28px 70px -28px rgba(10, 30, 80, 0.5);
 
   --rail-w: 104px;
-  --topbar-h: 76px;
+  --topbar-h: 70px;
   --bottom-h: 68px;
   --font: "IBM Plex Sans Arabic", "Segoe UI", "Noto Sans Arabic", Tahoma, system-ui, sans-serif;
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -332,258 +332,162 @@ input, select, textarea, button {
 /* -------------------------------- login ---------------------------------- */
 .login-wrap {
   min-height: 100vh;
-  display: grid;
-  grid-template-columns: 1.05fr 1fr;
+  min-height: 100dvh;
   position: relative;
+  isolation: isolate;
   overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  color: var(--on-navy);
   background:
-    radial-gradient(620px 460px at 4% 0%, rgba(34, 199, 230, 0.4), transparent 70%),
-    radial-gradient(820px 620px at 100% 108%, rgba(59, 108, 255, 0.7), transparent 70%),
-    radial-gradient(620px 460px at 55% 118%, rgba(99, 80, 255, 0.35), transparent 70%),
+    radial-gradient(720px 520px at 4% 0%, rgba(34, 199, 230, 0.42), transparent 70%),
+    radial-gradient(900px 680px at 100% 108%, rgba(59, 108, 255, 0.75), transparent 70%),
+    radial-gradient(680px 500px at 52% 118%, rgba(99, 80, 255, 0.4), transparent 70%),
     #0a1836;
 }
-/* The card is light in both themes, so its words are always the light theme's.
-   In the dark theme they were near-white on white. */
-.login-card, .login-lang {
-  --text: #0b1b3b;
-  --text-2: #2c3d5f;
-  --muted: #4a5b80;
-  --card: #ffffff;
-  --card-2: #f5f8fe;
-  --border: #dbe5f5;
-  --royal-500: #3b76f6;
-  --royal-600: #2563eb;
-  --danger: #b4232a;
-  color: var(--text);
+.login-wrap.solo { grid-template-columns: minmax(0, 1fr); }
+.login-tools { position: absolute; inset-block-start: 22px; inset-inline-end: 22px; z-index: 3; display: flex; gap: 8px; }
+.login-tools .lang-toggle, .login-tools .icon-btn {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: none;
+  color: #fff;
 }
-.login-lang .lang-toggle button { color: #2c3d5f; }
-.login-lang .lang-toggle button.active { color: #fff; }
-/* The mark as page texture, sitting behind the card: the frosted card picks it
-   up through the blur, and it still textures the navy around the card. It is
-   anchored to the card column, so it follows the card when the page mirrors. */
-.login-main::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: url('/assets/medix-watermark.png') center / min(1000px, 190%) no-repeat;
-  opacity: 0.1;
-  filter: blur(1.5px);
-  pointer-events: none;
-  z-index: 0;
-}
-/* The language switch sits in the page corner over the card column, so it is
-   reachable before anyone signs in. */
-.login-lang {
-  position: absolute;
-  inset-block-start: 20px;
-  inset-inline-end: 20px;
-  z-index: 3;
-}
-.login-lang .lang-toggle {
-  background: #ffffff;
-  border-color: rgba(255, 255, 255, 0.22);
-  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.75);
-}
-.login-lang .lang-toggle button { min-width: 38px; }
-@media (max-width: 900px) {
-  .login-lang { inset-block-start: 14px; inset-inline-end: 14px; }
-}
+.login-tools .icon-btn:hover { background: rgba(255, 255, 255, 0.24); color: #fff; }
+.login-tools .lang-toggle button { color: #dbe7ff; }
+.login-tools .lang-toggle button.active { background: #fff; color: #0b1b3b; }
+
 .login-aside {
-  position: relative;
-  padding: 56px;
-  color: #eaf0ff;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  overflow: hidden;
-  z-index: 1;
+  justify-content: center;
+  gap: 30px;
+  padding: 48px clamp(32px, 5vw, 84px);
 }
-.login-aside > * {
-  position: relative;
-  z-index: 1;
-}
-.login-aside::after {
-  content: "";
-  position: absolute;
-  inset-inline-end: -120px;
-  inset-block-start: -120px;
-  width: 420px;
-  height: 420px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 0 0 60px rgba(255, 255, 255, 0.03), 0 0 0 120px rgba(255, 255, 255, 0.02);
-}
-.login-aside h1 {
-  font-size: 38px;
-  line-height: 1.3;
-  margin-block: 30px 18px;
-  max-width: 500px;
-}
-.login-aside p { color: #d7e2f7; font-size: 16.5px; line-height: 1.65; max-width: 470px; }
-.login-features { display: grid; gap: 18px; margin-block-start: 40px; }
-.login-feature {
-  display: flex;
-  gap: 14px;
-  align-items: flex-start;
-  font-size: 16px;
-  line-height: 1.55;
-  color: #eaf0ff;
-  font-weight: 500;
-}
+.login-aside .brand-lockup { direction: ltr; }
+.login-aside h1 { font-size: clamp(32px, 3.3vw, 46px); line-height: 1.35; max-width: 560px; }
+.login-aside p { color: var(--on-navy-2); font-size: 17.5px; line-height: 1.75; max-width: 500px; margin: 12px 0 0; }
+.login-company { font-size: 15.5px; font-weight: 600; color: var(--on-navy-2); }
+.login-board { border-radius: 28px; padding: 20px 22px; max-width: 580px; display: grid; gap: 12px; }
+.login-board .row { position: relative; height: 40px; border-radius: 13px; background: rgba(255, 255, 255, 0.07); }
+.login-board .row > i { position: absolute; inset-block: 0; border-radius: 13px; background: rgba(120, 165, 255, 0.28); }
+.login-board .dot { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: #4fe3f7; animation: dotIn 0.5s var(--spring) both; }
+.login-board .dot.late { background: #ffc145; }
+.login-board .sweep { position: absolute; inset-block: 14px; width: 2px; border-radius: 2px; background: #fff; inset-inline-start: 8%; animation: daySweep 9s var(--ease) 0.4s both; }
+@keyframes daySweep { from { inset-inline-start: 8%; } to { inset-inline-start: 58%; } }
+.login-points { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 580px; }
+.login-point { border-radius: 20px; padding: 14px 15px; font-size: 15px; font-weight: 500; line-height: 1.5; display: grid; gap: 8px; }
+.login-point svg { color: #7fe6f7; }
+.login-features { display: grid; gap: 16px; margin-block-start: 28px; }
+.login-feature { display: flex; gap: 14px; align-items: flex-start; font-size: 16px; line-height: 1.55; }
 .login-feature .tick {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: rgba(47, 91, 255, 0.34);
-  color: #cfdcff;
+  background: rgba(127, 230, 247, 0.2);
+  color: #7fe6f7;
   display: grid;
   place-items: center;
   flex: none;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 700;
 }
-.login-main {
-  display: grid;
-  place-items: center;
-  padding: 48px 24px;
-  position: relative;
-  z-index: 1;
-  overflow: hidden;
-  border-inline-start: 1px solid rgba(255, 255, 255, 0.07);
-}
-.login-foot {
-  position: absolute;
-  inset-block-end: 24px;
-  inset-inline: 0;
-  text-align: center;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: rgba(234, 240, 255, 0.62);
-  letter-spacing: 0.02em;
-}
+
+.login-main { display: grid; place-items: center; padding: 84px 28px 48px; min-width: 0; position: relative; }
 .login-card {
-  width: min(492px, 100%);
-  max-width: 100%;
+  width: min(460px, 100%);
   min-width: 0;
-  /* Frosted glass: the navy field and the watermark read through the card,
-     while the fill stays opaque enough that every string keeps its contrast. */
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(240, 246, 255, 0.88));
-  -webkit-backdrop-filter: blur(34px) saturate(125%);
-  backdrop-filter: blur(34px) saturate(125%);
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  border-radius: var(--radius-xl);
-  padding: 44px 42px 38px;
-  position: relative;
-  z-index: 1;
-  box-shadow: 0 34px 90px -30px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  /* Fade only, no travel: the lockup has to sit in its final place from the
-     first painted frame and never slide into it. */
+  padding: 36px 36px 28px;
+  border-radius: 34px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--card) 95%, transparent);
+  border: 1px solid var(--glass-edge);
+  box-shadow: 0 44px 90px -40px rgba(0, 8, 32, 0.85);
   animation: fadeIn 0.35s var(--ease) both;
 }
-.login-brand .brand-lockup,
-.login-aside .brand-lockup {
-  direction: ltr; /* mark on the left of the wordmark, as on the printed lockup */
+.login-brand { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-block-end: 24px; }
+.login-brand .brand-lockup { direction: ltr; }
+.login-card .brand-wordmark { color: var(--text); }
+.login-card .brand-tagline { color: var(--royal-600); }
+.login-brand-company { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.login-brand-company[hidden] { display: none; }
+.login-lab-mark { height: 32px; width: auto; flex: none; }
+.login-card h2 { font-size: 28px; }
+.login-card .sub { color: var(--muted); font-size: 15px; line-height: 1.65; margin-block: 4px 20px; }
+/* Two kinds of account, side by side, so nobody hunts for the other one. */
+.login-modes { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 5px; margin-block-end: 20px; border-radius: 19px; background: var(--bg-soft); }
+.login-modes::before {
+  content: "";
+  position: absolute;
+  inset-block: 5px;
+  inset-inline-start: 5px;
+  width: calc(50% - 5px);
+  border-radius: 15px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  transition: inset-inline-start 0.28s var(--ease);
 }
-.login-brand {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  margin-block-end: 26px;
-  padding-block-end: 22px;
-  border-block-end: 1px solid var(--border);
-}
-/* The two sign-in modes are a full sentence in both languages, so this button
-   wraps instead of running past the card edge on a phone. */
-.login-card .login-mode {
-  height: auto;
-  min-height: 40px;
-  padding: 9px 14px;
-  white-space: normal;
-  line-height: 1.35;
-  text-align: center;
-}
-.login-brand-company {
-  display: flex;
+[data-theme="dark"] .login-modes::before, [data-theme="dark"] .tab.active { background: var(--royal-100); }
+[data-theme="dark"] .login-modes button.active, [data-theme="dark"] .tab.active { color: #dbe7ff; }
+.login-modes.second::before { inset-inline-start: 50%; }
+.login-modes button {
+  position: relative;
+  min-height: 46px;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  font-size: 15.5px;
-  font-weight: 800;
-  color: var(--text);
-  letter-spacing: 0;
-  text-align: center;
+  gap: 8px;
+  transition: color 0.2s var(--ease);
 }
-/* The lab's mark: smaller than the MEDIX mark above it, so the two read as a
-   hierarchy, and a fixed box so the name never shifts it. */
-.login-lab-mark {
-  height: 34px;
-  width: auto;
-  display: block;
-  flex: none;
-}
-.login-brand-company-name { display: block; }
-.login-card h2 { font-size: 27px; margin-block-end: 8px; text-align: center; }
-.login-card .sub {
-  color: var(--muted);
-  font-size: 14.5px;
-  line-height: 1.6;
-  margin-block-end: 28px;
-  text-align: center;
-}
-.login-card .input { height: 46px; font-size: 15px; }
-.login-card .field { margin-block-end: 17px; }
-.login-card .field label { font-size: 13px; margin-block-end: 7px; }
-.login-forgot {
-  display: block;
-  margin: 16px auto 0;
-  background: none;
-  border: 0;
-  padding: 4px 6px;
-  color: var(--royal-500);
-  font-size: 13.5px;
-  font-weight: 700;
-  cursor: pointer;
-}
+.login-modes button.active { color: var(--royal-600); }
+.login-card .field { margin-block-end: 15px; }
+.login-card .field label { font-size: 14px; }
+.input-box { position: relative; }
+.input-box > svg { position: absolute; inset-inline-start: 16px; inset-block: 0; margin-block: auto; color: var(--muted-2); pointer-events: none; transition: color 0.2s var(--ease); }
+.input-box:focus-within > svg { color: var(--royal-600); }
+.input-box .input { height: 54px; padding-inline: 48px 16px; border-radius: 17px; font-size: 16px; background: var(--card-2); border-color: var(--border-strong); }
+.input-box .input:focus { background: var(--card); }
+.input-box.secret .input { padding-inline-end: 54px; }
+.input-box .peek { position: absolute; inset-inline-end: 6px; inset-block: 0; margin-block: auto; width: 42px; height: 42px; border: 0; border-radius: 13px; background: transparent; color: var(--muted); display: grid; place-items: center; }
+.input-box .peek:hover { background: var(--bg-soft); color: var(--royal-600); }
+.login-card .error-text { display: flex; align-items: center; gap: 9px; padding: 11px 14px; border-radius: 15px; background: var(--danger-bg); font-size: 14px; font-weight: 500; animation: shake 0.4s var(--ease); }
+.login-card .error-text[hidden] { display: none; }
+.login-card .btn.lg { height: 56px; }
+.login-forgot { display: block; margin: 14px auto 0; min-height: 40px; background: none; border: 0; padding: 4px 12px; color: var(--royal-600); font-size: 14px; font-weight: 600; }
 .login-forgot:hover { text-decoration: underline; }
-.login-forgot-hint {
-  margin-block-start: 10px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-2);
-  background: var(--card-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px 14px;
-}
-.demo-accounts {
-  margin-block-start: 22px;
-  border-block-start: 1px dashed var(--border);
-  padding-block-start: 18px;
-}
-.demo-accounts .title {
-  font-size: 12px;
-  color: var(--muted);
-  margin-block-end: 10px;
-  font-weight: 600;
-}
+.login-forgot-hint { margin-block-start: 6px; font-size: 14px; line-height: 1.7; color: var(--text-2); background: var(--bg-soft); border-radius: 16px; padding: 12px 15px; }
+.demo-accounts { margin-block-start: 18px; border-block-start: 1px dashed var(--border-strong); padding-block-start: 15px; }
+.demo-accounts .title { font-size: 13px; color: var(--muted); margin-block-end: 9px; font-weight: 600; }
 .demo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.demo-chip {
-  border: 1px solid var(--border);
-  background: var(--card-2);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-  text-align: start;
-  font-size: 12.5px;
-  transition: all 0.15s var(--ease);
+.demo-chip { border: 1px solid var(--border); background: var(--card-2); border-radius: 14px; padding: 9px 12px; text-align: start; min-width: 0; transition: background 0.15s var(--ease), border-color 0.15s var(--ease); }
+.demo-chip:hover { border-color: var(--royal-500); background: var(--royal-50); }
+.demo-chip b { display: block; font-size: 13.5px; }
+.demo-chip span { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.login-phone-brand { display: none; }
+
+@media (max-width: 1000px) {
+  .login-wrap { grid-template-columns: minmax(0, 1fr); }
+  .login-aside { display: none; }
 }
-.demo-chip:hover {
-  border-color: var(--royal-500);
-  background: var(--royal-50);
-  transform: translateY(-1px);
+@media (max-width: 620px) {
+  /* The day on top, the card a sheet that rises from the bottom. */
+  .login-wrap { grid-template-rows: auto 1fr; }
+  .login-wrap.solo { grid-template-rows: 1fr; }
+  .login-tools { inset-block-start: max(14px, env(safe-area-inset-top)); inset-inline-end: 14px; }
+  .login-phone-brand { display: grid; gap: 14px; padding: max(18px, env(safe-area-inset-top)) 22px 24px; }
+  .login-phone-brand .brand-lockup { direction: ltr; justify-self: start; }
+  .login-phone-brand b { font-size: 25px; line-height: 1.45; margin-block-start: 12px; }
+  .login-main { padding: 0; place-items: stretch; }
+  .login-wrap.solo .login-main { padding: 84px 0 0; }
+  .login-card { width: 100%; border: 0; border-radius: 34px 34px 0 0; padding: 26px 22px max(24px, env(safe-area-inset-bottom)); animation: sheetIn 0.45s var(--ease) both; }
+  .login-brand { display: none; }
 }
-.demo-chip b { display: block; font-size: 13px; }
-.demo-chip span { color: var(--muted); font-size: 11.5px; }
 
 /* -------------------------------- shell ---------------------------------- */
 /* The page glows. A fixed layer rather than a fixed background, which iOS
@@ -739,30 +643,44 @@ input, select, textarea, button {
 
 .main { min-width: 0; display: flex; flex-direction: column; }
 
+/* The same glass and the same curve as the rail beside it, floating with it. */
 .topbar {
   min-height: var(--topbar-h);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 28px 6px;
   position: sticky;
-  top: 0;
+  top: 18px;
   z-index: 30;
+  margin: 18px 28px 0;
+  padding: 11px 20px;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-xl);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
+  transition: box-shadow 0.25s var(--ease);
 }
-/* Glass only once something scrolls under it. */
-.topbar::before {
+.topbar.lifted { box-shadow: 0 22px 46px -22px rgba(10, 30, 80, 0.55); }
+/* What scrolls away fades out before the gap above the bar. */
+.topbar::after {
   content: "";
   position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-  border-block-end: 1px solid var(--glass-edge);
+  inset-inline: -29px;
+  bottom: calc(100% + 1px);
+  height: 18px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   opacity: 0;
   transition: opacity 0.2s var(--ease);
+  pointer-events: none;
 }
-.topbar.lifted::before { opacity: 1; }
+.topbar.lifted::after { opacity: 1; }
+.topbar .icon-btn, .topbar .lang-toggle, .topbar .search-input { background: var(--bg-soft); border-color: transparent; box-shadow: none; }
+.topbar .icon-btn:hover { background: var(--royal-100); }
+.topbar .search-input:focus { background: var(--card); border-color: var(--royal-500); }
 .topbar .page-title { font-size: 19px; font-weight: 700; line-height: 1.35; }
 .topbar .page-sub { font-size: 13px; color: var(--muted); }
 .topbar-spacer { flex: 1; }
@@ -829,7 +747,7 @@ input, select, textarea, button {
 [data-theme="dark"] .only-dark { display: block !important; }
 [data-theme="dark"] .only-light { display: none !important; }
 
-.content { padding: 14px 28px 32px; flex: 1; }
+.content { padding: 20px 28px 32px; flex: 1; }
 .content-inner { max-width: 1440px; margin-inline: auto; }
 
 /* The pages of one section, side by side at the top of each of them. */
@@ -1876,12 +1794,6 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 .sidebar-scrim { display: none; }
 
 @media (max-width: 1080px) {
-  .login-wrap { grid-template-columns: 1fr; }
-  .login-aside { display: none; }
-  .login-main { padding: 28px 16px; border-inline-start: 0; }
-  .login-card { padding: 30px 20px 26px; }
-  .login-card h2 { font-size: 24px; }
-  .login-foot { inset-block-end: 14px; font-size: 11.5px; }
   .grid.split-2-1, .grid.split-1-2 { grid-template-columns: minmax(0, 1fr); }
   .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1892,7 +1804,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 }
 
 @media (max-width: 900px) {
-  :root { --topbar-h: 62px; }
+  :root { --topbar-h: 60px; }
   .shell { grid-template-columns: minmax(0, 1fr); }
   /* The rail becomes the sheet behind "more": every section, the tools and the
      way out. */
@@ -1954,8 +1866,9 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   }
   /* Tables scroll inside their own frame. Anything else that is too wide is a
      fault to fix, and this keeps it from dragging the whole page sideways. */
-  .content { padding: 10px 16px calc(var(--bottom-h) + 38px + env(safe-area-inset-bottom)); overflow-x: clip; }
-  .topbar { padding: 10px 16px 6px; padding-block-start: max(10px, env(safe-area-inset-top)); }
+  .content { padding: 16px 16px calc(var(--bottom-h) + 38px + env(safe-area-inset-bottom)); overflow-x: clip; }
+  .topbar { top: max(10px, env(safe-area-inset-top)); margin: max(10px, env(safe-area-inset-top)) 12px 0; padding: 8px 8px 8px 8px; padding-inline-start: 18px; border-radius: 25px; }
+  .topbar::after { height: 12px; inset-inline: -13px; }
   .grid.cols-3 { grid-template-columns: minmax(0, 1fr); }
 
   .bottom-bar {
@@ -2012,7 +1925,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 }
 
 @media (max-width: 620px) {
-  .topbar { gap: 8px; }
+  .topbar { gap: 7px; }
   .topbar > .page-names { min-width: 0; flex: 1 1 auto; }
   .topbar .page-title { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .topbar .page-sub, .topbar .topbar-spacer { display: none; }
@@ -2025,6 +1938,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .topbar.searching > :not(.search-box) { display: none; }
   .topbar.searching .search-box { display: flex; flex: 1; }
   .topbar.searching .search-input { width: 100%; }
+  .topbar.searching { padding-inline-start: 8px; }
   .toolbar { gap: 8px; }
   .toolbar > .input,
   .toolbar > .select,
@@ -2053,7 +1967,6 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .stat-ico { width: 32px; height: 32px; }
   table.table th, table.table td { padding-inline: 12px; white-space: nowrap; }
   table.table td .hint, table.table td .btn-row { white-space: normal; }
-  .demo-grid { grid-template-columns: 1fr; }
   .navy-panel { padding: 20px; }
   .punch-meta { gap: 8px; }
   .punch-meta > div { padding: 8px 9px; }
@@ -2077,7 +1990,8 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   }
   .modal-backdrop.closing .modal { animation: sheetOut 0.18s var(--ease) forwards; }
   .modal-foot .btn { flex: 1; }
-  .dropdown { position: fixed; inset-block-start: calc(var(--topbar-h) + 8px); inset-inline: 12px; width: auto; }
+  .topbar .bell-box { position: static !important; }
+  .dropdown { inset-block-start: calc(100% + 10px); inset-inline: 0; width: auto; }
   .pagination { flex-wrap: wrap; justify-content: center; }
 }
 @media (max-width: 720px) {
@@ -2290,32 +2204,6 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .ps-net td { background: #0A1730 !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .ps-section td { background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   @page { size: A4; margin: 14mm; }
-}
-
-/* ------------------- login card on glass --------------------------------
-   The card is translucent, so the greys and accents that were fine on solid
-   white are too light here. These come last on purpose: they have to beat the
-   generic .input and .btn.ghost rules, which sit later in the sheet than the
-   login block itself. */
-.login-card .sub { color: var(--text-2); }
-.login-card .login-brand { border-block-end-color: rgba(15, 23, 42, 0.14); }
-.login-card .input {
-  background: rgba(255, 255, 255, 0.92);
-  /* a 1px edge has to clear 3:1 against the card to still read as a field */
-  border-color: rgba(15, 23, 42, 0.5);
-}
-.login-card .input::placeholder { color: #4d5972; }
-.login-card .login-mode {
-  background: rgba(255, 255, 255, 0.6);
-  border-color: rgba(15, 23, 42, 0.3);
-  color: var(--text-2);
-}
-.login-card .login-forgot { color: #17318c; }
-.login-card .error-text { color: #9b1010; }
-/* White on the light end of the brand gradient only reaches 4.2:1, so the
-   login button starts one step deeper; the rest of the app keeps its gradient. */
-.login-card .btn.primary {
-  background: linear-gradient(100deg, #2563eb, #1d63cf);
 }
 
 /* A field the pay basis locks: dimmed, and it says why underneath. */

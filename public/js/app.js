@@ -534,7 +534,7 @@ function bellButton() {
     icon('bell'),
     count,
   );
-  return h('div', { style: { position: 'relative' } }, button);
+  return h('div', { class: 'bell-box', style: { position: 'relative' } }, button);
 }
 
 function unreadText() {

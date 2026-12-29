@@ -71,6 +71,7 @@ export function punchPanel(ctx, data) {
     second: '2-digit',
     hour12: false,
   });
+  clock.textContent = clockFormatter.format(new Date());
   let clockRendered = false;
   const tick = () => {
     // The first tick runs before this view is mounted; only stop the interval

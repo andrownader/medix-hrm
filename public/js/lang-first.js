@@ -5,4 +5,6 @@ try {
     document.documentElement.lang = 'en';
     document.documentElement.dir = 'ltr';
   }
+  // And the theme, or a dark reader is shown a white page first.
+  if (localStorage.getItem('hrm.theme') === 'dark') document.documentElement.dataset.theme = 'dark';
 } catch (e) {}

@@ -85,6 +85,9 @@ const ICONS = {
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   megaphone: 'M3 10v4h4l8 5V5l-8 5H3Zm15-1a4 4 0 0 1 0 6',
   x: 'M6 6l12 12M18 6 6 18',
+  lock: 'M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v4',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  eyeOff: 'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.6M6.5 6.6A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2',
   grid: 'M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z',
 };
 
@@ -172,6 +175,16 @@ export function themedMark({ size = 40 } = {}) {
   const image = (file, cls) =>
     h('img', { class: cls, src: `/assets/${file}`, alt: 'MEDIX', width: size, height: size, decoding: 'sync' });
   return [image('medix-mark-128-clean.png', 'only-light'), image('medix-mark-128-dark-clean.png', 'only-dark')];
+}
+
+/** The mark and the name, readable on whichever theme is showing. */
+export function themedBrand({ size = 42 } = {}) {
+  return h(
+    'span',
+    { class: 'brand-lockup' },
+    themedMark({ size }),
+    h('span', { class: 'brand-text' }, h('span', { class: 'brand-wordmark', style: { fontSize: `${Math.round(size * 0.44)}px` } }, 'MEDIX')),
+  );
 }
 
 /* ---------------------------- print letterhead --------------------------- */
