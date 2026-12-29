@@ -146,7 +146,6 @@ export function ownPayslip(db, line) {
     monthlySalary: line.monthly_salary ?? breakdown?.monthlySalary ?? null,
     // The hourly basis: the price of an hour and the hours the punches added up
     // to, so the sheet can show the arithmetic.
-    hourlyRate: line.hourly_rate ?? breakdown?.hourlyRate ?? null,
     workedHours: line.worked_hours ?? breakdown?.workedHours ?? null,
     paidShifts: line.paid_shifts,
     scheduledShifts: line.scheduled_shifts,

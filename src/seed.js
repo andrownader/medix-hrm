@@ -99,7 +99,7 @@ export function seedDatabase(db, { force = false } = {}) {
         `INSERT INTO branches (company_id, code, name_ar, name_en, address, phone, latitude, longitude,
                                geofence_radius_m, wifi_ssid, qr_secret, timezone)
          VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [...b, TZ],
+        [...b, `demo-${b[0]}`, TZ],
       );
     }
 

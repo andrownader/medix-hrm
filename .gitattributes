@@ -1,0 +1,8 @@
+# The same line endings everywhere, or files that are compared byte by byte
+# (the cloud schema) differ on Windows.
+* text=auto eol=lf
+*.ttf binary
+*.woff2 binary
+*.png binary
+*.jpg binary
+*.xlsx binary
