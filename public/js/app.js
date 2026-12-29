@@ -600,7 +600,7 @@ function buildNav() {
           return h(
             'button',
             {
-              class: `nav-item${active.startsWith(item.route) && (item.route !== '#/dashboard' || active === '#/dashboard') ? ' active' : ''}`,
+              class: `nav-item${(active === item.route || (active.startsWith(`${item.route}/`) && !['#/payroll/readiness', '#/employees/import', '#/attendance/me'].includes(active))) && (item.route !== '#/dashboard' || active === '#/dashboard') ? ' active' : ''}`,
               onclick: () => {
                 if (window.innerWidth <= 900 && document.querySelector('.sidebar-scrim')) toggleSidebar();
                 navigate(item.route);

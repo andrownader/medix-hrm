@@ -832,6 +832,9 @@ input, select, textarea, button {
   opacity: 0.75;
 }
 .badge.plain::before { display: none; }
+.badge.success { background: var(--success-bg); color: var(--success); }
+.badge.warning { background: var(--warning-bg); color: var(--warning); }
+.badge.danger { background: var(--danger-bg); color: var(--danger); }
 .badge.green { background: var(--success-bg); color: var(--success); }
 .badge.orange { background: var(--warning-bg); color: var(--warning); }
 .badge.red { background: var(--danger-bg); color: var(--danger); }
@@ -1761,6 +1764,19 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
    login button starts one step deeper; the rest of the app keeps its gradient. */
 .login-card .btn.primary {
   background: linear-gradient(180deg, #3f64f0, var(--royal-600));
+}
+
+/* The card is light in both themes, so its words are the light theme's too. In
+   the dark theme they were near-white on white. */
+.login-card, .login-lang {
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #4a5b80;
+  --card: #ffffff;
+  --card-2: #fbfcfe;
+  --border: #e3e8f2;
+  --danger: #b4232a;
+  color: var(--text);
 }
 
 /* A field the pay basis locks: dimmed, and it says why underneath. */

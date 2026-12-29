@@ -657,8 +657,11 @@ export function field(label, control, hint) {
   return h('div', { class: 'field' }, h('label', {}, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
 }
 
-export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled }) {
+// Anything else a screen passes (a handler, a width, a keyboard hint) reaches
+// the field. Dropping it silently left date filters that did nothing.
+export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled, ...rest }) {
   return h('input', {
+    ...rest,
     class: 'input',
     type,
     value,
@@ -676,10 +679,12 @@ export function textarea({ value = '', placeholder = '', name, rows = 3 }) {
   return h('textarea', { class: 'textarea', name, placeholder, rows }, value);
 }
 
-export function select({ options, value, name, onChange, disabled }) {
+export function select({ options, value, name, onChange, disabled, ...rest }) {
   const el = h(
     'select',
-    { class: 'select', name, disabled },
+    // The month pickers of the advance and the bonuses passed their handler
+    // here, it was dropped, and every save went to this month.
+    { ...rest, class: 'select', name, disabled },
     options.map((opt) =>
       h('option', { value: opt.value, selected: String(opt.value) === String(value) }, opt.label),
     ),
