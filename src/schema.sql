@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS employee_shift_rates (
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
   rate        REAL NOT NULL,
+  -- The department this shift is worked in. A person can work shift A in one
+  -- department and shift B in another, so the department belongs next to the
+  -- price, per shift; a shift with none falls back to the employee's own.
+  department_id INTEGER REFERENCES departments(id),
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (employee_id, shift_id)
@@ -238,6 +242,10 @@ CREATE TABLE IF NOT EXISTS attendance_records (
   employee_id             INTEGER NOT NULL REFERENCES employees(id),
   work_date               TEXT NOT NULL,             -- YYYY-MM-DD (company local)
   shift_id                INTEGER REFERENCES shifts(id),
+  -- The department the day was worked in: the department set on that shift for
+  -- this employee, else his own. Kept on the record so a person who moves
+  -- between departments is reported in the department he actually worked.
+  department_id           INTEGER REFERENCES departments(id),
   check_in_at             TEXT,
   check_out_at            TEXT,
   check_in_method         TEXT,

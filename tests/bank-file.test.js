@@ -278,6 +278,44 @@ async function main() {
       csvText.split('\r\n')[0],
     );
 
+    // A person paid in cash is not in the transfer file at all: leaving him in it
+    // would pay him twice - once by transfer, once by hand.
+    const db4 = new DatabaseSync(DB_FILE);
+    const cash = db4
+      .prepare(
+        "SELECT id, first_name_ar || ' ' || last_name_ar AS name FROM employees WHERE archived_at IS NULL ORDER BY employee_code LIMIT 1",
+      )
+      .get();
+    db4.prepare("UPDATE employees SET pay_method = 'manual', bank_account = '152007888888' WHERE id = ?").run(cash.id);
+    const cashNoAccount = db4
+      .prepare(
+        "SELECT id, first_name_ar || ' ' || last_name_ar AS name FROM employees WHERE archived_at IS NULL ORDER BY employee_code DESC LIMIT 1",
+      )
+      .get();
+    db4.prepare("UPDATE employees SET pay_method = 'manual', bank_account = NULL WHERE id = ?").run(cashNoAccount.id);
+    db4.close();
+
+    const withCash = await owner.request('GET', `/api/payroll/runs/${runId}/bank-file`);
+    const cashBytes = Buffer.from(await withCash.arrayBuffer());
+    check('the file is still produced while two people are paid in cash', withCash.status === 200, cashBytes.toString('utf8').slice(0, 200));
+    const cashSheet = readSheet(cashBytes);
+    const cashNames = cashSheet.slice(1).map((row) => String(row[0]).trim());
+    check(
+      'a cash-paid employee with an account is not in the transfer sheet',
+      !cashNames.includes(String(cash.name).trim()),
+      { name: cash.name, first: cashNames.slice(0, 3) },
+    );
+    check(
+      'a cash-paid employee with no account does not hold the file back',
+      !cashNames.includes(String(cashNoAccount.name).trim()),
+      { name: cashNoAccount.name },
+    );
+    check(
+      'and the sheet carries only the bank-paid lines',
+      cashSheet.length === staffCount + 1 - 2,
+      { rows: cashSheet.length - 1, staff: staffCount },
+    );
+
     // The payroll report's own Excel and CSV exports are untouched.
     const reportXlsx = await owner.request('GET', '/api/reports/payroll/export.xlsx?year=2026&month=12');
     const reportBytes = Buffer.from(await reportXlsx.arrayBuffer());

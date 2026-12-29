@@ -225,6 +225,68 @@ export async function renderAccounts(ctx) {
     });
   }
 
+  /**
+   * The sign-in sheet: one temporary password per employee, made in one pass.
+   *
+   * It is generated here, on the server, and shown once — the same rule as a new
+   * account's slip. Pressing the button again makes a fresh set, so a sheet left
+   * on a desk stops working the moment it is replaced.
+   */
+  function credentialsCard() {
+    const holder = h('div', {});
+    const button = h('button', { class: 'btn primary sm' }, t('acc.sheetButton'));
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const result = await api.credentialSheet();
+        const items = result.items || [];
+        if (!items.length) {
+          toast(t('acc.sheetEmpty'), 'error', 4000);
+          return;
+        }
+        holder.replaceChildren(
+          h(
+            'div',
+            { class: 'print-slip' },
+            printLetterhead({ title: t('acc.sheetTitle'), user: ctx.user, company: ctx.meta?.company }),
+            h('div', { class: 'slip-title' }, t('acc.sheetTitle')),
+            h('div', { class: 'slip-note' }, t('acc.sheetIntro')),
+            h(
+              'table',
+              { class: 'sheet-table' },
+              h('thead', {}, h('tr', {},
+                h('th', {}, t('acc.colCode')),
+                h('th', {}, t('acc.colName')),
+                h('th', {}, t('acc.colUsername')),
+                h('th', {}, t('acc.colPassword')))),
+              h('tbody', {}, items.map((row) => h('tr', {},
+                h('td', { class: 'mono' }, row.code),
+                h('td', {}, row.nameAr || row.nameEn),
+                h('td', { class: 'mono' }, row.username),
+                h('td', { class: 'mono pw' }, row.password)))),
+            ),
+            h('div', { class: 'slip-note' }, t('acc.sheetFooter')),
+            printFootline({ user: ctx.user }),
+            h('div', { class: 'btn-row no-print' },
+              h('button', { class: 'btn ghost sm', onclick: () => window.print() }, t('common.print'))),
+          ),
+        );
+        toast(t('acc.sheetReady'), 'success', 4000);
+      } catch (error) {
+        toast(error.message || t('err.generic'), 'error', 5000);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    return card({
+      title: t('acc.sheetCard'),
+      body: h('div', { class: 'grid', style: { gap: '10px' } },
+        h('div', { class: 'hint' }, t('acc.sheetHint')),
+        h('div', { class: 'btn-row' }, button),
+        holder),
+    });
+  }
+
   async function load() {
     data = await api.users();
     catalogue = data.catalogue || [];
@@ -244,6 +306,6 @@ export async function renderAccounts(ctx) {
     'div',
     {},
     pageHead({ title: t('acc.title'), sub: t('acc.sub') }),
-    h('div', { class: 'grid', style: { gap: '16px' } }, createCard(), container),
+    h('div', { class: 'grid', style: { gap: '16px' } }, createCard(), credentialsCard(), container),
   );
 }

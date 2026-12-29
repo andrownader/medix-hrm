@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, toneBadge, field, input, select, textarea, toast, emptyState, clear } from '../ui.js';
+import { h, card, pageHead, table, toneBadge, field, input, select, textarea, toast, emptyState, clear, employeePicker } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -84,21 +84,27 @@ export async function renderPermits(ctx) {
 
   function drawForm() {
     const needsTimes = ['hourly'].includes(state.kind);
-    const targetSelect = canRaiseForOthers
+    // Search by name or code, so the shift manager can find the person instead
+    // of scrolling through fifty names.
+    const targetPicker = canRaiseForOthers
+      ? employeePicker({
+          value: String(state.employeeId || ''),
+          options: state.employees.map((employee) => ({
+            value: String(employee.id),
+            label: `${employee.code} · ${i18n.pick(employee, 'name')}`,
+          })),
+          searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
+          onChange: async (value) => {
+            state.employeeId = Number(value) || null;
+            await loadShifts();
+            drawForm();
+          },
+        })
+      : null;
+    const targetSelect = targetPicker
       ? field(
           t('prm.employee', 'الموظف'),
-          select({
-            value: String(state.employeeId || ''),
-            options: state.employees.map((employee) => ({
-              value: String(employee.id),
-              label: `${employee.code} · ${i18n.pick(employee, 'name')}`,
-            })),
-            onChange: async (value) => {
-              state.employeeId = Number(value) || null;
-              await loadShifts();
-              drawForm();
-            },
-          }),
+          targetPicker.wrap,
           t('prm.employeeHint', 'لو بتعمل الإذن لواحد تاني، اسمه بيتسجل إنك أنت اللي رفعته'),
         )
       : null;
@@ -209,6 +215,7 @@ export async function renderPermits(ctx) {
 
   async function loadList() {
     const data = await api.get(listUrl).catch(() => ({ items: [] }));
+    if (typeof paintBalance === 'function') await paintBalance();
     const items = data.items || [];
     clear(listBox).append(
       card({
@@ -261,6 +268,23 @@ export async function renderPermits(ctx) {
     );
   }
 
+  // Four hours a month, and the number comes from the server so the screen can
+  // never show a balance the server would refuse.
+  const balanceChip = h('div', { class: 'chip' }, t('prm.balanceLoading', 'جارٍ حساب رصيد الشهر…'));
+  const paintBalance = async () => {
+    const data = await api.permits().catch(() => null);
+    const balance = data?.balance;
+    if (!balance) {
+      balanceChip.textContent = t('prm.balanceUnknown', 'رصيد الشهر بيتحسب من الطلبات');
+      return;
+    }
+    const hours = (value) => i18n.fmtNumber(Math.round((Number(value || 0) / 60) * 10) / 10);
+    balanceChip.textContent = `${t('prm.balance', 'المتبقي من أذونات الشهر')}: ${hours(balance.remainingMinutes)} / ${hours(
+      balance.limitMinutes,
+    )} ${t('prm.hours', 'ساعة')}`;
+    balanceChip.className = `chip ${Number(balance.remainingMinutes) <= 0 ? 'danger' : ''}`.trim();
+  };
+
   await loadShifts();
   drawForm();
   await loadList();
@@ -271,6 +295,7 @@ export async function renderPermits(ctx) {
     pageHead({
       title: t('nav.permits', 'الأذونات'),
       sub: t('prm.sub', 'إذن تأخير أو انصراف أو ساعات، بيتقدم هنا وبيتعمد من الموافقات'),
+      actions: balanceChip,
     }),
     h('div', { class: 'grid', style: { gap: '16px' } }, formBox, listBox),
   );

@@ -14,6 +14,8 @@ import { readBundled } from './files.js';
  */
 
 const LOGO = 'public/assets/logo-print.png';
+// The product mark, beside the lab's own on every official document.
+const MEDIX_LOGO = 'public/assets/medix-mark-clean.png';
 
 export const SIGNATURE = 'إدارة الموارد البشرية';
 
@@ -107,6 +109,27 @@ export function payslipRows(payslip) {
       ? [{ label: ar('pay.writtenOff'), detail: ar('pay.writtenOffWhy'), amount: amount(payslip.writtenOffAmount), muted: true }]
       : [];
 
+  // The advance was handed over in cash earlier in the month. The slip shows it
+  // and what is still due, so nobody reads the net as the whole of the money.
+  const advance = Number(payslip.advanceAmount || 0);
+  const advanceRows =
+    advance > 0
+      ? [
+          {
+            label: ar('pay.advance'),
+            detail: payslip.advancePaidOn ? ar('pay.advancePaidOn') + ' ' + String(payslip.advancePaidOn).slice(0, 10) : '',
+            amount: amount(-advance),
+          },
+          {
+            label: ar('pay.payable'),
+            detail: '',
+            amount: amount(payslip.payableAmount ?? payslip.netAmount),
+            strong: true,
+            total: true,
+          },
+        ]
+      : [];
+
   return [
     { section: ar('pay.sectionEarnings') },
     ...earnings,
@@ -117,7 +140,8 @@ export function payslipRows(payslip) {
     { section: ar('pay.sectionDeductions') },
     ...deductions,
     ...writtenOff,
-    { label: ar('pay.net'), detail: '', amount: amount(payslip.netAmount), strong: true, total: true },
+    { label: ar('pay.net'), detail: '', amount: amount(payslip.netAmount), strong: !advanceRows.length, total: !advanceRows.length },
+    ...advanceRows,
   ];
 }
 
@@ -152,9 +176,12 @@ function drawPayslip(page, payslip, { printedBy }) {
   const currency = CURRENCY[payslip.currency] || payslip.currency || '';
 
   // Header: the mark on the right, the company beside it, the title on the left.
-  page.image('logo', RIGHT - 46, 32, 46, 56.7);
-  page.text(payslip.companyAr || ar('app.name'), LEFT, 38, { size: 16, color: '#0f172a', align: 'right', width: WIDTH - 56 });
-  page.text(ar('app.tagline'), LEFT, 60, { size: 9, color: '#6b7280', align: 'right', width: WIDTH - 56 });
+  // Both marks, side by side: the product first at the edge, the lab's own
+  // beside it. The name stays the lab's.
+  page.image('medix', RIGHT - 46, 30, 46, 46);
+  page.image('logo', RIGHT - 96, 32, 42, 51.8);
+  page.text(payslip.companyAr || ar('app.name'), LEFT, 38, { size: 16, color: '#0f172a', align: 'right', width: WIDTH - 108 });
+  page.text(ar('app.tagline'), LEFT, 60, { size: 9, color: '#6b7280', align: 'right', width: WIDTH - 108 });
   page.text(ar('pay.payslip'), LEFT, 36, { size: 13, color: '#111827', align: 'left', width: 240 });
   page.text(period(payslip), LEFT, 56, { size: 10, color: '#374151', align: 'left', width: 240 });
   const status = payslip.status === 'paid' ? ar('status.paid') : ar('status.approved');
@@ -244,6 +271,7 @@ export function buildPayslipsPdf(payslips, options = {}) {
   if (!payslips.length) throw new Error('no payslips to print');
   const doc = new PdfDocument();
   doc.addImage('logo', readBundled(LOGO));
+  doc.addImage('medix', readBundled(MEDIX_LOGO));
   for (const payslip of payslips) {
     const page = doc.addPage();
     drawPayslip(page, payslip, options);

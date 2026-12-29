@@ -1,11 +1,13 @@
 import { api, setSetupRequiredHandler, setUnauthorizedHandler } from './api.js';
 import i18n from './i18n.js';
-import { h, clear, icon, avatar, toast, brandMark } from './ui.js';
+import { h, clear, icon, avatar, toast, brandMark, logoMark } from './ui.js';
 import { renderLogin, renderPasswordChange } from './views/login.js';
 import { renderSetup } from './views/setup.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderMyAttendance, renderAttendanceRecords } from './views/attendance.js';
 import { renderApprovals, renderApprovalDetail } from './views/approvals.js';
+import { renderAdvances } from './views/advances.js';
+import { renderBulkIncentives } from './views/bulk-incentives.js';
 import { renderEmployees, renderEmployeeProfile } from './views/employees.js';
 import { renderEmployeeForm } from './views/employee-form.js';
 import { renderImportEmployees } from './views/import-employees.js';
@@ -18,6 +20,7 @@ import { renderShifts } from './views/shifts.js';
 import { renderDepartments } from './views/departments.js';
 import { renderPayroll, renderPayrollRun } from './views/payroll.js';
 import { renderPayslipSearch } from './views/payslip-search.js';
+import { renderPayrollReadiness } from './views/payroll-readiness.js';
 import { renderDeductions } from './views/deductions.js';
 import { renderMyPayslips } from './views/payslips.js';
 import { renderAccounts } from './views/accounts.js';
@@ -65,9 +68,12 @@ const ROUTES = [
   { pattern: /^#\/approval-chains$/, view: renderApprovalChains, title: 'nav.approvalChains' },
   { pattern: /^#\/shifts$/, view: renderShifts, title: 'shifts.title' },
   { pattern: /^#\/departments/, view: renderDepartments, title: 'nav.departments' },
+  { pattern: /^#\/payroll\/readiness$/, view: renderPayrollReadiness, title: 'nav.payrollReadiness' },
   { pattern: /^#\/payroll\/(\d+)$/, view: renderPayrollRun, title: 'nav.payroll' },
   { pattern: /^#\/deductions$/, view: renderDeductions, title: 'nav.deductions' },
   { pattern: /^#\/payroll$/, view: renderPayroll, title: 'nav.payroll' },
+  { pattern: /^#\/advances$/, view: renderAdvances, title: 'adv.pageTitle' },
+  { pattern: /^#\/bulk-incentives$/, view: renderBulkIncentives, title: 'bin.pageTitle' },
   { pattern: /^#\/payslips$/, view: renderPayslipSearch, title: 'nav.payslips' },
   { pattern: /^#\/my-payslips$/, view: renderMyPayslips, title: 'nav.myPayslips' },
   { pattern: /^#\/loans$/, view: renderLoans, title: 'nav.loans' },
@@ -122,6 +128,8 @@ const NAV = [
       { route: '#/reports', label: 'nav.reports', icon: 'chart', perm: 'reports.view_self' },
       { route: '#/departments', label: 'nav.departments', icon: 'building', perm: 'org.manage' },
       { route: '#/payroll', label: 'nav.payroll', icon: 'chart', perm: ['employees.manage', 'payroll.view'] },
+      { route: '#/advances', label: 'adv.nav', icon: 'briefcase', perm: 'payroll.manage' },
+      { route: '#/bulk-incentives', label: 'bin.nav', icon: 'chart', perm: 'payroll.manage' },
       { route: '#/payslips', label: 'nav.payslips', icon: 'file', perm: ['payroll.view'] },
       { route: '#/deductions', label: 'nav.deductions', icon: 'clipboard', perm: ['employees.view_department', 'payroll.view'] },
       { route: '#/my-payslips', label: 'nav.myPayslips', icon: 'file' },
@@ -155,6 +163,8 @@ const ROUTE_PAGES = [
   ['#/reports', 'reports'],
   ['#/departments', 'departments'],
   ['#/payroll', 'payroll'],
+  ['#/advances', 'advances'],
+  ['#/bulk-incentives', 'bulk-incentives'],
   ['#/deductions', 'deductions'],
   ['#/my-payslips', 'my-payslips'],
   ['#/announcements', 'announcements'],
@@ -232,7 +242,14 @@ function buildShell() {
       'div',
       { class: 'sidebar-head' },
       brandMark({ size: 36, subtitle: false, light: true }),
-      h('span', { class: 'sub' }, i18n.pick(state.meta.company, 'name')),
+      // The lab's own mark sits under MEDIX, beside its name: the product is
+      // MEDIX, the company it runs for is the lab.
+      h(
+        'span',
+        { class: 'sub sidebar-company' },
+        h('span', { class: 'sidebar-company-logo' }, logoMark({ size: 20, tile: true })),
+        h('span', { class: 'sidebar-company-name' }, i18n.pick(state.meta.company, 'name')),
+      ),
     ),
     navEl,
     h('div', { class: 'sidebar-foot' }, pinButton(), userChip()),

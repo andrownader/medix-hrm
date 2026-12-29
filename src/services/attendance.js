@@ -170,7 +170,7 @@ export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, sh
   const shift = shiftId == null ? null : Number(shiftId);
   const rows = all(
     db,
-    `SELECT kind, minutes, start_time, end_time FROM permission_requests
+    `SELECT kind, minutes, covered_minutes, start_time, end_time FROM permission_requests
      WHERE employee_id = ? AND request_date = ? AND status = 'approved'
        AND kind IN (${LATE_COVERING_KINDS.map(() => '?').join(',')})
        AND (shift_id IS NULL OR ? IS NULL OR shift_id = ?)`,
@@ -178,6 +178,11 @@ export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, sh
   );
   let covered = 0;
   for (const row of rows) {
+    const paid = Number(row.covered_minutes);
+    if (Number.isFinite(paid) && paid >= 0 && row.covered_minutes != null) {
+      covered += paid;
+      continue;
+    }
     const declared = Number(row.minutes);
     if (Number.isFinite(declared) && declared > 0) {
       covered += declared;

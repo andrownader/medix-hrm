@@ -18,9 +18,11 @@ import { csvEscape } from '../csv.js';
  * worse than no number.
  */
 function requirePayrollAdmin(user) {
-  // Preparing, approving or deleting a run moves money, so it stays with the
-  // owner (and رامي, who holds super_admin). HR does not administer payroll.
-  if (!['super_admin'].includes(user.role)) {
+  // Preparing, approving or deleting a run moves money, so it is its own
+  // permission rather than a role name: the owner decides who holds it from the
+  // access screen, and nobody gets it by being called something. It starts on
+  // super_admin alone, so the behaviour today is unchanged.
+  if (!can(user, 'payroll.manage')) {
     throw forbidden('تجهيز كشف الرواتب واعتماده لصاحب العمل');
   }
 }
@@ -151,6 +153,11 @@ export function ownPayslip(db, line) {
     grossAmount: FORMULA_CONFIRMED ? line.gross_amount : null,
     deductionAmount: FORMULA_CONFIRMED ? line.deduction_amount : null,
     netAmount: FORMULA_CONFIRMED ? line.net_amount : null,
+    // Paid in cash earlier in the month; the payslip shows it, its date, and
+    // what is still due at the usual time.
+    advanceAmount: FORMULA_CONFIRMED ? Number(line.advance_amount || 0) : null,
+    advancePaidOn: line.advance_paid_on || null,
+    payableAmount: FORMULA_CONFIRMED ? Number(line.payable_amount ?? line.net_amount ?? 0) : null,
     writtenOffAmount: FORMULA_CONFIRMED ? breakdown?.writtenOff ?? 0 : null,
     deductions: deductions.map((item) => ({ ...item, amount: FORMULA_CONFIRMED ? item.amount : null })),
     incentives: (adjustments?.incentives || []).map((item) => ({
@@ -203,7 +210,7 @@ function serializeRun(row) {
 export function runPriceGaps(db, runId) {
   const lines = all(
     db,
-    `SELECT employee_code, employee_name_ar, employee_name_en, pay_basis, snapshot_json
+    `SELECT employee_id, employee_code, employee_name_ar, employee_name_en, pay_basis, snapshot_json
      FROM payroll_lines WHERE run_id = ? ORDER BY employee_code`,
     [runId],
   );
@@ -212,6 +219,44 @@ export function runPriceGaps(db, runId) {
   );
   const gaps = [];
   for (const line of lines) {
+    // A per-shift line with no price configured anywhere has nothing to price the
+    // month with. A day that was never recorded leaves no gap to find, so this
+    // check reads the configuration itself: without it a run prepared before any
+    // attendance exists would approve as a month of zeros and lock it.
+    if (line.pay_basis === 'per_shift') {
+      const configured = get(
+        db,
+        `SELECT (SELECT COUNT(*) FROM employee_shift_rates r WHERE r.employee_id = ? AND r.rate > 0) AS priced,
+                (SELECT COALESCE(shift_rate, 0) FROM employees WHERE id = ?) AS legacy`,
+        [line.employee_id, line.employee_id],
+      );
+      if (!(Number(configured?.priced) > 0) && !(Number(configured?.legacy) > 0)) {
+        // Name the shifts he is on, so the owner knows which price to type.
+        const hisShifts = all(
+          db,
+          `SELECT DISTINCT shift_id FROM employee_shifts WHERE employee_id = ?
+           UNION SELECT shift_id FROM employees WHERE id = ? AND shift_id IS NOT NULL`,
+          [line.employee_id, line.employee_id],
+        )
+          .map((row) => Number(row.shift_id))
+          .filter(Boolean)
+          .map((id) => shiftCodes.get(id)?.name_ar || shiftCodes.get(id)?.code || `#${id}`);
+        gaps.push({
+          employeeCode: line.employee_code,
+          nameAr: line.employee_name_ar,
+          nameEn: line.employee_name_en,
+          payBasis: line.pay_basis,
+          days: 0,
+          dates: [],
+          shiftNames: hisShifts,
+          monthlyNoSalary: false,
+          hourlyNoRate: false,
+          noPrice: true,
+          reason: 'no-price-configured',
+        });
+        continue;
+      }
+    }
     let snapshot = {};
     try {
       snapshot = line.snapshot_json ? JSON.parse(line.snapshot_json) : {};
@@ -250,6 +295,7 @@ export function priceGapMessage(gaps) {
   const named = gaps.lines
     .slice(0, 3)
     .map((line) => {
+      if (line.noPrice) return `${line.nameAr} (مفيش سعر شفت متسجل)`;
       if (line.monthlyNoSalary) return `${line.nameAr} (شهري بدون راتب شهري ولا سعر للشفت المسند)`;
       if (line.hourlyNoRate) return `${line.nameAr} (بالساعة بدون سعر للساعة)`;
       const shifts = line.shiftNames.length ? `شفت ${line.shiftNames.join(' و ')}` : 'شفت غير محدد السعر';
@@ -264,6 +310,46 @@ export function priceGapMessage(gaps) {
 /** Every line of a run, priced from the days worked and the month's adjustments.
  *  Shared by run creation and by the refresh a newly approved deduction triggers,
  *  so a draft run never shows a month without its approved deductions. */
+/**
+ * What one person's month looks like before a run exists.
+ *
+ * The advance screen has to show the month's gross before payroll is prepared,
+ * so it prices the month with the same helpers the run uses. A test holds this
+ * to the run's own figure for the same month, so the two cannot drift apart.
+ */
+export function previewMonthLine(db, employee, year, month) {
+  const { from, to } = monthRange(year, month);
+  const pricing = dayPricing(db, employee, from, to, { payBasis: employee.pay_basis || 'per_shift' });
+  const insurance = insuranceFor(db);
+  const incentives = all(
+    db,
+    `SELECT amount FROM payroll_adjustments
+     WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive'`,
+    [employee.id, year, month],
+  );
+  const incentiveTotal = incentives.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const loanPart = loanInstallmentFor(db, employee.id, year, month);
+  const deductionRows = all(
+    db,
+    `SELECT amount FROM payroll_adjustments
+     WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'deduction'`,
+    [employee.id, year, month],
+  );
+  const deductionItems = deductionRows.map((row) => ({ amount: Number(row.amount || 0) }));
+  const pay = computePayFromDays({
+    payBasis: employee.pay_basis || 'per_shift',
+    pricing,
+    monthlySalary: employee.monthly_salary,
+    hourlyRate: employee.hourly_rate,
+    insuranceAmount: insurance,
+    incentiveAmount: incentiveTotal,
+    loanAmount: loanPart ? loanPart.amount : 0,
+    deductionAmount: deductionItems.reduce((sum, item) => sum + item.amount, 0),
+    deductionItems,
+  });
+  return { gross: pay.gross, deductions: pay.deductions, net: pay.net };
+}
+
 export function fillRunLines(db, runId, year, month) {
   const { from, to } = monthRange(year, month);
     const employees = all(
@@ -309,7 +395,15 @@ export function fillRunLines(db, runId, year, month) {
         reasonAr: row.reason_ar,
       }));
       const deductionAmount = deductionItems.reduce((sum, item) => sum + item.amount, 0);
-      const pay = computePayFromDays({
+      // The advance paid in cash earlier in the month, if any. Its percent is
+      // applied to the month's gross once the gross is known, so the amount is
+      // worked out here and not trusted from the row.
+      const advanceRow = get(
+        db,
+        'SELECT * FROM payroll_advances WHERE employee_id = ? AND period_year = ? AND period_month = ?',
+        [employee.id, year, month],
+      );
+      const payInputs = {
         payBasis: employee.pay_basis || 'per_shift',
         pricing,
         monthlySalary: employee.monthly_salary,
@@ -319,7 +413,18 @@ export function fillRunLines(db, runId, year, month) {
         loanAmount,
         deductionAmount,
         deductionItems,
-      });
+      };
+      // The advance is a share of the month's gross, so it is worked out from a
+      // first pass and the line is priced again with it in place.
+      let pay = computePayFromDays(payInputs);
+      const advancePercent = advanceRow ? Number(advanceRow.percent || 0) : 0;
+      if (advancePercent > 0) {
+        pay = computePayFromDays({
+          ...payInputs,
+          advanceAmount: Math.round(Number(pay.gross || 0) * (advancePercent / 100) * 100) / 100,
+          advancePaidOn: advanceRow.paid_on || null,
+        });
+      }
       const rate = pay.breakdown.shiftRate;
       run(
         db,
@@ -328,8 +433,8 @@ export function fillRunLines(db, runId, year, month) {
             shift_rate, monthly_salary, hourly_rate, worked_hours, paid_shifts, shift_count,
             scheduled_shifts, worked_shifts, leave_shifts, absent_shifts, gross_amount,
             deduction_amount, net_amount, currency, incentive_amount, insurance_amount, loan_amount,
-            adjustments_json, snapshot_json, computed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            adjustments_json, snapshot_json, computed_at, advance_amount, advance_paid_on, payable_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           runId,
           employee.id,
@@ -377,6 +482,9 @@ export function fillRunLines(db, runId, year, month) {
             formulaConfirmed: FORMULA_CONFIRMED,
           }),
           new Date().toISOString(),
+          pay.breakdown.advanceAmount,
+          pay.breakdown.advancePaidOn,
+          pay.breakdown.payableAmount,
         ],
       );
       if (loanPart) {
@@ -492,6 +600,240 @@ export function registerPayrollRoutes(router) {
     };
   });
 
+  /* ------------------------- the advance paid early ------------------------ */
+
+  const advancePeriod = (db, year, month) => {
+    const runRow = get(db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
+    return { runRow, locked: Boolean(runRow && ['approved', 'paid'].includes(runRow.status)) };
+  };
+
+  const advanceEmployees = (db) =>
+    all(
+      db,
+      `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
+              monthly_salary, hourly_rate
+       FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
+       ORDER BY employee_code`,
+    );
+
+  // The month's gross per person: the run's own figure when the month has been
+  // prepared, otherwise the same pricing the run would do.
+  const grossForPeriod = (db, year, month, runRow) => {
+    const map = new Map();
+    if (runRow) {
+      for (const line of all(db, 'SELECT employee_id, gross_amount FROM payroll_lines WHERE run_id = ?', [runRow.id])) {
+        map.set(Number(line.employee_id), Number(line.gross_amount || 0));
+      }
+      return map;
+    }
+    for (const employee of advanceEmployees(db)) {
+      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month).gross || 0));
+    }
+    return map;
+  };
+
+  const money2 = (value) => Math.round(Number(value || 0) * 100) / 100;
+
+  /** Re-price a draft run so the lines carry the advance that was just recorded. */
+  const reprepareDraft = (db, runRow) => {
+    if (!runRow || runRow.status !== 'draft') return 0;
+    run(db, 'DELETE FROM loan_deductions WHERE run_id = ?', [runRow.id]);
+    run(db, 'DELETE FROM payroll_lines WHERE run_id = ?', [runRow.id]);
+    return fillRunLines(db, runRow.id, runRow.period_year, runRow.period_month);
+  };
+
+  /**
+   * The advance screen: every person in the month, their gross, the advance
+   * already recorded and what is left to hand over on payday.
+   */
+  router.get('/api/payroll/advances', (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const year = Number(ctx.query.get('year') || new Date().getFullYear());
+    const month = Number(ctx.query.get('month') || new Date().getMonth() + 1);
+    const percentInput = ctx.query.get('percent');
+    const percent = percentInput === null ? null : Number(percentInput);
+    const { runRow, locked } = advancePeriod(ctx.db, year, month);
+    const gross = grossForPeriod(ctx.db, year, month, runRow);
+    const saved = new Map(
+      all(ctx.db, 'SELECT * FROM payroll_advances WHERE period_year = ? AND period_month = ?', [year, month]).map((row) => [
+        Number(row.employee_id),
+        row,
+      ]),
+    );
+    const items = advanceEmployees(ctx.db).map((employee) => {
+      const grossAmount = money2(gross.get(Number(employee.id)) || 0);
+      const row = saved.get(Number(employee.id));
+      const rate = percent === null || !Number.isFinite(percent) ? Number(row?.percent ?? 0) : percent;
+      const amount = money2((grossAmount * rate) / 100);
+      return {
+        employeeId: Number(employee.id),
+        code: employee.employee_code,
+        nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
+        gross: grossAmount,
+        percent: rate,
+        amount,
+        paidOn: row?.paid_on || null,
+        source: row?.source || null,
+        saved: Boolean(row),
+        // What the person actually takes on payday once the advance is off the top.
+        payableAfterAdvance: money2(Math.max(0, grossAmount - amount)),
+      };
+    });
+    const totals = items.reduce(
+      (sum, item) => ({
+        gross: money2(sum.gross + item.gross),
+        advance: money2(sum.advance + (item.saved || percent !== null ? item.amount : 0)),
+        count: sum.count + (item.saved || (percent !== null && item.amount > 0) ? 1 : 0),
+      }),
+      { gross: 0, advance: 0, count: 0 },
+    );
+    return { year, month, percent, locked, runStatus: runRow?.status || null, items, totals };
+  });
+
+  /**
+   * One percentage for the whole lab: the advance before a holiday.
+   *
+   * The amount is a share of each person's gross for the month, and it is paid
+   * in cash. The month's deductions are taken from what is left, so the payslip
+   * reads: the month's net, the advance and its date, then what is still due.
+   */
+  router.post('/api/payroll/advances', async (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const body = await ctx.body();
+    const year = Number(body.year);
+    const month = Number(body.month);
+    const percent = Number(body.percent);
+    const paidOn = String(body.paid_on || '');
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+      throw badRequest('اكتب الشهر والسنة');
+    }
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      throw badRequest('النسبة لازم تكون أكبر من صفر وأقل من أو تساوي ١٠٠', { field: 'percent' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) {
+      throw badRequest('اكتب تاريخ الصرف', { field: 'paid_on' });
+    }
+    const { runRow, locked } = advancePeriod(ctx.db, year, month);
+    if (locked) throw conflict('الشهر ده معتمد أو مدفوع، فما ينفعش تتسجل فيه دفعة مقدمة');
+
+    const gross = grossForPeriod(ctx.db, year, month, runRow);
+    const only = Array.isArray(body.employee_ids) && body.employee_ids.length
+      ? new Set(body.employee_ids.map(Number))
+      : null;
+    let written = 0;
+    let total = 0;
+    for (const employee of advanceEmployees(ctx.db)) {
+      if (only && !only.has(Number(employee.id))) continue;
+      const grossAmount = money2(gross.get(Number(employee.id)) || 0);
+      const amount = money2((grossAmount * percent) / 100);
+      if (!(amount > 0)) continue;
+      run(
+        ctx.db,
+        `INSERT INTO payroll_advances
+           (company_id, employee_id, period_year, period_month, percent, base_amount, amount, paid_on, source, created_by_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'bulk', ?)
+         ON CONFLICT (employee_id, period_year, period_month) DO UPDATE SET
+           percent = excluded.percent, base_amount = excluded.base_amount, amount = excluded.amount,
+           paid_on = excluded.paid_on, source = 'bulk'`,
+        [ctx.user.companyId, employee.id, year, month, percent, grossAmount, amount, paidOn, ctx.user.id],
+      );
+      written += 1;
+      total += amount;
+    }
+    const lines = reprepareDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'payroll.advance.bulk', 'payroll_advance', ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        `${year}-${String(month).padStart(2, '0')}`,
+        JSON.stringify({ year, month, percent, paidOn, employees: written, total: money2(total), reprepared: lines }),
+        ctx.ip || null,
+      ],
+    );
+    return { ok: true, year, month, percent, paidOn, employees: written, total: money2(total), reprepared: lines };
+  });
+
+  /** One person's advance changed by hand, or paid on a different day. */
+  router.patch('/api/payroll/advances/:employeeId', async (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const body = await ctx.body();
+    const employeeId = Number(ctx.params.employeeId);
+    const year = Number(body.year);
+    const month = Number(body.month);
+    const { runRow, locked } = advancePeriod(ctx.db, year, month);
+    if (locked) throw conflict('الشهر ده معتمد أو مدفوع، فما ينفعش يتعدل فيه دفعة مقدمة');
+    const gross = money2(grossForPeriod(ctx.db, year, month, runRow).get(employeeId) || 0);
+    const before = get(
+      ctx.db,
+      'SELECT * FROM payroll_advances WHERE employee_id = ? AND period_year = ? AND period_month = ?',
+      [employeeId, year, month],
+    );
+    const percent = body.percent != null
+      ? Number(body.percent)
+      : body.amount != null
+        ? (gross > 0 ? Math.round((Number(body.amount) / gross) * 10000) / 100 : 0)
+        : Number(before?.percent ?? 0);
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      throw badRequest('النسبة لازم تكون بين صفر و١٠٠', { field: 'percent' });
+    }
+    const paidOn = String(body.paid_on || before?.paid_on || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw badRequest('اكتب تاريخ الصرف', { field: 'paid_on' });
+    const amount = money2((gross * percent) / 100);
+    run(
+      ctx.db,
+      `INSERT INTO payroll_advances
+         (company_id, employee_id, period_year, period_month, percent, base_amount, amount, paid_on, source, created_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'single', ?)
+       ON CONFLICT (employee_id, period_year, period_month) DO UPDATE SET
+         percent = excluded.percent, base_amount = excluded.base_amount, amount = excluded.amount,
+         paid_on = excluded.paid_on, source = 'single'`,
+      [ctx.user.companyId, employeeId, year, month, percent, gross, amount, paidOn, ctx.user.id],
+    );
+    const lines = reprepareDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'payroll.advance.employee', 'payroll_advance', ?, ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        String(employeeId),
+        before ? JSON.stringify({ percent: before.percent, amount: before.amount, paidOn: before.paid_on }) : null,
+        JSON.stringify({ year, month, percent, amount, paidOn, reprepared: lines }),
+        ctx.ip || null,
+      ],
+    );
+    return { ok: true, employeeId, percent, amount, paidOn, reprepared: lines };
+  });
+
+  /** The advance is taken back, before the money is actually handed over. */
+  router.delete('/api/payroll/advances/:employeeId', (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const employeeId = Number(ctx.params.employeeId);
+    const year = Number(ctx.query.get('year'));
+    const month = Number(ctx.query.get('month'));
+    const { runRow, locked } = advancePeriod(ctx.db, year, month);
+    if (locked) throw conflict('الشهر ده معتمد أو مدفوع، فما ينفعش تتشال منه دفعة');
+    const before = get(
+      ctx.db,
+      'SELECT * FROM payroll_advances WHERE employee_id = ? AND period_year = ? AND period_month = ?',
+      [employeeId, year, month],
+    );
+    if (!before) throw notFound('مفيش دفعة مقدمة مسجلة للموظف ده في الشهر ده');
+    run(ctx.db, 'DELETE FROM payroll_advances WHERE id = ?', [before.id]);
+    const lines = reprepareDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, ip)
+       VALUES (?, ?, 'payroll.advance.remove', 'payroll_advance', ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(employeeId), JSON.stringify({ percent: before.percent, amount: before.amount }), ctx.ip || null],
+    );
+    return { ok: true, reprepared: lines };
+  });
+
   /**
    * The bank's payment file for an approved month.
    *
@@ -513,24 +855,34 @@ export function registerPayrollRoutes(router) {
     }
     const rows = all(
       ctx.db,
-      `SELECT l.employee_code, l.employee_name_ar, l.net_amount, e.bank_name, e.bank_account
+      `SELECT l.employee_code, l.employee_name_ar, l.net_amount,
+              COALESCE(l.payable_amount, l.net_amount) AS payable_amount,
+              l.advance_amount, e.bank_name, e.bank_account, e.pay_method
        FROM payroll_lines l JOIN employees e ON e.id = l.employee_id
        WHERE l.run_id = ? ORDER BY l.employee_code`,
       [runRow.id],
     );
     if (!rows.length) throw conflict('الكشف مفيش فيه موظفين، فمفيش ملف بنك');
-    const missing = rows
+    // A person paid by hand is not a missing account: he is paid in cash, so he
+    // is not in the transfer file at all. Leaving him in it would pay him twice
+    // (once by transfer, once by hand), so the sheet is built from the bank-paid
+    // lines only - and a cash line with no account cannot hold the file back.
+    const payable = rows.filter((row) => row.pay_method !== 'manual');
+    if (!payable.length) {
+      throw conflict('كل موظفين الكشف بيقبضوا مانيوال، فمفيش تحويل بنكي في الشهر ده');
+    }
+    const missing = payable
       .filter((row) => !normalizeAccount(row.bank_account))
       .map((row) => ({ code: row.employee_code, name: row.employee_name_ar }));
     if (missing.length) {
       throw conflict(
-        `ملف البنك مش هيتعمل: ناقص رقم حساب لـ ${missing.length} من ${rows.length} موظف، وكلهم لازم يكتملوا الأول`,
-        { missing, missingCount: missing.length, total: rows.length },
+        `ملف البنك مش هيتعمل: ناقص رقم حساب لـ ${missing.length} من ${payable.length} موظف، وكلهم لازم يكتملوا الأول`,
+        { missing, missingCount: missing.length, total: payable.length },
       );
     }
     // A number the bank's sheet cannot carry is refused here too, by name, so it
     // never reaches a payment file as a zeroed or clipped account.
-    const malformed = rows
+    const malformed = payable
       .filter((row) => !/^\d{6,24}$/.test(normalizeAccount(row.bank_account)))
       .map((row) => ({ code: row.employee_code, name: row.employee_name_ar, account: row.bank_account }));
     if (malformed.length) {
@@ -543,10 +895,10 @@ export function registerPayrollRoutes(router) {
     const format = String(ctx.query.get('format') || 'xlsx').toLowerCase();
     if (format !== 'csv') {
       const workbook = buildAlexBankXlsx({
-        rows: rows.map((row) => ({
+        rows: payable.map((row) => ({
           payee: row.employee_name_ar,
           account: normalizeAccount(row.bank_account),
-          amount: Number(row.net_amount || 0),
+          amount: Number(row.payable_amount ?? row.net_amount ?? 0),
           paymentType: 'Salary',
         })),
       });
@@ -564,12 +916,12 @@ export function registerPayrollRoutes(router) {
 
     const escape = csvEscape;
     const header = ['كود الموظف', 'اسم الموظف', 'البنك', 'رقم الحساب', 'الصافي'];
-    const lines = rows.map((row) =>
-      [row.employee_code, row.employee_name_ar, row.bank_name || '', normalizeAccount(row.bank_account), Number(row.net_amount || 0)]
+    const lines = payable.map((row) =>
+      [row.employee_code, row.employee_name_ar, row.bank_name || '', normalizeAccount(row.bank_account), Number(row.payable_amount ?? row.net_amount ?? 0)]
         .map(escape)
         .join(','),
     );
-    const total = rows.reduce((sum, row) => sum + Number(row.net_amount || 0), 0);
+    const total = payable.reduce((sum, row) => sum + Number(row.payable_amount ?? row.net_amount ?? 0), 0);
     lines.push(['', 'الإجمالي', '', '', Math.round(total * 100) / 100].map(escape).join(','));
     const csv = `\uFEFF${[header.join(','), ...lines].join('\r\n')}\r\n`;
     const filename = `hrm-bank-${runRow.period_year}-${String(runRow.period_month).padStart(2, '0')}.csv`;
@@ -646,6 +998,11 @@ export function registerPayrollRoutes(router) {
         deductionAmount: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.deductionAmount ?? 0 : 0,
         totalDeductions: line.deduction_amount,
         netAmount: line.net_amount,
+        // The advance handed over in cash earlier in the month, and what is
+        // still to pay on the usual day.
+        advanceAmount: Number(line.advance_amount || 0),
+        advancePaidOn: line.advance_paid_on || null,
+        payableAmount: Number(line.payable_amount ?? line.net_amount ?? 0),
         currency: line.currency,
         breakdown: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown ?? null : null,
       })),
@@ -740,6 +1097,208 @@ export function registerPayrollRoutes(router) {
       [ctx.user.companyId, ctx.user.id, String(row.id), JSON.stringify({ amount: row.amount }), ctx.ip],
     );
     return { ok: true };
+  });
+
+  /* ------------------------ bonuses for everybody ------------------------ */
+
+  /**
+   * A percentage of the month's gross as a bonus for every employee at once.
+   *
+   * The owner asked for the same shape as the advance: pick a month and a
+   * percentage, see the list and the total, then save. Each person gets his own
+   * row in payroll_adjustments, so the run picks it up like any other bonus and
+   * the payslip prints it on its own line.
+   */
+  const bonusPeople = (db) =>
+    all(
+      db,
+      `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
+              monthly_salary, hourly_rate
+       FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
+       ORDER BY employee_code`,
+    );
+
+  const bonusGross = (db, year, month, runRow) => {
+    const map = new Map();
+    if (runRow) {
+      for (const line of all(db, 'SELECT employee_id, gross_amount FROM payroll_lines WHERE run_id = ?', [runRow.id])) {
+        map.set(Number(line.employee_id), Number(line.gross_amount || 0));
+      }
+      return map;
+    }
+    for (const employee of bonusPeople(db)) {
+      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month).gross || 0));
+    }
+    return map;
+  };
+
+  router.get('/api/payroll/incentives/bulk', (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const year = Number(ctx.query.get('year') || new Date().getFullYear());
+    const month = Number(ctx.query.get('month') || new Date().getMonth() + 1);
+    const percentInput = ctx.query.get('percent');
+    const percent = percentInput === null ? null : Number(percentInput);
+    const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
+    const locked = Boolean(runRow && ['approved', 'paid'].includes(runRow.status));
+    const gross = bonusGross(ctx.db, year, month, runRow);
+    const saved = new Map(
+      all(
+        ctx.db,
+        `SELECT * FROM payroll_adjustments
+         WHERE period_year = ? AND period_month = ? AND kind = 'incentive' AND source IN ('bulk', 'bulk_single')`,
+        [year, month],
+      ).map((row) => [Number(row.employee_id), row]),
+    );
+    const round = (value) => Math.round(Number(value || 0) * 100) / 100;
+    const items = bonusPeople(ctx.db).map((employee) => {
+      const grossAmount = round(gross.get(Number(employee.id)) || 0);
+      const row = saved.get(Number(employee.id));
+      const rate = percent === null || !Number.isFinite(percent) ? Number(row?.percent ?? 0) : percent;
+      const amount = round((grossAmount * rate) / 100);
+      return {
+        employeeId: Number(employee.id),
+        code: employee.employee_code,
+        nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
+        gross: grossAmount,
+        percent: rate,
+        amount,
+        saved: Boolean(row),
+        source: row?.source || null,
+        adjustmentId: row?.id ?? null,
+        netBefore: grossAmount,
+        netAfter: round(grossAmount + amount),
+      };
+    });
+    const totals = items.reduce(
+      (sum, item) => ({
+        gross: round(sum.gross + item.gross),
+        bonus: round(sum.bonus + (item.saved || percent !== null ? item.amount : 0)),
+        count: sum.count + (item.saved || (percent !== null && item.amount > 0) ? 1 : 0),
+      }),
+      { gross: 0, bonus: 0, count: 0 },
+    );
+    return { year, month, percent, locked, runStatus: runRow?.status || null, items, totals };
+  });
+
+  router.post('/api/payroll/incentives/bulk', async (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const body = await ctx.body();
+    const year = Number(body.year);
+    const month = Number(body.month);
+    const percent = Number(body.percent);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+      throw badRequest('اكتب الشهر والسنة');
+    }
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      throw badRequest('النسبة لازم تكون أكبر من صفر وأقل من أو تساوي ١٠٠', { field: 'percent' });
+    }
+    const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
+    if (runRow && ['approved', 'paid'].includes(runRow.status)) {
+      throw conflict('الشهر ده معتمد أو مدفوع، فما ينفعش تتضاف فيه حوافز. اختار شهر تاني.');
+    }
+    const gross = bonusGross(ctx.db, year, month, runRow);
+    const round = (value) => Math.round(Number(value || 0) * 100) / 100;
+    const label = `حافز جماعي ${percent}%`;
+    let written = 0;
+    let total = 0;
+    for (const employee of bonusPeople(ctx.db)) {
+      const grossAmount = round(gross.get(Number(employee.id)) || 0);
+      const amount = round((grossAmount * percent) / 100);
+      if (!(amount > 0)) continue;
+      const existing = get(
+        ctx.db,
+        `SELECT * FROM payroll_adjustments
+         WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive' AND source IN ('bulk', 'bulk_single')`,
+        [employee.id, year, month],
+      );
+      if (existing) {
+        run(
+          ctx.db,
+          "UPDATE payroll_adjustments SET amount = ?, percent = ?, reason_ar = ?, updated_at = datetime('now') WHERE id = ?",
+          [amount, percent, label, existing.id],
+        );
+      } else {
+        run(
+          ctx.db,
+          `INSERT INTO payroll_adjustments
+             (company_id, employee_id, period_year, period_month, kind, amount, reason_ar, created_by_user_id, source, percent)
+           VALUES (?, ?, ?, ?, 'incentive', ?, ?, ?, 'bulk', ?)`,
+          [ctx.user.companyId, employee.id, year, month, amount, label, ctx.user.id, percent],
+        );
+      }
+      written += 1;
+      total += amount;
+    }
+    const lines = reprepareDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'payroll.incentive.bulk', 'payroll_adjustment', ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        `${year}-${String(month).padStart(2, '0')}`,
+        JSON.stringify({ year, month, percent, employees: written, total: round(total), reprepared: lines }),
+        ctx.ip || null,
+      ],
+    );
+    return { ok: true, year, month, percent, employees: written, total: round(total), reprepared: lines };
+  });
+
+  /** One person's bonus changed by hand, on top of the common percentage. */
+  router.patch('/api/payroll/incentives/bulk/:employeeId', async (ctx) => {
+    requirePayrollAdmin(ctx.user);
+    const body = await ctx.body();
+    const employeeId = Number(ctx.params.employeeId);
+    const year = Number(body.year);
+    const month = Number(body.month);
+    const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
+    if (runRow && ['approved', 'paid'].includes(runRow.status)) {
+      throw conflict('الشهر ده معتمد أو مدفوع، فما ينفعش يتعدل فيه حافز');
+    }
+    const gross = Math.round(Number(bonusGross(ctx.db, year, month, runRow).get(employeeId) || 0) * 100) / 100;
+    const percent = Number(body.percent);
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+      throw badRequest('النسبة لازم تكون بين صفر و١٠٠', { field: 'percent' });
+    }
+    const amount = Math.round(((gross * percent) / 100) * 100) / 100;
+    const existing = get(
+      ctx.db,
+      `SELECT * FROM payroll_adjustments
+       WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive' AND source IN ('bulk', 'bulk_single')`,
+      [employeeId, year, month],
+    );
+    const label = `حافز جماعي ${percent}%`;
+    if (existing) {
+      run(
+        ctx.db,
+        "UPDATE payroll_adjustments SET amount = ?, percent = ?, reason_ar = ?, source = 'bulk_single', updated_at = datetime('now') WHERE id = ?",
+        [amount, percent, label, existing.id],
+      );
+    } else if (amount > 0) {
+      run(
+        ctx.db,
+        `INSERT INTO payroll_adjustments
+           (company_id, employee_id, period_year, period_month, kind, amount, reason_ar, created_by_user_id, source, percent)
+         VALUES (?, ?, ?, ?, 'incentive', ?, ?, ?, 'bulk_single', ?)`,
+        [ctx.user.companyId, employeeId, year, month, amount, label, ctx.user.id, percent],
+      );
+    }
+    const lines = reprepareDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'payroll.incentive.bulk.employee', 'payroll_adjustment', ?, ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        String(employeeId),
+        existing ? JSON.stringify({ amount: existing.amount, percent: existing.percent }) : null,
+        JSON.stringify({ year, month, percent, amount, reprepared: lines }),
+        ctx.ip || null,
+      ],
+    );
+    return { ok: true, employeeId, percent, amount, reprepared: lines };
   });
 
   /* ---------------------------- my payslips ---------------------------- */

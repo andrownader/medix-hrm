@@ -195,14 +195,24 @@ export function printLetterhead({ title, meta = [], user, company } = {}) {
       h(
         'div',
         { class: 'plh-start' },
-        // The print logo is the same artwork trimmed of its white matte, so the
-        // mark itself sits against the text instead of a padded square.
-        h('img', {
-          class: 'plh-lab-logo',
-          src: '/assets/logo-print.png',
-          alt: 'معامل النيل مصر — Nile Egypt Lab',
-          decoding: 'sync',
-        }),
+        // Two marks on an official document: the product's, then the lab's own
+        // trimmed of its white matte. The name under them is the lab's.
+        h(
+          'div',
+          { class: 'plh-marks' },
+          h('img', {
+            class: 'plh-medix-logo',
+            src: '/assets/medix-mark-clean.png',
+            alt: 'MEDIX',
+            decoding: 'sync',
+          }),
+          h('img', {
+            class: 'plh-lab-logo',
+            src: '/assets/logo-print.png',
+            alt: 'معامل النيل مصر — Nile Egypt Lab',
+            decoding: 'sync',
+          }),
+        ),
         h(
           'div',
           { class: 'plh-text' },
@@ -676,6 +686,40 @@ export function select({ options, value, name, onChange, disabled }) {
   );
   if (onChange) el.addEventListener('change', () => onChange(el.value));
   return el;
+}
+
+/* --------------------------- employee search ---------------------------- */
+
+/**
+ * A searchable employee picker: a search box over the same dropdown.
+ *
+ * The owner asked for name-or-code search everywhere a screen makes you pick a
+ * person. One component, so every screen searches the same way: typing narrows
+ * the dropdown to the people whose code or name contains what was typed, and
+ * the chosen id stays a plain value the caller reads with `.value()`.
+ */
+export function employeePicker({ options, placeholder, searchPlaceholder, value, onChange }) {
+  const all = options.slice();
+  const box = select({ options: all, value, onChange });
+  const search = input({ placeholder: searchPlaceholder || 'ابحث بالاسم أو الكود' });
+  const repaint = () => {
+    const query = search.value.trim().toLowerCase();
+    const kept = query
+      ? all.filter((opt) => String(opt.label).toLowerCase().includes(query))
+      : all;
+    const current = box.value;
+    box.replaceChildren(...kept.map((opt) => h('option', { value: opt.value }, opt.label)));
+    if (kept.some((opt) => String(opt.value) === String(current))) box.value = current;
+    else if (kept.length) box.value = kept[0].value;
+  };
+  search.addEventListener('input', repaint);
+  const wrap = h('div', { class: 'grid', style: { gap: '6px' } }, search, box);
+  return {
+    wrap,
+    search,
+    select: box,
+    value: () => box.value,
+  };
 }
 
 /* -------------------------------- modal --------------------------------- */

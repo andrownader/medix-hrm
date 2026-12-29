@@ -1,3 +1,5 @@
+import { scopeMatches } from './holiday-scope.js';
+
 /**
  * Payroll formula.
  *
@@ -72,14 +74,19 @@ export function shiftCountsFor(db, employeeId, from, to) {
        WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND status = 'on_leave' AND ${live}`,
     )
     .get(employeeId, from, to);
-  // A public holiday is not an absence: the day is closed, so it costs nothing.
+  // A public holiday is not an absence: the day is closed for the people whose
+  // holiday it is, so it costs nothing for them - and stays a working day for
+  // everybody else.
+  const religionRow = db.prepare('SELECT religion FROM employees WHERE id = ?').get(employeeId);
   const absent = db
     .prepare(
       `SELECT COUNT(*) AS c FROM attendance_records
        WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND status = 'absent' AND ${live}
-         AND work_date NOT IN (SELECT holiday_date FROM holidays)`,
+         AND work_date NOT IN (
+           SELECT holiday_date FROM holidays WHERE (scope = 'all' OR scope = COALESCE(?, ''))
+         )`,
     )
-    .get(employeeId, from, to);
+    .get(employeeId, from, to, religionRow?.religion || null);
   const late = db
     .prepare(
       `SELECT COALESCE(SUM(late_minutes), 0) AS c FROM attendance_records
@@ -174,6 +181,49 @@ export function assignedShiftId(db, employee) {
   return primary ? Number(primary.shift_id) : null;
 }
 
+/**
+ * The department each of the employee's shifts is worked in.
+ *
+ * A person can work shift A in one department and shift B in another, so the
+ * department hangs off the shift next to its price; a shift with none has no
+ * entry and falls back to the employee's own department.
+ */
+export function shiftDepartmentsFor(db, employeeId) {
+  const rows = db
+    .prepare('SELECT shift_id, department_id FROM employee_shift_rates WHERE employee_id = ?')
+    .all(employeeId);
+  const map = new Map();
+  for (const row of rows) {
+    if (row.department_id != null) map.set(Number(row.shift_id), Number(row.department_id));
+  }
+  return map;
+}
+
+/** The department a shift-day is worked in: the shift's own, else the employee's. */
+export function departmentForShift(db, employee, shiftId) {
+  if (shiftId != null) {
+    const row = db
+      .prepare('SELECT department_id FROM employee_shift_rates WHERE employee_id = ? AND shift_id = ?')
+      .get(employee.id, Number(shiftId));
+    if (row?.department_id != null) return Number(row.department_id);
+  }
+  return employee.department_id != null ? Number(employee.department_id) : null;
+}
+
+/**
+ * Writes the department of one shift for one employee.
+ *
+ * The department lives on the shift's price row, so a shift with no price yet
+ * has no department to keep: the screen saves the two together.
+ */
+export function setShiftDepartment(db, employeeId, shiftId, departmentId) {
+  if (!shiftId) return;
+  const value = departmentId == null || departmentId === '' ? null : Number(departmentId);
+  db.prepare(
+    "UPDATE employee_shift_rates SET department_id = ?, updated_at = datetime('now') WHERE employee_id = ? AND shift_id = ?",
+  ).run(value, employeeId, Number(shiftId));
+}
+
 /** Writes a price for one employee and one shift. One table, every path. */
 export function setShiftRate(db, employeeId, shiftId, rate) {
   if (!shiftId) return;
@@ -209,7 +259,7 @@ function permissionCoverMinutes(db, employeeId, workDate, lateMinutes, shiftId =
   const shift = shiftId == null ? null : Number(shiftId);
   const rows = db
     .prepare(
-      `SELECT minutes, start_time, end_time FROM permission_requests
+      `SELECT minutes, covered_minutes, start_time, end_time FROM permission_requests
        WHERE employee_id = ? AND request_date = ? AND status = 'approved'
          AND kind IN (${LATE_COVERING_KINDS.map(() => '?').join(',')})
          AND (shift_id IS NULL OR ? IS NULL OR shift_id = ?)`,
@@ -221,6 +271,14 @@ function permissionCoverMinutes(db, employeeId, workDate, lateMinutes, shiftId =
   };
   let covered = 0;
   for (const row of rows) {
+    // The covered figure is what the month's allowance could pay for. It is
+    // never more than the request asked for, so a request that ran past the
+    // allowance clears only the part the allowance carried.
+    const paid = Number(row.covered_minutes);
+    if (Number.isFinite(paid) && paid >= 0 && row.covered_minutes != null) {
+      covered += paid;
+      continue;
+    }
     const declared = Number(row.minutes);
     if (Number.isFinite(declared) && declared > 0) {
       covered += declared;
@@ -238,6 +296,8 @@ export function dayPricing(db, employee, from, to, options = {}) {
   // arrival, overtime, an early departure or an absence needs the shift's price.
   const needsRateForEveryDay = (options.payBasis || employee.pay_basis || 'per_shift') !== 'monthly';
   const rates = shiftRatesFor(db, employee.id);
+  const shiftDepartments = shiftDepartmentsFor(db, employee.id);
+  const fallbackDepartment = employee.department_id != null ? Number(employee.department_id) : null;
   const hours = shiftHoursById(db);
   const assigned = assignedShiftId(db, employee);
   // Only the shifts the employee is actually on can carry a price. Unticking a
@@ -273,12 +333,20 @@ export function dayPricing(db, employee, from, to, options = {}) {
     )
     .all(employee.id, from, to);
 
-  // A public holiday is a closed day: it is not scheduled, not absent, not paid.
-  // The owner's rule is that a holiday never reaches payroll as an absence.
+  // A public holiday is a closed day for its own people: it is not scheduled, not
+  // absent, not paid - except that the ones marked «all» close the day for
+  // everyone, and a religious holiday only closes it for that religion.
+  // The caller may pass a partial record, so the religion is read from the row
+  // itself: the calendar is only as right as this one field.
+  const religion =
+    employee.religion ??
+    db.prepare('SELECT religion FROM employees WHERE id = ?').get(employee.id)?.religion ??
+    null;
   const holidayDates = new Set(
     db
-      .prepare('SELECT holiday_date FROM holidays WHERE holiday_date BETWEEN ? AND ?')
+      .prepare('SELECT holiday_date, scope FROM holidays WHERE holiday_date BETWEEN ? AND ?')
       .all(from, to)
+      .filter((row) => scopeMatches(row.scope, religion))
       .map((row) => row.holiday_date),
   );
 
@@ -347,6 +415,9 @@ export function dayPricing(db, employee, from, to, options = {}) {
       const shiftHours = hours.get(Number(shiftId)) || SHIFT_HOURS;
       const bucket = byShift.get(key) || {
         shiftId, rate: priced.rate, hours: shiftHours, days: 0, paidDays: 0, absenceDays: 0,
+        // The department this shift-day was worked in, for the pay line and the
+        // department reports: the shift's own, else the employee's.
+        departmentId: shiftDepartments.get(Number(shiftId)) ?? fallbackDepartment,
         gross: 0, absenceDeduction: 0, latenessDeduction: 0, overtimeAmount: 0, earlyDeduction: 0,
         lateMinutes: 0, overtimeMinutes: 0, earlyMinutes: 0,
       };
@@ -404,6 +475,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
 
   const shiftBreakdown = [...byShift.values()].map((bucket) => ({
     shiftId: bucket.shiftId,
+    departmentId: bucket.departmentId,
     rate: money(bucket.rate),
     hours: bucket.hours,
     hourlyRate: Math.round((bucket.rate / bucket.hours) * 100) / 100,
@@ -462,6 +534,11 @@ export function computePayFromDays({
   // into another rule.
   deductionAmount = 0,
   deductionItems = [],
+  // An advance already paid in cash out of this month's pay. It comes off the
+  // top: the month's deductions are then taken from what is left, so the money
+  // handed over on payday is (gross - advance) - deductions.
+  advanceAmount = 0,
+  advancePaidOn = null,
 }) {
   const basis = PAY_BASES.includes(payBasis) ? payBasis : 'per_shift';
   const counts = pricing.counts;
@@ -535,8 +612,16 @@ export function computePayFromDays({
       : absenceDeduction + latenessDeduction + earlyDepartureDeduction + insurance + loan + approvedDeduction,
   );
   const rawNet = money(gross + incentive + (basis === 'hourly' ? 0 : overtimeAmount) - deductions);
+  // The advance never pays more than the month could carry: a month that ended
+  // smaller than the cash already handed over leaves nothing to pay, and the
+  // excess is reported on the line instead of quietly becoming a debt.
+  const advance = money(Math.max(0, Math.min(Number(advanceAmount || 0), Math.max(0, rawNet))));
+  const advanceExcess = money(Math.max(0, Number(advanceAmount || 0) - advance));
+  // The month's net is what the month earned after its deductions; the advance
+  // is money already handed over, so what is still to pay is the net less it.
   const writtenOff = rawNet < 0 ? money(-rawNet) : 0;
   const net = Math.max(0, rawNet);
+  const payableAmount = money(Math.max(0, net - advance));
   // A paid or deducted day with no price makes the month incomplete.
   const missingRate = missingRateDays > 0 || monthlyMissing || hourlyMissing;
 
@@ -593,6 +678,11 @@ export function computePayFromDays({
     deductionAmount: approvedDeduction,
     deductionItems,
     deductions,
+    advanceAmount: advance,
+    advanceRequested: money(Number(advanceAmount || 0)),
+    advanceExcess,
+    advancePaidOn: advance > 0 ? advancePaidOn : null,
+    payableAmount,
     rawNet,
     writtenOff,
     net,

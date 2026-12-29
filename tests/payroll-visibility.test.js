@@ -88,6 +88,10 @@ class Client {
   patch(url, body = {}) {
     return this.json('PATCH', url, body);
   }
+
+  put(url, body = {}) {
+    return this.json('PUT', url, body);
+  }
 }
 
 async function main() {
@@ -179,6 +183,40 @@ async function main() {
       check('and opens one', (await finance.get(`/api/payroll/runs/${runId}`)).status === 200);
       check('but does not prepare a run', (await finance.post('/api/payroll/runs', { year: 2026, month: 10 })).status === 403);
       check('and does not approve one', (await finance.post(`/api/payroll/runs/${runId}/approve`, {})).status === 403);
+    }
+
+    // Approving a run is its own permission, not a role name: the owner grants
+    // it to the finance manager from the access screen and it starts working,
+    // and taking it back stops it again.
+    if (financeRow) {
+      const access = await owner.get('/api/access/matrix');
+      const financeRole = (access.body?.roles || []).find((row) => row.key === 'finance_manager');
+      const base = financeRole?.permissions || [];
+      check('the finance manager role does not hold payroll.manage yet', !base.includes('payroll.manage'), base);
+      const granted = await owner.put('/api/access/roles/finance_manager', {
+        permissions: [...base, 'payroll.manage'],
+      });
+      check('the owner can grant payroll.manage from the access screen', granted.status === 200, granted.body);
+      const finance2 = new Client();
+      await finance2.post('/api/auth/login', {
+        email: financeRow.email || 'fin.manager@smarthrm.local',
+        username: financeRow.username || 'fin.manager',
+        password: 'FinUser@12345',
+      });
+      const nowAllowed = await finance2.post('/api/payroll/runs', { year: 2026, month: 10 });
+      check('with the permission the finance manager prepares a run', nowAllowed.status === 200, nowAllowed.body);
+      const restored = await owner.put('/api/access/roles/finance_manager', { permissions: base });
+      check('the grant can be taken back', restored.status === 200, restored.body);
+      const finance3 = new Client();
+      await finance3.post('/api/auth/login', {
+        email: financeRow.email || 'fin.manager@smarthrm.local',
+        username: financeRow.username || 'fin.manager',
+        password: 'FinUser@12345',
+      });
+      check(
+        'and taking it back stops it again',
+        (await finance3.post('/api/payroll/runs', { year: 2026, month: 9 })).status === 403,
+      );
     }
 
     // The owner keeps everything.

@@ -15,6 +15,7 @@ import { openApproval } from '../services/approvals.js';
 import { notifyEmployee } from '../services/notify.js';
 import { consumeQrToken } from '../kiosk.js';
 import { addDays, isRealDate, rangeProblem, toDateString, zonedToUtc } from '../time.js';
+import { departmentForShift } from '../payroll.js';
 
 const DEFAULT_METHODS = ['gps', 'qr', 'wifi', 'web', 'fingerprint'];
 
@@ -49,6 +50,9 @@ export function serializeRecord(row) {
     id: row.id,
     employeeId: row.employee_id,
     workDate: row.work_date,
+    // The department the day was worked in: the shift's own, else his.
+    departmentId: row.department_id ?? null,
+    shiftId: row.shift_id ?? null,
     checkInAt: row.check_in_at,
     checkOutAt: row.check_out_at,
     checkInMethod: row.check_in_method,
@@ -58,12 +62,19 @@ export function serializeRecord(row) {
     earlyDepartureMinutes: row.early_departure_minutes,
     overtimeMinutes: row.overtime_minutes,
     status: row.status,
+    // A cancelled day keeps its status but stops counting, so the screen has to
+    // be told, or it reads as a normal day that quietly never reaches payroll.
+    isCancelled: Boolean(row.is_cancelled),
+    cancelReason: row.cancel_reason || null,
     approvalStatus: row.approval_status,
     approvalRequestId: row.approval_request_id,
     isRemote: Boolean(row.is_remote),
     // On a public holiday: worked and took a day off instead of double pay.
     holidaySubstitute: Boolean(row.holiday_substitute),
     distanceMeters: row.check_in_distance_m,
+    // The punch was taken outside the branch ring: either flagged in flag mode or
+    // allowed because the owner cleared this person to punch from anywhere.
+    outsideGeofence: Boolean(row.outside_geofence),
     notes: row.notes,
   };
 }
@@ -181,11 +192,16 @@ export function registerAttendanceRoutes(router) {
     // day, so an explicit shift wins. If he already has a record today he must
     // say which shift this is; a genuine second tap on the same shift is caught
     // below as an already-checked-in shift, not as a new record.
-    const todays = all(
+    const todaysAll = all(
       ctx.db,
-      'SELECT id, shift_id, check_in_at, check_out_at, status FROM attendance_records WHERE employee_id = ? AND work_date = ?',
+      `SELECT id, shift_id, check_in_at, check_out_at, status, is_cancelled
+       FROM attendance_records WHERE employee_id = ? AND work_date = ?`,
       [employee.id, today],
     );
+    // A day HR cancelled is not a punch: it must not count as "already checked
+    // in" nor make the next tap ask which shift. It is revived instead of
+    // inserted, because a person has one row per day and shift.
+    const todays = todaysAll.filter((row) => !Number(row.is_cancelled || 0));
     let shift = null;
     if (body.shift_id) {
       shift = getShift(ctx.db, Number(body.shift_id));
@@ -210,9 +226,10 @@ export function registerAttendanceRoutes(router) {
         closed: true,
       });
     }
-    const existing = todays.find((row) => Number(row.shift_id) === Number(shift.id));
+    const existing = todaysAll.find((row) => Number(row.shift_id) === Number(shift.id));
 
-    if (existing?.check_in_at) {
+    const existingLive = existing && !Number(existing.is_cancelled || 0);
+    if (existingLive && existing.check_in_at) {
       logEvent(ctx.db, ctx, {
         employee, kind: 'check_in', occurredAt: now.toISOString(), workDate: today, method,
         result: 'rejected', reason: 'already_checked_in', recordId: existing.id,
@@ -223,7 +240,7 @@ export function registerAttendanceRoutes(router) {
         shiftAr: shift.name_ar,
       });
     }
-    if (existing?.status === 'on_leave') {
+    if (existingLive && existing.status === 'on_leave') {
       throw conflict('You are on approved leave today');
     }
 
@@ -236,6 +253,9 @@ export function registerAttendanceRoutes(router) {
        FROM attendance_events ae
        LEFT JOIN attendance_records ar ON ar.id = ae.attendance_record_id
        WHERE ae.employee_id = ? AND ae.kind = 'check_in' AND ae.result = 'accepted' AND ae.occurred_at >= ?
+         -- A punch HR cancelled is not a double tap: the person is punching again
+         -- because the first one was wrong.
+         AND COALESCE(ar.is_cancelled, 0) = 0
        ORDER BY ae.occurred_at DESC LIMIT 1`,
       [employee.id, new Date(now.getTime() - duplicateWindow * 60000).toISOString()],
     );
@@ -252,7 +272,10 @@ export function registerAttendanceRoutes(router) {
     // record can say why the day has no punch. Someone whose phone genuinely
     // cannot get a fix is entered by HR through the manual record screen.
     const enforcement = getSetting(ctx.db, 'attendance.geofence_enforcement', 'flag');
-    if (enforcement === 'block') {
+    // A person the owner has cleared to punch from anywhere steps past the ring;
+    // everyone else is still held to it. The record keeps where it was taken.
+    const exemptFromRing = Number(employee.allow_any_location) === 1;
+    if (enforcement === 'block' && !exemptFromRing) {
       if (!geo.hasFix || !geo.hasBranchPoint) {
         logEvent(ctx.db, ctx, {
           employee,
@@ -326,12 +349,13 @@ export function registerAttendanceRoutes(router) {
          SET check_in_at = ?, check_in_method = ?, check_in_lat = ?, check_in_lng = ?, check_in_accuracy_m = ?,
              check_in_distance_m = ?, shift_id = ?, late_minutes = ?, worked_minutes = 0,
              early_departure_minutes = 0, overtime_minutes = 0, status = ?, approval_status = 'auto_approved',
-             notes = ?, location_status = ?, qr_token_id = ?, kiosk_device_id = ?, updated_at = ?
+             notes = ?, location_status = ?, qr_token_id = ?, kiosk_device_id = ?, outside_geofence = ?,
+             is_cancelled = 0, cancel_reason = NULL, updated_at = ?
          WHERE id = ?`,
         [
           now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null, geo.distance, shift.id,
           metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
-          now.toISOString(), existing.id,
+          geo.outside ? 1 : 0, now.toISOString(), existing.id,
         ],
       );
       recordId = existing.id;
@@ -339,14 +363,16 @@ export function registerAttendanceRoutes(router) {
       const inserted = run(
         ctx.db,
         `INSERT INTO attendance_records
-           (employee_id, work_date, shift_id, check_in_at, check_in_method, check_in_lat, check_in_lng,
+           (employee_id, work_date, shift_id, department_id, check_in_at, check_in_method, check_in_lat, check_in_lng,
             check_in_accuracy_m, check_in_distance_m, branch_id, is_remote, worked_minutes, late_minutes,
-            status, approval_status, notes, location_status, qr_token_id, kiosk_device_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'auto_approved', ?, ?, ?, ?)`,
+            status, approval_status, notes, location_status, qr_token_id, kiosk_device_id, outside_geofence)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'auto_approved', ?, ?, ?, ?, ?)`,
         [
-          employee.id, today, shift.id, now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null,
+          employee.id, today, shift.id, departmentForShift(ctx.db, employee, shift.id),
+          now.toISOString(), method, geo.lat, geo.lng, body.accuracy ?? null,
           geo.distance, employee.branch_id, geo.locationStatus === 'unavailable' ? 1 : 0,
           metrics.lateMinutes, metrics.status, notes, geo.locationStatus, qrTokenId, kioskDeviceId,
+          geo.outside ? 1 : 0,
         ],
       );
       recordId = inserted.lastInsertRowid;
@@ -355,11 +381,14 @@ export function registerAttendanceRoutes(router) {
     logEvent(ctx.db, ctx, {
       employee, kind: 'check_in', occurredAt: now.toISOString(), workDate: today, method,
       lat: geo.lat, lng: geo.lng, accuracy: body.accuracy, distance: geo.distance,
-      result: 'accepted', recordId,
+      result: 'accepted', reason: geo.outside && exemptFromRing ? 'outside_allowed' : null, recordId,
     });
 
     const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [recordId]);
-    const approval = maybeOpenApproval(ctx, employee, record, { outOfGeofence: geo.outside });
+    // A punch taken under the owner's clearance is not an exception to approve.
+    const approval = maybeOpenApproval(ctx, employee, record, {
+      outOfGeofence: geo.outside && !exemptFromRing,
+    });
 
     notifyEmployee(ctx.db, employee.id, {
       type: metrics.lateMinutes > 0 ? 'late_arrival' : 'check_in',
@@ -436,6 +465,10 @@ export function registerAttendanceRoutes(router) {
     if (nightRecord && nightRecord !== record) {
       record = nightRecord;
     }
+    if (record && Number(record.is_cancelled || 0) === 1) {
+      // The day was cancelled: there is nothing open to close.
+      record = null;
+    }
     if (!record?.check_in_at) {
       logEvent(ctx.db, ctx, {
         employee, kind: 'check_out', occurredAt: now.toISOString(), workDate: today, method,
@@ -449,6 +482,50 @@ export function registerAttendanceRoutes(router) {
 
     const shift = getShift(ctx.db, record.shift_id) || resolveShift(ctx.db, employee);
     const geo = geofenceFor(ctx.db, employee, body);
+    // The same gate as check-in. The owner's decision: a punch is only a punch at
+    // the branch, in both directions. The manual path stays open on purpose - a
+    // day left open because the phone died is closed by HR, not by a bypass here.
+    const enforcement = getSetting(ctx.db, 'attendance.geofence_enforcement', 'flag');
+    const exemptFromRing = Number(employee.allow_any_location) === 1;
+    if (enforcement === 'block' && !exemptFromRing) {
+      if (!geo.hasFix || !geo.hasBranchPoint) {
+        logEvent(ctx.db, ctx, {
+          employee,
+          kind: 'check_out',
+          occurredAt: now.toISOString(),
+          workDate: today,
+          method,
+          lat: geo.lat,
+          lng: geo.lng,
+          accuracy: body.accuracy,
+          distance: geo.distance,
+          result: 'rejected',
+          reason: 'no_location',
+        });
+        throw badRequest(
+          'محتاجين نعرف مكانك عشان نسجل الانصراف. اسمح للمتصفح بالوصول للموقع، وشغل الـGPS، وحاول تاني. لو موبايلك مش قادر يحدد الموقع، اطلب من مديرك أو الموارد البشرية يقفلوا اليوم يدوي.',
+        );
+      }
+      if (geo.outside) {
+        logEvent(ctx.db, ctx, {
+          employee,
+          kind: 'check_out',
+          occurredAt: now.toISOString(),
+          workDate: today,
+          method,
+          lat: geo.lat,
+          lng: geo.lng,
+          accuracy: body.accuracy,
+          distance: geo.distance,
+          result: 'rejected',
+          reason: 'out_of_geofence',
+        });
+        throw conflict(
+          `إنت بعيد عن المعمل ${Math.round(geo.distance)} متر والمسموح ${geo.radius} متر. لازم تكون جوه النطاق عشان تسجل انصرافك. قرب من المعمل وحاول تاني، ولو مش قادر، مديرك أو الموارد البشرية بيقفلوا اليوم يدوي.`,
+          { distanceMeters: Math.round(geo.distance), radiusMeters: geo.radius },
+        );
+      }
+    }
     const rawMetrics = computeMetrics({
       shift,
       workDate: record.work_date,
@@ -462,25 +539,27 @@ export function registerAttendanceRoutes(router) {
       ctx.db,
       `UPDATE attendance_records
        SET check_out_at = ?, check_out_method = ?, worked_minutes = ?, late_minutes = ?,
-           early_departure_minutes = ?, overtime_minutes = ?, status = ?, updated_at = ?
+           early_departure_minutes = ?, overtime_minutes = ?, status = ?, updated_at = ?,
+           outside_geofence = CASE WHEN ? = 1 THEN 1 ELSE outside_geofence END
        WHERE id = ?`,
       [
         now.toISOString(), method, metrics.workedMinutes, metrics.lateMinutes,
-        metrics.earlyDepartureMinutes, metrics.overtimeMinutes, metrics.status, now.toISOString(), record.id,
+        metrics.earlyDepartureMinutes, metrics.overtimeMinutes, metrics.status, now.toISOString(),
+        geo.outside ? 1 : 0, record.id,
       ],
     );
 
     logEvent(ctx.db, ctx, {
       employee, kind: 'check_out', occurredAt: now.toISOString(), workDate: today, method,
       lat: geo.lat, lng: geo.lng, accuracy: body.accuracy, distance: geo.distance,
-      result: 'accepted', recordId: record.id,
+      result: 'accepted', reason: geo.outside && exemptFromRing ? 'outside_allowed' : null, recordId: record.id,
     });
 
     const updated = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
     const approval =
       updated.approval_status === 'pending'
         ? { id: updated.approval_request_id, status: 'pending', reasons: ['existing'] }
-        : maybeOpenApproval(ctx, employee, updated, { outOfGeofence: geo.outside });
+        : maybeOpenApproval(ctx, employee, updated, { outOfGeofence: geo.outside && !exemptFromRing });
 
     notifyEmployee(ctx.db, employee.id, {
       type: 'check_out',
@@ -591,7 +670,10 @@ export function registerAttendanceRoutes(router) {
               SUM(CASE WHEN ar.status IN ('present','late','remote') THEN 1 ELSE 0 END) AS present,
               SUM(CASE WHEN ar.status = 'late' THEN 1 ELSE 0 END) AS late,
               SUM(CASE WHEN ar.status = 'absent'
-                        AND ar.work_date NOT IN (SELECT holiday_date FROM holidays)
+                        AND ar.work_date NOT IN (
+                          SELECT h.holiday_date FROM holidays h
+                          WHERE h.scope = 'all' OR h.scope = COALESCE(e.religion, '')
+                        )
                         THEN 1 ELSE 0 END) AS absent,
               SUM(CASE WHEN ar.status = 'on_leave' THEN 1 ELSE 0 END) AS on_leave,
               SUM(ar.late_minutes) AS late_minutes,
@@ -722,7 +804,10 @@ export function registerAttendanceRoutes(router) {
     const before = { ...record };
     run(
       ctx.db,
-      `UPDATE attendance_records SET is_cancelled = 1, cancel_reason = ?, status = 'cancelled', updated_at = ?
+      // The day is cancelled by its flag, not by its status: the status column
+      // has a fixed list and keeps what actually happened that day, while every
+      // count and every payroll line already skips a cancelled record.
+      `UPDATE attendance_records SET is_cancelled = 1, cancel_reason = ?, updated_at = ?
        WHERE id = ?`,
       [reason, new Date().toISOString(), record.id],
     );
@@ -857,9 +942,12 @@ export function registerAttendanceRoutes(router) {
     const status = body.status || 'on_leave';
     const inserted = run(
       ctx.db,
-      `INSERT INTO attendance_records (employee_id, work_date, shift_id, branch_id, status, approval_status, notes)
-       VALUES (?, ?, ?, ?, ?, 'auto_approved', ?)`,
-      [employeeId, workDate, shiftId, employee.branch_id, status, body.notes || null],
+      `INSERT INTO attendance_records (employee_id, work_date, shift_id, department_id, branch_id, status, approval_status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, 'auto_approved', ?)`,
+      [
+        employeeId, workDate, shiftId, departmentForShift(ctx.db, employee, shiftId),
+        employee.branch_id, status, body.notes || null,
+      ],
     );
     return { record: serializeRecord(get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [inserted.lastInsertRowid])) };
   });

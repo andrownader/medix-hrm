@@ -96,6 +96,18 @@ async function signIn(email, password) {
   return { client, ok: response.status === 200, body: response.body };
 }
 
+/** The next two working days (Sun-Thu) at least `from` days ahead. */
+function workingPair(from) {
+  const date = new Date();
+  date.setDate(date.getDate() + from);
+  while ([5, 6].includes(date.getDay())) date.setDate(date.getDate() + 1);
+  const first = new Date(date);
+  const second = new Date(date);
+  second.setDate(second.getDate() + 1);
+  while ([5, 6].includes(second.getDay())) second.setDate(second.getDate() + 1);
+  return [first.toISOString().slice(0, 10), second.toISOString().slice(0, 10)];
+}
+
 function dayString(offset) {
   const day = new Date();
   day.setUTCDate(day.getUTCDate() + offset);
@@ -165,8 +177,8 @@ async function main() {
     console.log('\n\x1b[1mA colleague without a login no longer freezes it\x1b[0m');
     const frozenBefore = await employee.client.post('/api/leaves', {
       leave_type_id: typeId.regular,
-      start_date: dayString(40),
-      end_date: dayString(41),
+      start_date: workingPair(40)[0],
+      end_date: workingPair(40)[1],
       reason: 'إجازة اعتيادية',
       substitute_employee_id: withoutAccount.id,
     });

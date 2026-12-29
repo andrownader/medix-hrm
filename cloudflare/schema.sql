@@ -78,6 +78,10 @@ CREATE TABLE attendance_records (
   employee_id             INTEGER NOT NULL REFERENCES employees(id),
   work_date               TEXT NOT NULL,             -- YYYY-MM-DD (company local)
   shift_id                INTEGER REFERENCES shifts(id),
+  -- The department the day was worked in: the department set on that shift for
+  -- this employee, else his own. Kept on the record so a person who moves
+  -- between departments is reported in the department he actually worked.
+  department_id           INTEGER REFERENCES departments(id),
   check_in_at             TEXT,
   check_out_at            TEXT,
   check_in_method         TEXT,
@@ -101,7 +105,7 @@ CREATE TABLE attendance_records (
   approved_at             TEXT,
   notes                   TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at              TEXT NOT NULL DEFAULT (datetime('now')), qr_token_id INTEGER REFERENCES qr_tokens(id), kiosk_device_id INTEGER REFERENCES kiosk_devices(id), location_status TEXT, is_cancelled INTEGER NOT NULL DEFAULT 0, cancel_reason TEXT, holiday_substitute INTEGER NOT NULL DEFAULT 0,
+  updated_at              TEXT NOT NULL DEFAULT (datetime('now')), qr_token_id INTEGER REFERENCES qr_tokens(id), kiosk_device_id INTEGER REFERENCES kiosk_devices(id), location_status TEXT, is_cancelled INTEGER NOT NULL DEFAULT 0, cancel_reason TEXT, holiday_substitute INTEGER NOT NULL DEFAULT 0, outside_geofence INTEGER NOT NULL DEFAULT 0,
   -- A day can carry more than one shift for the same person, so the day alone
   -- is not the key: the pair of day and shift is.
   UNIQUE (employee_id, work_date, shift_id)
@@ -215,6 +219,10 @@ CREATE TABLE employee_shift_rates (
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   shift_id    INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
   rate        REAL NOT NULL,
+  -- The department this shift is worked in. A person can work shift A in one
+  -- department and shift B in another, so the department belongs next to the
+  -- price, per shift; a shift with none falls back to the employee's own.
+  department_id INTEGER REFERENCES departments(id),
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (employee_id, shift_id)
@@ -273,7 +281,7 @@ CREATE TABLE employees (
   archived_at             TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
-, bank_name TEXT, bank_account TEXT);
+, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT);
 
 CREATE TABLE holidays (
   id          INTEGER PRIMARY KEY,
@@ -283,7 +291,7 @@ CREATE TABLE holidays (
   holiday_date TEXT NOT NULL,          -- YYYY-MM-DD
   is_recurring INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-);
+, scope TEXT NOT NULL DEFAULT 'all');
 
 CREATE TABLE kiosk_devices (
     id                 INTEGER PRIMARY KEY,
@@ -296,6 +304,18 @@ CREATE TABLE kiosk_devices (
     last_seen_at       TEXT,
     expires_at         TEXT,
     revoked_at         TEXT
+  );
+
+CREATE TABLE leave_adjustments (
+    id INTEGER PRIMARY KEY,
+    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    leave_type_id INTEGER NOT NULL REFERENCES leave_types(id),
+    shift_id INTEGER REFERENCES shifts(id),
+    year INTEGER NOT NULL,
+    days REAL NOT NULL,
+    reason TEXT NOT NULL,
+    created_by_user_id INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
 CREATE TABLE leave_balances (
@@ -432,7 +452,24 @@ CREATE TABLE payroll_adjustments (
     updated_at         TEXT,
     run_id             INTEGER REFERENCES payroll_runs(id),
     frozen_at          TEXT
-  );
+  , source TEXT NOT NULL DEFAULT 'single', percent REAL);
+
+CREATE TABLE payroll_advances (
+      id                 INTEGER PRIMARY KEY,
+      company_id         INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      employee_id        INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      period_year        INTEGER NOT NULL,
+      period_month       INTEGER NOT NULL CHECK (period_month BETWEEN 1 AND 12),
+      percent            REAL NOT NULL,
+      base_amount        REAL NOT NULL,
+      amount             REAL NOT NULL,
+      paid_on            TEXT NOT NULL,
+      source             TEXT NOT NULL DEFAULT 'bulk',
+      note_ar            TEXT,
+      created_by_user_id INTEGER REFERENCES users(id),
+      created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (employee_id, period_year, period_month)
+    );
 
 CREATE TABLE payroll_lines (
   id                 INTEGER PRIMARY KEY,
@@ -456,7 +493,7 @@ CREATE TABLE payroll_lines (
   net_amount         REAL,
   currency           TEXT,
   snapshot_json      TEXT,
-  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, hourly_rate REAL, worked_hours REAL,
+  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, advance_amount REAL, advance_paid_on TEXT, payable_amount REAL, hourly_rate REAL, worked_hours REAL,
   UNIQUE (run_id, employee_id)
 );
 
@@ -507,7 +544,7 @@ CREATE TABLE permission_requests (
   submitted_at        TEXT NOT NULL DEFAULT (datetime('now')),
   decided_at          TEXT,
   created_at          TEXT NOT NULL DEFAULT (datetime('now'))
-, created_by_user_id INTEGER REFERENCES users(id));
+, covered_minutes INTEGER, created_by_user_id INTEGER REFERENCES users(id));
 
 CREATE TABLE permissions (
   id      INTEGER PRIMARY KEY,
@@ -633,6 +670,8 @@ CREATE INDEX idx_attendance_approval ON attendance_records(approval_status);
 
 CREATE INDEX idx_attendance_date ON attendance_records(work_date);
 
+CREATE INDEX idx_attendance_department ON attendance_records(department_id);
+
 CREATE INDEX idx_audit_created ON audit_logs(created_at);
 
 CREATE INDEX idx_deduction_requests_employee ON deduction_requests(employee_id, period_year, period_month);
@@ -655,6 +694,8 @@ CREATE INDEX idx_employees_manager ON employees(manager_id);
 
 CREATE INDEX idx_events_employee ON attendance_events(employee_id, occurred_at);
 
+CREATE INDEX idx_leave_adjustments_person ON leave_adjustments(employee_id, year);
+
 CREATE INDEX idx_leave_employee ON leave_requests(employee_id, start_date);
 
 CREATE INDEX idx_loans_employee ON loans(employee_id, status);
@@ -662,6 +703,8 @@ CREATE INDEX idx_loans_employee ON loans(employee_id, status);
 CREATE INDEX idx_notifications_user ON notifications(user_id, read_at);
 
 CREATE INDEX idx_outbox_status ON notification_outbox(status, channel);
+
+CREATE INDEX idx_payroll_advances_period ON payroll_advances(period_year, period_month);
 
 CREATE INDEX idx_payroll_lines_run ON payroll_lines(run_id);
 

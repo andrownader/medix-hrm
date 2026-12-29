@@ -102,6 +102,22 @@ export const PAGES = [
     api: ['/api/payroll'],
   },
   {
+    key: 'bulk-incentives',
+    group: 'nav.administration',
+    labelAr: 'الحوافز الجماعية',
+    labelEn: 'Bulk bonuses',
+    perm: 'payroll.manage',
+    api: ['/api/payroll/incentives/bulk'],
+  },
+  {
+    key: 'advances',
+    group: 'nav.administration',
+    labelAr: 'الدفعة المقدمة',
+    labelEn: 'Pay advance',
+    perm: 'payroll.manage',
+    api: ['/api/payroll/advances'],
+  },
+  {
     key: 'deductions',
     group: 'nav.administration',
     labelAr: 'الخصومات والجزاءات',

@@ -215,6 +215,8 @@ try {
   const now = new Date();
   const year = now.getFullYear();
   const month = now.getMonth() + 1;
+  // A run with an unpriced person cannot be approved.
+  await owner.request('PATCH', `/api/employees/${newbie.employee_id}`, { shift_rate: 100 });
   const runCreated = await owner.post('/api/payroll/runs', { year, month });
   check('a payroll run is prepared', runCreated.status === 200 && Boolean(runCreated.body.run?.id), runCreated.body);
   const runId = runCreated.body.run.id;

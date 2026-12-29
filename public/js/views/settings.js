@@ -269,7 +269,7 @@ export async function renderSettings(ctx) {
   // absence and never costs a shift, so the owner keeps this list himself.
   const holidaysCard = card({
     title: t('set.holidays', 'الأعياد الرسمية'),
-    sub: t('set.holidaysSub', 'اليوم اللي هنا مش بيتحسب غياب ولا بيتخصم منه شفت. الأعياد الدينية بتتحدد بالرؤية، ضيفها بنفسك.'),
+    sub: t('set.holidaysSub', 'اليوم اللي هنا مش بيتحسب غياب ولا بيتخصم منه شفت — للموظفين اللي العيد بتاعهم. الأعياد الدينية بتتحدد بالرؤية، ضيفها بنفسك وحدد لمين.'),
     body: [
       h('div', { class: 'grid', style: { gap: '10px' } }, h('div', { class: 'hint' }, t('common.loading'))),
     ],
@@ -278,34 +278,73 @@ export async function renderSettings(ctx) {
   async function paintHolidays() {
     const box = holidaysCard.querySelector('.grid');
     const data = await api.holidays().catch(() => ({ items: [] }));
+    const scopeSelect = (item) =>
+      select({
+        options: [
+          { value: 'all', label: t('set.scopeAll', 'للكل') },
+          { value: 'muslim', label: t('set.scopeMuslim', 'للمسلمين') },
+          { value: 'christian', label: t('set.scopeChristian', 'للمسيحيين') },
+        ],
+        value: item.scope || 'all',
+        onChange: async (value) => {
+          try {
+            await api.updateHoliday(item.id, { scope: value });
+            toast(t('set.holidayScopeChanged', 'نطاق العيد اتغير'), 'success');
+            await paintHolidays();
+          } catch (error) {
+            toast(error.message, 'error', 5000);
+            await paintHolidays();
+          }
+        },
+      });
     const rows = data.items.map((item) =>
       h(
         'div',
         { class: 'bar-row', style: { alignItems: 'center' } },
         h('span', { class: 'bar-label' }, `${i18n.fmtDate(item.date)} · ${i18n.pick({ nameAr: item.nameAr, nameEn: item.nameEn }, 'name')}`),
+        // The scope and the delete share one cell: the row is a two-column grid,
+        // and a third child would drop the button onto a line of its own.
         h(
-          'button',
-          {
-            class: 'btn ghost sm',
-            onclick: async () => {
-              await api.deleteHoliday(item.id);
-              toast(t('set.holidayDeleted', 'العيد اتشال'), 'success');
-              await paintHolidays();
+          'div',
+          { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+          scopeSelect(item),
+          h(
+            'button',
+            {
+              class: 'btn ghost sm',
+              onclick: async () => {
+                await api.deleteHoliday(item.id);
+                toast(t('set.holidayDeleted', 'العيد اتشال'), 'success');
+                await paintHolidays();
+              },
             },
-          },
-          t('common.delete', 'حذف'),
+            t('common.delete', 'حذف'),
+          ),
         ),
       ),
     );
     const dateInput = input({ type: 'date' });
     const nameInput = input({ placeholder: t('set.holidayName', 'اسم العيد') });
+    const scopeInput = select({
+      options: [
+        { value: 'all', label: t('set.scopeAll', 'للكل') },
+        { value: 'muslim', label: t('set.scopeMuslim', 'للمسلمين') },
+        { value: 'christian', label: t('set.scopeChristian', 'للمسيحيين') },
+      ],
+      value: 'all',
+    });
     const add = h(
       'button',
       {
         class: 'btn primary sm',
         onclick: async () => {
           try {
-            await api.createHoliday({ date: dateInput.value, name_ar: nameInput.value, name_en: nameInput.value });
+            await api.createHoliday({
+              date: dateInput.value,
+              name_ar: nameInput.value,
+              name_en: nameInput.value,
+              scope: scopeInput.value,
+            });
             dateInput.value = '';
             nameInput.value = '';
             toast(t('set.holidayAdded', 'العيد اتضاف'), 'success');
@@ -320,7 +359,7 @@ export async function renderSettings(ctx) {
     while (box.firstChild) box.firstChild.remove();
     box.append(
       ...(rows.length ? rows : [h('div', { class: 'hint' }, t('set.noHolidays', 'مفيش أعياد مسجلة'))]),
-      h('div', { class: 'toolbar', style: { marginBlockStart: '8px' } }, dateInput, nameInput, add),
+      h('div', { class: 'toolbar', style: { marginBlockStart: '8px' } }, dateInput, nameInput, scopeInput, add),
     );
   }
 

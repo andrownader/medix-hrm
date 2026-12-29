@@ -1,20 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import {
-  h,
-  card,
-  pageHead,
-  table,
-  statusBadge,
-  toneBadge,
-  emptyState,
-  field,
-  input,
-  select,
-  textarea,
-  toast,
-  modal,
-} from '../ui.js';
+import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, textarea, toast, modal, employeePicker } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -89,8 +75,9 @@ export async function renderLeaves(ctx) {
   // Colleagues without a login are marked, because they cannot sign the
   // substitute step themselves; the chain skips their step instead of freezing.
   const noAccountCount = colleagues.items.filter((person) => person.hasAccount === false).length;
-  const substituteSelect = select({
+  const substitutePicker = employeePicker({
     value: '',
+    searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
     options: [{ value: '', label: '—' }].concat(
       colleagues.items.map((person) => ({
         value: person.id,
@@ -100,9 +87,10 @@ export async function renderLeaves(ctx) {
       })),
     ),
   });
+  const substituteSelect = substitutePicker;
   const substituteField = field(
     t('leave.substitute'),
-    substituteSelect,
+    substitutePicker.wrap,
     noAccountCount
       ? `${t('leave.substituteHint')} ${t('leave.noAccountHint')}`
       : t('leave.substituteHint'),
@@ -162,7 +150,7 @@ export async function renderLeaves(ctx) {
                 toast(t('leave.pickShifts'), 'error', 5000);
                 return;
               }
-              if (!substituteSelect.value) {
+              if (!substituteSelect.value()) {
                 toast(t('leave.substituteRequired'), 'error', 5000);
                 return;
               }
@@ -178,7 +166,7 @@ export async function renderLeaves(ctx) {
                   end_date: endInput.value || startInput.value,
                   reason: reasonInput.value,
                   contact_during_leave: contactInput.value,
-                  substitute_employee_id: Number(substituteSelect.value),
+                  substitute_employee_id: Number(substituteSelect.value()),
                   shift_ids: selectedShiftIds(),
                   attachment_note: attachmentInput.value.trim() || undefined,
                 });

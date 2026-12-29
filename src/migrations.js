@@ -561,6 +561,10 @@ function ensurePayrollAdjustments(db) {
     frozen_at          TEXT
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_adjustments_month ON payroll_adjustments(employee_id, period_year, period_month)');
+  // Where a bonus came from: typed for one person, or a percentage of the
+  // month's gross given to everybody at once.
+  changed += ensureColumn(db, 'payroll_adjustments', 'source', "TEXT NOT NULL DEFAULT 'single'");
+  changed += ensureColumn(db, 'payroll_adjustments', 'percent', 'REAL');
   changed += ensureColumn(db, 'payroll_lines', 'incentive_amount', 'REAL');
   changed += ensureColumn(db, 'payroll_lines', 'insurance_amount', 'REAL');
   changed += ensureColumn(db, 'payroll_lines', 'adjustments_json', 'TEXT');
@@ -571,6 +575,137 @@ function ensurePayrollAdjustments(db) {
  * Insurance: a flat monthly amount per employee, kept as a setting because the
  * figure changes by law. Off until an admin turns it on.
  */
+/**
+ * Permissions: four hours a month per employee, renewed every month.
+ *
+ * The owner's rule: each person gets four hours of أذونات in a month and the
+ * balance starts again on the first of the next one - nothing carries over. The
+ * balance is counted from the month's own requests, so "renewal" needs no job.
+ * Past the four hours the setting decides: 'deduct' keeps the request and pays
+ * the minutes above the allowance as lateness, 'block' refuses it outright.
+ */
+/**
+ * A balance correction for one person, added on top of what the shift gives.
+ *
+ * The shift sets the entitlement for everybody on it; this is the exception for
+ * one employee - five extra days agreed with him, or days taken back. It is
+ * additive by design (it never overwrites the shift's number), it carries its
+ * reason, and it is written to the audit log with the value before and after.
+ */
+function ensureLeaveAdjustments(db) {
+  if (!hasTable(db, 'employees') || !hasTable(db, 'leave_types')) return false;
+  db.exec(`CREATE TABLE IF NOT EXISTS leave_adjustments (
+    id INTEGER PRIMARY KEY,
+    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    leave_type_id INTEGER NOT NULL REFERENCES leave_types(id),
+    shift_id INTEGER REFERENCES shifts(id),
+    year INTEGER NOT NULL,
+    days REAL NOT NULL,
+    reason TEXT NOT NULL,
+    created_by_user_id INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leave_adjustments_person ON leave_adjustments(employee_id, year)');
+  return true;
+}
+
+function ensurePermissionAllowance(db) {
+  let changed = 0;
+  changed += ensureColumn(db, 'permission_requests', 'covered_minutes', 'INTEGER');
+  changed += ensureSetting(db, 'permissions.monthly_minutes', 240);
+  // The owner's decision: past the four hours the request is refused outright.
+  // No deduction, no overrun; the balance comes back on the first of the month.
+  changed += ensureSetting(db, 'permissions.over_allowance', 'block');
+  return changed;
+}
+
+/**
+ * An advance paid out of the month's pay before the money is due.
+ *
+ * The owner's procedure: before a holiday he pays a share of the month's pay in
+ * cash, and the rest is paid at the usual time. The advance is a percentage of
+ * the month's gross, taken off the top; the month's deductions come out of what
+ * is left, so what is handed over on payday is (gross - advance) - deductions.
+ *
+ * It is recorded per person and per month, not per run: the advance is paid
+ * before the payroll is prepared, and a re-prepared run must find it again.
+ */
+/**
+ * The advance screen is a page like any other: an account only opens it when the
+ * page is granted. The accounts that already run payroll get it once, the same
+ * way the payroll page was handed out - and an admin who turns it off later
+ * stays off, because the marker makes this run once.
+ */
+export function grantAdvancesPage(db) {
+  if (getMeta(db, 'user_pages.advances_v1')) return 0;
+  if (!hasTable(db, 'user_pages')) return 0;
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT up.user_id FROM user_pages up
+       WHERE up.page_key = 'payroll'`,
+    )
+    .all();
+  const insert = db.prepare("INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, 'advances')");
+  const insertBulk = db.prepare("INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, 'bulk-incentives')");
+  let changed = 0;
+  for (const row of rows) {
+    insert.run(row.user_id);
+    insertBulk.run(row.user_id);
+    changed += 1;
+  }
+  setMeta(db, 'user_pages.advances_v1', new Date().toISOString());
+  return changed;
+}
+
+/** The bulk-bonus screen, handed to the same accounts the same way, once. */
+export function grantBulkIncentivesPage(db) {
+  if (getMeta(db, 'user_pages.bulk_incentives_v1')) return 0;
+  if (!hasTable(db, 'user_pages')) return 0;
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT up.user_id FROM user_pages up
+       WHERE up.page_key = 'payroll'`,
+    )
+    .all();
+  const insert = db.prepare("INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, 'bulk-incentives')");
+  let changed = 0;
+  for (const row of rows) {
+    insert.run(row.user_id);
+    changed += 1;
+  }
+  setMeta(db, 'user_pages.bulk_incentives_v1', new Date().toISOString());
+  return changed;
+}
+
+export function ensurePayrollAdvances(db) {
+  let changed = 0;
+  if (hasTable(db, 'payroll_advances')) return 0;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payroll_advances (
+      id                 INTEGER PRIMARY KEY,
+      company_id         INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      employee_id        INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      period_year        INTEGER NOT NULL,
+      period_month       INTEGER NOT NULL CHECK (period_month BETWEEN 1 AND 12),
+      percent            REAL NOT NULL,
+      base_amount        REAL NOT NULL,
+      amount             REAL NOT NULL,
+      paid_on            TEXT NOT NULL,
+      source             TEXT NOT NULL DEFAULT 'bulk',
+      note_ar            TEXT,
+      created_by_user_id INTEGER REFERENCES users(id),
+      created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (employee_id, period_year, period_month)
+    );
+    CREATE INDEX IF NOT EXISTS idx_payroll_advances_period ON payroll_advances(period_year, period_month);
+  `);
+  changed += 1;
+  changed += ensureColumn(db, 'payroll_lines', 'advance_amount', 'REAL');
+  changed += ensureColumn(db, 'payroll_lines', 'advance_paid_on', 'TEXT');
+  changed += ensureColumn(db, 'payroll_lines', 'payable_amount', 'REAL');
+  return changed;
+}
+
 function ensureInsuranceSettings(db) {
   let changed = 0;
   changed += ensureSetting(db, 'payroll.insurance_enabled', false);
@@ -1558,12 +1693,17 @@ export function applyMigrations(db) {
   summary.changes.kiosk = ensureKiosk(db);
   summary.changes.payrollAdjustments = ensurePayrollAdjustments(db);
   summary.changes.insurance = ensureInsuranceSettings(db);
+  summary.changes.permissionAllowance = ensurePermissionAllowance(db);
+  summary.changes.leaveAdjustments = ensureLeaveAdjustments(db);
   summary.changes.locationStatus = ensureLocationStatus(db);
   summary.changes.cancelledDay = ensureColumn(db, 'attendance_records', 'is_cancelled', 'INTEGER NOT NULL DEFAULT 0');
   summary.changes.cancelledReason = ensureColumn(db, 'attendance_records', 'cancel_reason', 'TEXT');
   summary.changes.multiShiftDay = ensureMultiShiftAttendance(db);
   summary.changes.generousRadius = widenDefaultRadius(db);
   summary.changes.loans = ensureLoanModule(db);
+  summary.changes.payrollAdvances = ensurePayrollAdvances(db);
+  summary.changes.advancesPage = grantAdvancesPage(db);
+  summary.changes.bulkIncentivesPage = grantBulkIncentivesPage(db);
   summary.changes.themeLight = resetThemeToLight(db);
   summary.changes.bootstrapOrg = ensureBootstrapOrg(db);
   summary.changes.schemaTables = ensureSchemaTables(db);
@@ -1594,6 +1734,62 @@ export function applyMigrations(db) {
   );
 
   summary.changes.shiftRates = backfillShiftRates(db);
+
+  // The department a shift is worked in. A person can work shift A in one
+  // department and shift B in another, so the department is set per shift next
+  // to its price; a shift with none falls back to the employee's own department.
+  summary.changes.shiftRateDepartment = ensureColumn(
+    db,
+    'employee_shift_rates',
+    'department_id',
+    'INTEGER REFERENCES departments(id)',
+  );
+  summary.changes.attendanceDepartment = ensureColumn(
+    db,
+    'attendance_records',
+    'department_id',
+    'INTEGER REFERENCES departments(id)',
+  );
+  summary.changes.attendanceDepartmentBackfill = backfillAttendanceDepartment(db);
+
+  // Punching from anywhere: the owner clears one person, the ring steps aside for
+  // him alone, and the record keeps the fact that the punch was taken outside.
+  summary.changes.locationExemption = ensureColumn(
+    db,
+    'employees',
+    'allow_any_location',
+    'INTEGER NOT NULL DEFAULT 0',
+  );
+  summary.changes.attendanceOutsideGeofence = ensureColumn(
+    db,
+    'attendance_records',
+    'outside_geofence',
+    'INTEGER NOT NULL DEFAULT 0',
+  );
+
+  // How the treasury pays this person: a bank transfer to the account on the
+  // record, or cash by hand. The account itself is the same column the bank file
+  // already reads - this only says whether the person is paid through it.
+  summary.changes.payMethod = ensureColumn(
+    db,
+    'employees',
+    'pay_method',
+    "TEXT NOT NULL DEFAULT 'bank'",
+  );
+
+  // Religion on the employee, a scope on the holiday. A religious holiday is a
+  // closed day for its own people and a normal working day for the rest, and a
+  // person with no religion keeps the national holidays only.
+  summary.changes.employeeReligion = ensureColumn(db, 'employees', 'religion', 'TEXT');
+  summary.changes.holidayScope = ensureColumn(
+    db,
+    'holidays',
+    'scope',
+    "TEXT NOT NULL DEFAULT 'all'",
+  );
+  summary.changes.holidayScopeBackfill = db
+    .prepare("UPDATE holidays SET scope = 'all' WHERE scope IS NULL OR scope = ''")
+    .run().changes;
 
   summary.changes.shifts = ensureShifts(db);
   summary.changes.shiftModel = ensureShiftModel(db);
@@ -1829,4 +2025,30 @@ function ensurePayrollReadIndexes(db) {
     db.exec('CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created ON approval_requests(status, created_at)');
   }
   return 1;
+}
+
+/**
+ * Every attendance record carries the department it was worked in.
+ *
+ * Rows written before the department sat on the record get it from the shift's
+ * own department for that employee, and fall back to his own department, which
+ * is exactly what the check-in path does today.
+ */
+function backfillAttendanceDepartment(db) {
+  if (!hasTable(db, 'attendance_records') || !hasTable(db, 'employee_shift_rates')) return 0;
+  if (getMeta(db, 'attendance.department_backfill_v1')) return 0;
+  const result = db
+    .prepare(
+      `UPDATE attendance_records
+          SET department_id = COALESCE(
+                (SELECT r.department_id FROM employee_shift_rates r
+                  WHERE r.employee_id = attendance_records.employee_id
+                    AND r.shift_id = attendance_records.shift_id),
+                (SELECT e.department_id FROM employees e WHERE e.id = attendance_records.employee_id))
+        WHERE department_id IS NULL`,
+    )
+    .run();
+  db.prepare('CREATE INDEX IF NOT EXISTS idx_attendance_department ON attendance_records(department_id)').run();
+  setMeta(db, 'attendance.department_backfill_v1', new Date().toISOString());
+  return Number(result.changes || 0);
 }

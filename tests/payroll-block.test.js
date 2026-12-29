@@ -154,6 +154,15 @@ async function main() {
     check('the run screen is told what is missing', detail.body.priceGaps?.count >= 1, detail.body.priceGaps);
     const gapLine = (detail.body.priceGaps?.lines || []).find((line) => line.employeeCode === (unpriced.code || unpriced.employee_code));
     check('the unpriced employee is named with their shift', Boolean(gapLine) && gapLine.shiftNames.length > 0, gapLine);
+    // A per-shift line with no price configured anywhere is a gap on its own, even
+    // in a month the person has no day in: otherwise a run prepared before any
+    // attendance exists would approve as a month of zeros and lock it.
+    const noPriceGap = (detail.body.priceGaps?.lines || []).find((line) => line.reason === 'no-price-configured');
+    check(
+      'a per-shift line with no price configured is named as such',
+      Boolean(noPriceGap) && noPriceGap.noPrice === true,
+      detail.body.priceGaps?.lines,
+    );
 
     const refused = await admin.post(`/api/payroll/runs/${runId}/approve`, {});
     check('approval is refused', refused.status === 409, refused.body);

@@ -276,11 +276,17 @@ export async function renderApprovalChains() {
                     ),
                     h('span', { class: 'hint' }, t('perm.ownerNote', 'المعتمد الأخير، مش بيتشال ولا بيتحرك')),
                   )
-                : h(
-                    'div',
-                    { class: 'hint', style: { marginBlockStart: '6px' } },
-                    t('perm.ownerMissing', 'السلسلة الحالية من غير خطوة صاحب العمل. أول ما تحفظ من هنا، خطوة صاحب العمل بتتضاف في الآخر ومش بتتشال تاني.'),
-                  ),
+                : type.key === 'permission'
+                  ? h(
+                      'div',
+                      { class: 'hint', style: { marginBlockStart: '6px' } },
+                      t('perm.permissionNoOwner', 'الأذونات بيقررها مدير الشفت لوحده، من غير خطوة صاحب العمل.'),
+                    )
+                  : h(
+                      'div',
+                      { class: 'hint', style: { marginBlockStart: '6px' } },
+                      t('perm.ownerMissing', 'السلسلة الحالية من غير خطوة صاحب العمل. أول ما تحفظ من هنا، خطوة صاحب العمل بتتضاف في الآخر ومش بتتشال تاني.'),
+                    ),
               h(
                 'div',
                 { style: { marginBlockStart: '12px' } },

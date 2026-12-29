@@ -10,6 +10,7 @@ import { all, get, run } from '../db.js';
 import { badRequest, conflict, notFound } from '../http.js';
 import { requirePerm } from './core.js';
 import { isRealDate } from '../time.js';
+import { HOLIDAY_SCOPES, normalizeScope } from '../holiday-scope.js';
 
 /** The Egyptian fixed-date national holidays. Certain dates, no moon involved. */
 export const FIXED_HOLIDAYS = [
@@ -59,7 +60,7 @@ export function registerHolidayRoutes(router) {
     const year = Number(ctx.query.get('year')) || null;
     const items = all(
       ctx.db,
-      `SELECT id, name_ar, name_en, holiday_date, is_recurring
+      `SELECT id, name_ar, name_en, holiday_date, is_recurring, scope
        FROM holidays ${year ? 'WHERE holiday_date LIKE ?' : ''}
        ORDER BY holiday_date`,
       year ? [`${year}-%`] : [],
@@ -69,6 +70,8 @@ export function registerHolidayRoutes(router) {
       nameEn: row.name_en,
       date: row.holiday_date,
       isRecurring: Boolean(row.is_recurring),
+      // Who the day belongs to: all / muslim / christian.
+      scope: normalizeScope(row.scope),
     }));
     return { items, count: items.length };
   });
@@ -81,19 +84,59 @@ export function registerHolidayRoutes(router) {
     const nameEn = String(body.name_en || nameAr).trim();
     if (!isRealDate(date)) throw badRequest('التاريخ لازم يكون بصيغة YYYY-MM-DD', { field: 'date' });
     if (!nameAr) throw badRequest('اسم العيد مطلوب', { field: 'name_ar' });
+    const requestedScope = body.scope === undefined ? 'all' : String(body.scope || '').trim();
+    if (!HOLIDAY_SCOPES.includes(requestedScope)) {
+      throw badRequest('نطاق العيد لازم يكون للكل أو للمسلمين أو للمسيحيين', { field: 'scope' });
+    }
+    const scope = requestedScope;
     const existing = get(ctx.db, 'SELECT id FROM holidays WHERE holiday_date = ?', [date]);
     if (existing) throw conflict('التاريخ ده مسجل عيد بالفعل', { field: 'date' });
     const inserted = run(
       ctx.db,
-      'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring) VALUES (?, ?, ?, ?, ?)',
-      [ctx.user.companyId, nameAr, nameEn, date, body.is_recurring ? 1 : 0],
+      'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring, scope) VALUES (?, ?, ?, ?, ?, ?)',
+      [ctx.user.companyId, nameAr, nameEn, date, body.is_recurring ? 1 : 0, scope],
     );
     logHoliday(ctx, 'holiday.create', inserted.lastInsertRowid, {
-      after: { name_ar: nameAr, name_en: nameEn, holiday_date: date, is_recurring: Boolean(body.is_recurring) },
+      after: {
+        name_ar: nameAr,
+        name_en: nameEn,
+        holiday_date: date,
+        is_recurring: Boolean(body.is_recurring),
+        scope,
+      },
       reason: body.reason ? String(body.reason).slice(0, 300) : null,
     });
     return {
-      holiday: { id: inserted.lastInsertRowid, nameAr, nameEn, date, isRecurring: Boolean(body.is_recurring) },
+      holiday: { id: inserted.lastInsertRowid, nameAr, nameEn, date, isRecurring: Boolean(body.is_recurring), scope },
+    };
+  });
+
+  /** Who the holiday belongs to. Moving it changes who gets the day off. */
+  router.patch('/api/holidays/:id', async (ctx) => {
+    requirePerm(ctx.user, 'holidays.manage');
+    const id = Number(ctx.params.id);
+    const row = get(ctx.db, 'SELECT * FROM holidays WHERE id = ?', [id]);
+    if (!row) throw notFound('العيد غير موجود');
+    const body = await ctx.body();
+    const scope = String(body.scope || '').trim();
+    if (!HOLIDAY_SCOPES.includes(scope)) {
+      throw badRequest('نطاق العيد لازم يكون للكل أو للمسلمين أو للمسيحيين', { field: 'scope' });
+    }
+    run(ctx.db, 'UPDATE holidays SET scope = ? WHERE id = ?', [scope, id]);
+    logHoliday(ctx, 'holiday.scope', id, {
+      before: { scope: normalizeScope(row.scope) },
+      after: { scope },
+      reason: body.reason ? String(body.reason).slice(0, 300) : null,
+    });
+    return {
+      holiday: {
+        id: row.id,
+        nameAr: row.name_ar,
+        nameEn: row.name_en,
+        date: row.holiday_date,
+        isRecurring: Boolean(row.is_recurring),
+        scope,
+      },
     };
   });
 
@@ -108,6 +151,7 @@ export function registerHolidayRoutes(router) {
         name_en: row.name_en,
         holiday_date: row.holiday_date,
         is_recurring: Boolean(row.is_recurring),
+        scope: normalizeScope(row.scope),
       },
       reason: ctx.query?.get?.('reason') || null,
     });
@@ -129,7 +173,7 @@ export function registerHolidayRoutes(router) {
       if (existing) continue;
       run(
         ctx.db,
-        'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring) VALUES (?, ?, ?, ?, 1)',
+        "INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring, scope) VALUES (?, ?, ?, ?, 1, 'all')",
         [ctx.user.companyId, holiday.nameAr, holiday.nameEn, date],
       );
       added += 1;

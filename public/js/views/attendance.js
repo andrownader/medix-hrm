@@ -264,11 +264,11 @@ export async function renderMyAttendance(ctx) {
     body: table({
       columns: [
         { label: t('common.date'), render: (r) => i18n.fmtDate(r.workDate) },
-        { label: t('att.checkIn'), render: (r) => i18n.fmtTime(r.checkInAt) },
+        { label: t('att.checkIn'), render: (r) => h('div', {}, i18n.fmtTime(r.checkInAt), r.outsideGeofence ? h('div', {}, h('span', { class: 'badge orange', style: { marginBlockStart: '4px' } }, t('att.outsideRing'))) : null) },
         { label: t('att.checkOut'), render: (r) => i18n.fmtTime(r.checkOutAt) },
         { label: t('att.worked'), align: 'end', render: (r) => i18n.fmtDuration(r.workedMinutes) },
         { label: t('att.late'), align: 'end', render: (r) => `${i18n.fmtNumber(r.lateMinutes)}` },
-        { label: t('common.status'), render: (r) => statusBadge(r.status) },
+        { label: t('common.status'), render: (r) => statusBadge(r.isCancelled ? 'cancelled' : r.status) },
         { label: t('att.approvalStatus'), render: (r) => statusBadge(r.approvalStatus) },
       ],
       rows: history.rows,
@@ -406,6 +406,16 @@ export async function renderAttendanceRecords(ctx) {
       }),
     );
 
+    // A person who opens this screen in a new month sees an empty list and reads
+    // it as "he has no days". So the period is always written out, and while it is
+    // still the default the screen says it is showing the current month only.
+    const isDefaultPeriod = state.from === monthStart() && state.to === todayString();
+    const periodNote = h(
+      'div',
+      { class: 'hint', style: { marginBlockEnd: '10px' } },
+      [isDefaultPeriod ? t('att.defaultPeriod') : '', t('att.exportWhere')].filter(Boolean).join(' '),
+    );
+
     const rows = data.rows.map((row) =>
       h(
         'tr',
@@ -425,11 +435,20 @@ export async function renderAttendanceRecords(ctx) {
           ),
         ),
         h('td', {}, i18n.fmtDate(row.workDate)),
-        h('td', { class: 'num' }, i18n.fmtTime(row.checkInAt)),
+        h(
+          'td',
+          { class: 'num' },
+          i18n.fmtTime(row.checkInAt),
+          // A punch taken outside the branch ring says so here, so nobody has to
+          // open the record to find out why it looks odd.
+          row.outsideGeofence
+            ? h('div', {}, h('span', { class: 'badge orange', style: { marginBlockStart: '4px' } }, t('att.outsideRing')))
+            : null,
+        ),
         h('td', { class: 'num' }, i18n.fmtTime(row.checkOutAt)),
         h('td', { class: 'num' }, i18n.fmtDuration(row.workedMinutes)),
         h('td', { class: 'num' }, i18n.fmtNumber(row.lateMinutes)),
-        h('td', {}, statusBadge(row.status)),
+        h('td', {}, statusBadge(row.isCancelled ? 'cancelled' : row.status)),
         h('td', {}, statusBadge(row.approvalStatus)),
       ),
     );
@@ -467,6 +486,11 @@ export async function renderAttendanceRecords(ctx) {
     const chips = h(
       'div',
       { class: 'chip-row', style: { marginBlockEnd: '14px' } },
+      h(
+        'span',
+        { class: 'chip' },
+        `${t('att.period')}: ${i18n.fmtDate(state.from)} — ${i18n.fmtDate(state.to)}`,
+      ),
       h('span', { class: 'chip' }, `${t('status.present')}: ${i18n.fmtNumber(summary.present)}`),
       h('span', { class: 'chip' }, `${t('status.late')}: ${i18n.fmtNumber(summary.late)}`),
       h('span', { class: 'chip' }, `${t('status.absent')}: ${i18n.fmtNumber(summary.absent)}`),
@@ -485,7 +509,7 @@ export async function renderAttendanceRecords(ctx) {
       },
     });
 
-    const cardEl = h('div', { class: 'card' }, h('div', { class: 'card-body' }, filters, chips, tableEl), pager);
+    const cardEl = h('div', { class: 'card' }, h('div', { class: 'card-body' }, filters, periodNote, chips, tableEl), pager);
     clear(container).append(cardEl);
   }
 

@@ -7,7 +7,7 @@
  */
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, field, input, select, toast, emptyState } from '../ui.js';
+import { h, card, pageHead, table, field, input, select, toast, emptyState, employeePicker } from '../ui.js';
 const t = (key, fallback) => i18n.t(key, fallback);
 
 export async function renderDeductions(ctx) {
@@ -22,13 +22,17 @@ export async function renderDeductions(ctx) {
   const data = await api.deductions(year, month);
   const employees = (await api.employees({ limit: 200, pageSize: 200 })).items || [];
 
-  const employeeSelect = select({
+  // Fifty people in a dropdown is a scroll; the search box narrows it by name
+  // or code, the same way the employee directory does.
+  const employeePickerBox = employeePicker({
     options: [
       { value: '', label: t('ded.pickEmployee', 'اختار الموظف') },
       ...employees.map((row) => ({ value: String(row.id), label: `${row.code} · ${i18n.pick(row, 'name')}` })),
     ],
     value: '',
+    searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
   });
+  const employeeSelect = employeePickerBox;
   const amount = input({ type: 'number', min: 1, step: '1', placeholder: '200' });
   // A penalty from the catalogue names the kind and the amount; the server
   // still enforces its ceiling, so the browser is only a convenience here.
@@ -79,7 +83,7 @@ export async function renderDeductions(ctx) {
         try {
           await api.createDeduction({
             penalty_id: penaltySelect.value ? Number(penaltySelect.value) : undefined,
-            employee_id: Number(employeeSelect.value),
+            employee_id: Number(employeeSelect.value()),
             kind: kind.value,
             amount: kind.value === 'fixed' ? Number(amount.value) : 0,
             reason_ar: reason.value,
@@ -104,7 +108,7 @@ export async function renderDeductions(ctx) {
     body: h(
       'div',
       { class: 'grid', style: { gap: '10px' } },
-      field(t('ded.employee', 'الموظف'), employeeSelect),
+      field(t('ded.employee', 'الموظف'), employeePickerBox.wrap),
       field(t('ded.kind', 'نوع الخصم'), kind, kindHint),
       h('div', { class: 'field-row' }, field(t('ded.amount', 'المبلغ'), amount), field(t('ded.reason', 'السبب'), reason)),
       h('div', { class: 'toolbar' }, submit),

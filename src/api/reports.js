@@ -1,10 +1,13 @@
-import { all, get, getSetting, companyTimezone } from '../db.js';
+import { all, get, getSetting, run, companyTimezone } from '../db.js';
 import { badRequest, forbidden } from '../http.js';
 import { requirePerm, scopeFor } from './core.js';
 import { addDays, eachDate, localParts, rangeProblem, toDateString, weekdayOf } from '../time.js';
 import { buildXlsx } from '../xlsx.js';
+import { buildReportPdf, reportPdfFileName } from '../report-pdf.js';
 import { can } from '../auth.js';
 import { csvEscape } from '../csv.js';
+import { DICT } from '../../public/js/dict.js';
+import { scopeMatches } from '../holiday-scope.js';
 
 /**
  * One report engine, many report types. Every type returns the same envelope:
@@ -25,6 +28,10 @@ const PAYROLL_VIEW_ROLES = new Set(['super_admin', 'finance_manager']);
 const PAYROLL_COLUMNS = [
   { key: 'employeeCode', width: 10, labelAr: 'الكود', labelEn: 'Code' },
   { key: 'employee', width: 20, labelAr: 'الموظف', labelEn: 'Employee' },
+  // The department the money was earned in. A person can work shift A in one
+  // department and shift B in another, so this column lists what the run
+  // actually paid for, not just his home department.
+  { key: 'department', width: 16, labelAr: 'القسم', labelEn: 'Department' },
   { key: 'basis', width: 10, labelAr: 'أساس الأجر', labelEn: 'Basis' },
   { key: 'price', width: 12, labelAr: 'سعر الشيفت / الشهر', labelEn: 'Shift / month price', type: 'number' },
   { key: 'paidShifts', width: 9, labelAr: 'شيفتات مدفوعة', labelEn: 'Paid shifts', type: 'number' },
@@ -142,18 +149,23 @@ function scopeFilters(ctx, alias = 'e') {
   const scope = scopeFor(ctx.db, ctx.user);
   if (scope.selfOnly) {
     requirePerm(ctx.user, 'reports.view_self');
-    return { clause: ` AND ar.employee_id = ?`, params: [scope.employeeId] };
+    return { clause: ` AND ar.employee_id = ?`, people: ` AND ${alias}.id = ?`, params: [scope.employeeId] };
   }
   if (scope.departmentIds) {
     requirePerm(ctx.user, 'reports.view_department');
     if (!scope.departmentIds.length) throw forbidden();
+    // A person who works a shift in another department belongs to that
+    // department's reports: the record's own department decides, and the
+    // employee's own is only the fallback.
     return {
-      clause: ` AND ${alias}.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`,
+      clause: ` AND COALESCE(ar.department_id, ${alias}.department_id) IN (${scope.departmentIds.map(() => '?').join(',')})`,
+      // For a list of people, where there is no attendance record to read.
+      people: ` AND ${alias}.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`,
       params: scope.departmentIds,
     };
   }
   requirePerm(ctx.user, 'reports.view_all');
-  return { clause: '', params: [] };
+  return { clause: '', people: '', params: [] };
 }
 
 function extraFilters(ctx) {
@@ -207,6 +219,14 @@ function buildPayrollReport(ctx) {
     throw badRequest('year and month are required');
   }
   const period = `${year}-${String(month).padStart(2, '0')}`;
+  // How the money leaves the treasury: one sheet for the bank transfers, one for
+  // the people paid in cash, and one that has both. Empty means everybody.
+  const payMethod = String(ctx.query.get('pay_method') || '').trim();
+  if (payMethod && !['bank', 'manual'].includes(payMethod)) {
+    throw badRequest('طريقة القبض لازم تكون bank أو manual', { field: 'pay_method' });
+  }
+  const payMethodLabelAr = payMethod === 'bank' ? 'البنك' : payMethod === 'manual' ? 'مانيوال (كاش)' : 'البنك والمانيوال';
+  const payMethodLabelEn = payMethod === 'bank' ? 'Bank' : payMethod === 'manual' ? 'Manual (cash)' : 'Bank and manual';
   const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
   if (!runRow) {
     return {
@@ -222,19 +242,52 @@ function buildPayrollReport(ctx) {
         to: period,
         runId: null,
         status: null,
+        payMethod: payMethod || null,
+        payMethodLabelAr,
+        payMethodLabelEn,
         noteAr: `مفيش كشف مرتبات للشهر ${period}. جهّزه الأول من «الرواتب» وبعدين ارجع للتقرير.`,
         noteEn: `No payroll run for ${period}. Prepare it in Payroll first.`,
       },
       rowCount: 0,
     };
   }
-  const lines = all(ctx.db, 'SELECT * FROM payroll_lines WHERE run_id = ? ORDER BY employee_code', [runRow.id]);
+  const allLines = all(ctx.db, 'SELECT * FROM payroll_lines WHERE run_id = ? ORDER BY employee_code', [runRow.id]);
+  const methodOf = new Map(
+    all(ctx.db, "SELECT id, CASE WHEN pay_method = 'manual' THEN 'manual' ELSE 'bank' END AS method FROM employees").map(
+      (row) => [Number(row.id), row.method],
+    ),
+  );
+  const lines = payMethod
+    ? allLines.filter((line) => (methodOf.get(Number(line.employee_id)) || 'bank') === payMethod)
+    : allLines;
+  const departmentNames = new Map(
+    all(ctx.db, 'SELECT id, name_ar FROM departments').map((row) => [Number(row.id), row.name_ar]),
+  );
+  const homeDepartments = new Map(
+    all(ctx.db, 'SELECT id, department_id FROM employees').map((row) => [Number(row.id), Number(row.department_id)]),
+  );
   const rows = lines.map((line) => {
     const snapshot = line.snapshot_json ? JSON.parse(line.snapshot_json) : {};
     const adjustments = line.adjustments_json ? JSON.parse(line.adjustments_json) : {};
     return {
       employeeCode: line.employee_code,
       employee: `${line.employee_name_ar || ''}`.trim() || line.employee_name_en || '',
+      payMethod: methodOf.get(Number(line.employee_id)) || 'bank',
+      // Which departments this line's money was earned in, from the run's own
+      // snapshot; his home department when the snapshot predates the split.
+      department: (() => {
+        const buckets = snapshot.breakdown?.shiftBreakdown || snapshot.shiftBreakdown || [];
+        const names = [...new Set(
+          buckets
+            .map((bucket) => Number(bucket.departmentId))
+            .filter(Boolean)
+            .map((id) => departmentNames.get(id))
+            .filter(Boolean),
+        )];
+        if (names.length) return names.join(' · ');
+        const home = homeDepartments.get(Number(line.employee_id));
+        return home ? departmentNames.get(home) || '' : '';
+      })(),
       basis: line.pay_basis === 'monthly' ? 'شهري' : 'بالشيفت',
       price: numberOrNull(line.pay_basis === 'monthly' ? (line.monthly_salary ?? snapshot.breakdown?.monthlySalary) : line.shift_rate),
       paidShifts: numberOrNull(line.paid_shifts),
@@ -305,6 +358,9 @@ function buildPayrollReport(ctx) {
       to: period,
       runId: runRow.id,
       status: runRow.status,
+      payMethod: payMethod || null,
+      payMethodLabelAr,
+      payMethodLabelEn,
       noteAr: runRow.status === 'draft' ? 'الكشف لسه مسودة، مش معتمد.' : null,
       noteEn: runRow.status === 'draft' ? 'This run is still a draft.' : null,
     },
@@ -322,7 +378,7 @@ export function buildReport(ctx, type) {
   const params = [from, to, ...scope.params, ...extra.params];
 
   const baseSelect = `
-    SELECT ar.*, e.employee_code, e.department_id, e.branch_id,
+    SELECT ar.*, e.employee_code, e.department_id, e.branch_id, e.religion,
            e.first_name_ar || ' ' || e.last_name_ar AS name_ar,
            e.first_name_en || ' ' || e.last_name_en AS name_en,
            d.name_ar AS department_ar, d.name_en AS department_en,
@@ -330,19 +386,24 @@ export function buildReport(ctx, type) {
            sh.name_ar AS shift_ar, sh.name_en AS shift_en
     FROM attendance_records ar
     JOIN employees e ON e.id = ar.employee_id
-    JOIN departments d ON d.id = e.department_id
+    JOIN departments d ON d.id = COALESCE(ar.department_id, e.department_id)
     JOIN branches b ON b.id = e.branch_id
     LEFT JOIN shifts sh ON sh.id = COALESCE(ar.shift_id, e.shift_id)
   `;
 
   if (type === 'daily' || type === 'late') {
     const extraWhere = type === 'late' ? ' AND ar.late_minutes > 0' : '';
-    // A public holiday is not an absence, so the daily summary must not count it.
-    const holidaySet = new Set(
-      all(ctx.db, 'SELECT holiday_date FROM holidays WHERE holiday_date BETWEEN ? AND ?', [from, to]).map(
-        (row) => row.holiday_date,
+    // A public holiday is not an absence for the people whose holiday it is, so
+    // the daily summary asks per row instead of counting the day for everyone.
+    const holidayScopes = new Map(
+      all(ctx.db, 'SELECT holiday_date, scope FROM holidays WHERE holiday_date BETWEEN ? AND ?', [from, to]).map(
+        (row) => [row.holiday_date, row.scope],
       ),
     );
+    const closedFor = (religion, date) => {
+      const scope = holidayScopes.get(date);
+      return scope === undefined ? false : scopeMatches(scope, religion);
+    };
     const rows = all(
       ctx.db,
       `${baseSelect} WHERE ${where}${extraWhere} ORDER BY ar.work_date DESC, e.employee_code LIMIT 3000`,
@@ -370,16 +431,24 @@ export function buildReport(ctx, type) {
       overtimeMinutes: Number(r.overtime_minutes),
       status: r.status,
       approvalStatus: r.approval_status,
+      // Kept off the printed sheet but needed to decide if the day was a holiday
+      // for this person.
+      _closed: closedFor(r.religion, r.work_date),
     }));
 
     const summary = summarise(rows, [
       ['السجلات', 'Records', rows.length],
       ['الحضور', 'Present', rows.filter((r) => ['present', 'late', 'remote'].includes(r.status)).length],
       ['التأخير', 'Late', rows.filter((r) => r.lateMinutes > 0).length],
-      ['الغياب', 'Absent', rows.filter((r) => r.status === 'absent' && !holidaySet.has(r.workDate)).length],
+      ['الغياب', 'Absent', rows.filter((r) => r.status === 'absent' && !r._closed).length],
       ['إجمالي دقائق التأخير', 'Total late minutes', rows.reduce((s, r) => s + r.lateMinutes, 0)],
     ]);
-    return envelope(type, rows, summary, { from, to });
+    return envelope(
+      type,
+      rows.map(({ _closed, ...rest }) => rest),
+      summary,
+      { from, to },
+    );
   }
 
   if (type === 'monthly') {
@@ -392,7 +461,10 @@ export function buildReport(ctx, type) {
               SUM(CASE WHEN ar.status IN ('present','late','remote') THEN 1 ELSE 0 END) AS present,
               SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
               SUM(CASE WHEN ar.status = 'absent'
-                        AND ar.work_date NOT IN (SELECT holiday_date FROM holidays)
+                        AND ar.work_date NOT IN (
+                          SELECT h.holiday_date FROM holidays h
+                          WHERE h.scope = 'all' OR h.scope = COALESCE(e.religion, '')
+                        )
                         THEN 1 ELSE 0 END) AS absent,
               SUM(ar.late_minutes) AS late_minutes,
               SUM(ar.overtime_minutes) AS overtime_minutes,
@@ -430,18 +502,18 @@ export function buildReport(ctx, type) {
 
   if (type === 'absence') {
     const working = getSetting(ctx.db, 'work.working_days', [0, 1, 2, 3, 4]).map(Number);
-    const holidays = new Set(
-      all(ctx.db, 'SELECT holiday_date FROM holidays WHERE holiday_date BETWEEN ? AND ?', [from, to]).map(
-        (h) => h.holiday_date,
+    const holidayScopes = new Map(
+      all(ctx.db, 'SELECT holiday_date, scope FROM holidays WHERE holiday_date BETWEEN ? AND ?', [from, to]).map(
+        (h) => [h.holiday_date, h.scope],
       ),
     );
     const employees = all(
       ctx.db,
       `SELECT e.id, e.employee_code, e.first_name_ar || ' ' || e.last_name_ar AS name_ar,
-              e.first_name_en || ' ' || e.last_name_en AS name_en,
+              e.first_name_en || ' ' || e.last_name_en AS name_en, e.religion,
               d.name_ar AS department_ar, d.name_en AS department_en
        FROM employees e JOIN departments d ON d.id = e.department_id
-       WHERE e.archived_at IS NULL ${scope.clause.replace('ar.employee_id', 'e.id').replace(' AND e.department_id', ' AND e.department_id')}
+       WHERE e.archived_at IS NULL ${scope.people}
        ${ctx.query.get('department_id') ? ' AND e.department_id = ?' : ''}
        ${ctx.query.get('employee_id') ? ' AND e.id = ?' : ''}
        LIMIT 500`,
@@ -460,8 +532,10 @@ export function buildReport(ctx, type) {
     const rows = [];
     for (const date of eachDate(from, to)) {
       if (!working.includes(weekdayOf(date))) continue;
-      if (holidays.has(date)) continue;
+      const dayScope = holidayScopes.get(date);
       for (const emp of employees) {
+        // A holiday closes the day for its own people only.
+        if (dayScope !== undefined && scopeMatches(dayScope, emp.religion)) continue;
         if (existing.has(`${emp.id}|${date}`)) continue;
         rows.push({
           workDate: date,
@@ -494,12 +568,15 @@ export function buildReport(ctx, type) {
               e.first_name_en || ' ' || e.last_name_en AS name_en,
               d.name_ar AS department_ar, d.name_en AS department_en,
               lt.name_ar AS type_ar, lt.name_en AS type_en,
-              lb.entitled_days, lb.used_days, lb.carried_over
+              lb.entitled_days + COALESCE((SELECT SUM(la.days) FROM leave_adjustments la
+                WHERE la.employee_id = lb.employee_id AND la.leave_type_id = lb.leave_type_id AND la.year = lb.year
+                  AND (la.shift_id IS NULL OR la.shift_id = lb.shift_id)), 0) AS entitled_days,
+              lb.used_days, lb.carried_over
        FROM leave_balances lb
        JOIN employees e ON e.id = lb.employee_id
        JOIN departments d ON d.id = e.department_id
        JOIN leave_types lt ON lt.id = lb.leave_type_id
-       WHERE lb.year = ? AND e.archived_at IS NULL ${scope.clause.replace('ar.employee_id', 'e.id').replace(' AND e.department_id', ' AND e.department_id')}
+       WHERE lb.year = ? AND e.archived_at IS NULL ${scope.people}
        ORDER BY e.employee_code, lt.id LIMIT 2000`,
       [year, ...(scope.params || [])],
     ).map((r) => ({
@@ -540,12 +617,18 @@ export function buildReport(ctx, type) {
             SUM(CASE WHEN ar.status = 'absent' THEN 1 ELSE 0 END) AS absent,
             SUM(ar.late_minutes) AS late_minutes
      FROM ${type === 'department' ? 'departments d' : 'branches b'}
-     LEFT JOIN employees e ON e.${type === 'department' ? 'department_id' : 'branch_id'} = ${groupCol}.id
-       ${own ? `AND e.department_id IN (${marks})` : ''}
-     LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date BETWEEN ? AND ?
+     LEFT JOIN (
+       -- A day counts in the department it was worked in, which can differ from
+       -- the employee's own.
+       SELECT ar.*, COALESCE(ar.department_id, e.department_id) AS worked_department_id,
+              e.branch_id AS home_branch_id
+       FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
+       WHERE ar.work_date BETWEEN ? AND ?
+         ${own ? `AND e.department_id IN (${marks})` : ''}
+     ) ar ON ${type === 'department' ? 'ar.worked_department_id = d.id' : 'ar.home_branch_id = b.id'}
      ${own && type === 'department' ? `WHERE d.id IN (${marks})` : ''}
      GROUP BY ${groupCol}.id ORDER BY ${groupCol}.id`,
-    [...(own || []), ...(own || []), from, to, ...(own && type === 'department' ? own : [])],
+    [...(own || []), from, to, ...(own || []), ...(own && type === 'department' ? own : [])],
   ).map((r) => {
     const records = Number(r.records || 0);
     const present = Number(r.present || 0);
@@ -602,13 +685,179 @@ export function toCsv(report) {
   return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
 }
 
+function arLabel(key, fallback) {
+  const entry = DICT[key];
+  return entry ? entry[0] : fallback || key;
+}
+
+/** Who is printing, in his own name: the employee behind the account, else the login. */
+function printerName(db, user) {
+  const employee = user.employeeId
+    ? get(db, 'SELECT first_name_ar, last_name_ar FROM employees WHERE id = ?', [user.employeeId])
+    : null;
+  const full = employee ? `${employee.first_name_ar || ''} ${employee.last_name_ar || ''}`.trim() : '';
+  if (full) return full;
+  const row = get(db, 'SELECT username, email FROM users WHERE id = ?', [user.id]);
+  return row?.username || row?.email || '';
+}
+
+function printedAt() {
+  const stamp = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Africa/Cairo',
+  }).format(new Date());
+  return stamp;
+}
+
 export function registerReportRoutes(router) {
+  /**
+   * The people a report can be narrowed to.
+   *
+   * The reports screen has to offer one employee, and an HR clerk who may read
+   * reports does not necessarily hold employees.manage, so the list follows the
+   * report's own scope instead of the employee module: himself, his departments,
+   * or everyone.
+   */
+  router.get('/api/reports/employees', (ctx) => {
+    const scope = scopeFor(ctx.db, ctx.user);
+    let where = '';
+    const params = [];
+    if (scope.selfOnly) {
+      requirePerm(ctx.user, 'reports.view_self');
+      where = ' AND e.id = ?';
+      params.push(scope.employeeId);
+    } else if (scope.departmentIds) {
+      requirePerm(ctx.user, 'reports.view_department');
+      if (!scope.departmentIds.length) throw forbidden();
+      where = ` AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`;
+      params.push(...scope.departmentIds);
+    } else {
+      requirePerm(ctx.user, 'reports.view_all');
+    }
+    const items = all(
+      ctx.db,
+      `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar,
+              e.first_name_en, e.last_name_en, e.archived_at
+         FROM employees e
+        WHERE 1 = 1${where}
+        ORDER BY e.archived_at IS NOT NULL, e.employee_code`,
+      params,
+    ).map((row) => ({
+      id: row.id,
+      code: row.employee_code,
+      nameAr: `${row.first_name_ar || ''} ${row.last_name_ar || ''}`.trim(),
+      nameEn: `${row.first_name_en || ''} ${row.last_name_en || ''}`.trim(),
+      archived: Boolean(row.archived_at),
+    }));
+    return { items };
+  });
+
+  /**
+   * The same report as a printed sheet.
+   *
+   * The rows come from buildReport, so the PDF, the Excel file and the screen
+   * carry one set of numbers. The header block names the employee when the
+   * report is narrowed to one person, because a printed sheet with no name on it
+   * is a sheet nobody can file.
+   */
+  router.get('/api/reports/:type/export.pdf', (ctx) => {
+    const report = buildReport(ctx, ctx.params.type);
+    const company = get(ctx.db, 'SELECT name_ar FROM companies ORDER BY id LIMIT 1');
+    const employeeId = ctx.query.get('employee_id');
+    const employee = employeeId
+      ? get(
+          ctx.db,
+          'SELECT id, employee_code, first_name_ar, last_name_ar FROM employees WHERE id = ?',
+          [Number(employeeId)],
+        )
+      : null;
+    const departmentId = ctx.query.get('department_id');
+    const department = departmentId
+      ? get(ctx.db, 'SELECT name_ar FROM departments WHERE id = ?', [Number(departmentId)])
+      : null;
+    const branchId = ctx.query.get('branch_id');
+    const branch = branchId
+      ? get(ctx.db, 'SELECT name_ar FROM branches WHERE id = ?', [Number(branchId)])
+      : null;
+
+    const period = report.meta?.year
+      ? `${report.meta.year}-${String(report.meta.month || '').padStart(2, '0')}`
+      : `${report.meta?.from || ''} — ${report.meta?.to || ''}`;
+    const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+    const subjectPeriod = report.meta?.year
+      ? `${MONTHS_AR[Number(report.meta.month) - 1] || ''} ${report.meta.year}`.trim()
+      : `${report.meta?.from || ''} — ${report.meta?.to || ''}`;
+    const subject = [
+      {
+        label: arLabel('common.employee', 'الموظف'),
+        value: employee
+          ? `${employee.first_name_ar || ''} ${employee.last_name_ar || ''}`.trim()
+          : arLabel('rep.allEmployees', 'كل الموظفين'),
+      },
+      { label: arLabel('pay.period', 'الفترة'), value: subjectPeriod },
+      employee ? { label: arLabel('login.code', 'الكود'), value: employee.employee_code } : null,
+      department ? { label: arLabel('common.department', 'القسم'), value: department.name_ar } : null,
+      branch ? { label: arLabel('common.branch', 'الفرع'), value: branch.name_ar } : null,
+      report.meta?.payMethod
+        ? { label: arLabel('rep.payMethod', 'طريقة القبض'), value: report.meta.payMethodLabelAr }
+        : null,
+    ].filter(Boolean);
+
+    const buffer = buildReportPdf(report, {
+      title: report.meta?.payMethod
+        ? `${arLabel(`rep.${report.type}`, report.type)} — ${report.meta.payMethodLabelAr}`
+        : arLabel(`rep.${report.type}`, report.type),
+      // A payroll report reads by month, so the sheet says «نوفمبر 2026» rather
+      // than a period range; the module formats it from the report's own meta.
+      period: report.meta?.year ? undefined : period,
+      subject,
+      companyAr: company?.name_ar || '',
+      printedBy: printerName(ctx.db, ctx.user),
+      generatedAt: printedAt(),
+    });
+    const pageMatch = buffer.toString('latin1').match(/\/Type \/Pages \/Kids \[[^\]]*\] \/Count (\d+)/);
+
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'report.print', 'report', ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        report.type,
+        JSON.stringify({
+          type: report.type,
+          from: report.meta?.from || null,
+          to: report.meta?.to || null,
+          employeeCode: employee?.employee_code || null,
+          rows: report.rows?.length || 0,
+          pages: pageMatch ? Number(pageMatch[1]) : null,
+        }),
+        ctx.ip || null,
+      ],
+    );
+
+    const filename = reportPdfFileName(report, { suffix: employee?.employee_code || '' });
+    ctx.res.writeHead(200, {
+      'content-type': 'application/pdf',
+      'content-disposition': `attachment; filename="${filename}"`,
+      'content-length': buffer.length,
+      'cache-control': 'no-store',
+    });
+    ctx.res.end(buffer);
+    return undefined;
+  });
+
   router.get('/api/reports/:type', (ctx) => buildReport(ctx, ctx.params.type));
 
   router.get('/api/reports/:type/export.csv', (ctx) => {
     const report = buildReport(ctx, ctx.params.type);
     const csv = toCsv(report);
-    const filename = `hrm-${report.type}-${report.meta.from}_${report.meta.to}.csv`;
+    const filename = `hrm-${report.type}${report.meta?.payMethod ? `-${report.meta.payMethod}` : ''}-${report.meta.from}_${report.meta.to}.csv`;
     ctx.res.writeHead(200, {
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="${filename}"`,
@@ -623,7 +872,7 @@ export function registerReportRoutes(router) {
     const workbook = buildXlsx({
       sheetName: report.type === 'payroll' ? 'تقرير المرتبات' : report.type,
       title: report.type === 'payroll'
-        ? `كشف مرتبات ${report.meta.from}`
+        ? `كشف مرتبات ${report.meta.from}${report.meta?.payMethod ? ` — ${report.meta.payMethodLabelAr}` : ''}`
         : `${report.type} ${report.meta.from} — ${report.meta.to}`,
       columns: report.columns,
       rows: report.rows,

@@ -15,6 +15,8 @@ const t = (key, fallback) => i18n.t(key, fallback);
  */
 
 const GENDERS = ['male', 'female'];
+// Which religious holidays are this person's. Empty keeps the national ones only.
+const RELIGIONS = ['muslim', 'christian'];
 const CONTRACTS = ['full_time', 'part_time', 'contract', 'intern'];
 const STATUSES = ['active', 'probation', 'on_leave', 'suspended'];
 
@@ -73,6 +75,10 @@ export async function renderEmployeeForm(ctx) {
   const phone = input({ type: 'tel', value: v.phone || '' });
   const nationalId = input({ value: v.nationalId || '', placeholder: t('emp.nationalIdHint', '١٤ رقم') });
   const birthDate = input({ type: 'date', value: v.birthDate || '' });
+  const religion = select({
+    options: [{ value: '', label: t('emp.religionNone', 'فاضية') }, ...optionsFor(RELIGIONS, 'emp.religion')],
+    value: v.religion || '',
+  });
   const gender = select({
     options: [{ value: '', label: t('emp.notSet') }, ...optionsFor(GENDERS, 'emp.gender')],
     value: v.gender || '',
@@ -119,22 +125,63 @@ export async function renderEmployeeForm(ctx) {
     ],
     value: 'per_shift',
   });
+  // How the treasury pays this person. Bank opens the account field; manual
+  // means cash, and keeps him out of the transfer file.
+  const payMethod = select({
+    options: [
+      { value: 'bank', label: t('emp.payMethod.bank', 'بنك') },
+      { value: 'manual', label: t('emp.payMethod.manual', 'مانيوال (كاش)') },
+    ],
+    value: v.payMethod === 'manual' ? 'manual' : 'bank',
+  });
+  // The account number only: the owner asked for no bank name and no branch.
+  const bankAccount = input({
+    value: v.bankAccount || '',
+    inputmode: 'numeric',
+    placeholder: t('emp.bankAccount', 'رقم الحساب / IBAN'),
+  });
+  const bankFields = h(
+    'div',
+    { class: 'grid', style: { gap: '12px' } },
+    field(t('emp.bankAccount', 'رقم الحساب / IBAN'), bankAccount),
+  );
+  const syncPayMethod = () => {
+    bankFields.style.display = payMethod.value === 'bank' ? '' : 'none';
+  };
+  payMethod.addEventListener('change', syncPayMethod);
+  syncPayMethod();
   const monthlySalary = input({ type: 'number', min: 0, step: '0.01' });
   const monthlyWrap = field(t('emp.monthlySalary'), monthlySalary, t('emp.monthlySalaryHint'));
   const shiftRows = shifts.map((shift) => {
     const box = h('input', { type: 'checkbox' });
     const price = input({ type: 'number', min: 0, step: '0.01', placeholder: t('emp.shiftRate') });
-    price.disabled = true;
-    box.addEventListener('change', () => {
-      price.disabled = !box.checked || basis.value === 'monthly';
+    // The department this shift is worked in. A person can work shift A in one
+    // department and shift B in another, so it is chosen per shift; leaving it
+    // empty means his own department, which is what every screen already reads.
+    const department = select({
+      options: [
+        { value: '', label: t('emp.deptSame', 'قسم الموظف') },
+        ...(ctx.meta?.departments || []).map((row) => ({ value: String(row.id), label: i18n.pick(row, 'name') })),
+      ],
+      value: '',
     });
+    price.disabled = true;
+    department.disabled = true;
+    const sync = () => {
+      const open = box.checked && basis.value !== 'monthly';
+      price.disabled = !open;
+      department.disabled = !open;
+    };
+    box.addEventListener('change', sync);
     return {
       shift,
       box,
       price,
+      department,
+      sync,
       wrap: h(
         'div',
-        { class: 'grid', style: { gridTemplateColumns: '1fr 140px', gap: '8px', alignItems: 'center' } },
+        { class: 'grid', style: { gridTemplateColumns: '1fr 130px 170px', gap: '8px', alignItems: 'center' } },
         h(
           'label',
           { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
@@ -142,6 +189,7 @@ export async function renderEmployeeForm(ctx) {
           h('span', {}, `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`),
         ),
         price,
+        department,
       ),
     };
   });
@@ -149,9 +197,7 @@ export async function renderEmployeeForm(ctx) {
   function paintPay() {
     const monthly = basis.value === 'monthly';
     monthlyWrap.hidden = !monthly;
-    for (const row of shiftRows) {
-      row.price.disabled = !row.box.checked || monthly;
-    }
+    for (const row of shiftRows) row.sync();
   }
   basis.addEventListener('change', paintPay);
   paintPay();
@@ -176,6 +222,9 @@ export async function renderEmployeeForm(ctx) {
         national_id: nationalId.value.trim(),
         birth_date: birthDate.value,
         gender: gender.value,
+        religion: religion.value || null,
+        pay_method: payMethod.value,
+        bank_account: payMethod.value === 'bank' ? bankAccount.value.trim() : '',
         address: address.value.trim(),
         emergency_contact_name: emergencyName.value.trim(),
         emergency_contact_phone: emergencyPhone.value.trim(),
@@ -222,15 +271,21 @@ export async function renderEmployeeForm(ctx) {
       // Prices need the shift memberships to exist first, so they go in one
       // follow-up call through the same validated path the card uses.
       const rates = {};
+      const shiftDepartments = {};
       if (basis.value !== 'monthly') {
         for (const row of shiftRows) {
-          if (!row.box.checked || row.price.value === '') continue;
-          rates[Number(row.shift.id)] = Number(row.price.value);
+          if (!row.box.checked) continue;
+          if (row.price.value !== '') rates[Number(row.shift.id)] = Number(row.price.value);
+          if (row.department.value !== '') shiftDepartments[Number(row.shift.id)] = Number(row.department.value);
         }
       }
-      if (Object.keys(rates).length) {
+      if (Object.keys(rates).length || Object.keys(shiftDepartments).length) {
         try {
-          await api.updateEmployee(created.id, { shift_ids: ticked, shift_rates: rates });
+          await api.updateEmployee(created.id, {
+            shift_ids: ticked,
+            ...(Object.keys(rates).length ? { shift_rates: rates } : {}),
+            ...(Object.keys(shiftDepartments).length ? { shift_departments: shiftDepartments } : {}),
+          });
         } catch (error) {
           toast(error.message, 'error', 6000);
         }
@@ -285,6 +340,7 @@ export async function renderEmployeeForm(ctx) {
         field(t('emp.nationalId'), nationalId),
         field(t('emp.birthDate'), birthDate),
         field(t('emp.gender'), gender),
+        field(t('emp.religion'), religion),
         field(t('emp.address'), address),
       ),
       h(
@@ -312,6 +368,49 @@ export async function renderEmployeeForm(ctx) {
     ),
   });
 
+  // The same switch that sits on the employee card, here too: whoever edits a
+  // record looks for it on this screen. Only a holder of
+  // attendance.exempt_location can flip it; everyone else sees the state.
+  const canExempt = permissions.includes('attendance.exempt_location');
+  const anyLocationBox = input({ type: 'checkbox' });
+  anyLocationBox.checked = Boolean(v.allowAnyLocation);
+  anyLocationBox.disabled = !canExempt;
+  anyLocationBox.addEventListener('change', async () => {
+    const wanted = anyLocationBox.checked;
+    anyLocationBox.disabled = true;
+    try {
+      await api.updateEmployee(id, { allow_any_location: wanted });
+      toast(wanted ? t('emp.anyLocationOn') : t('emp.anyLocationOff'), 'success');
+    } catch (error) {
+      anyLocationBox.checked = !wanted;
+      toast(error.message || t('err.generic'), 'error', 5000);
+    } finally {
+      anyLocationBox.disabled = !canExempt;
+    }
+  });
+  const locationCard = isNew
+    ? null
+    : card({
+        title: t('emp.anyLocation', 'يسجل حضور من أي مكان'),
+        sub: t(
+          'emp.anyLocationSub',
+          'لما تتشغّل، الموظف ده بس يقدر يسجل حضوره وانصرافه من بره نطاق الفرع، والتسجيل بيتعلّم في سجله.',
+        ),
+        body: h(
+          'div',
+          { class: 'grid', style: { gap: '8px' } },
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
+            anyLocationBox,
+            h('span', {}, t('emp.anyLocationBox', 'يسجل حضور وانصراف من أي مكان')),
+          ),
+          canExempt
+            ? null
+            : h('div', { class: 'hint' }, t('emp.anyLocationLocked', 'التغيير متاح لصاحب العمل أو الأدمن بس.')),
+        ),
+      });
+
   const payCard = isNew
     ? card({
         title: t('emp.pay'),
@@ -323,6 +422,10 @@ export async function renderEmployeeForm(ctx) {
           h('div', { class: 'hint' }, t('emp.shiftHint')),
           h('div', { class: 'grid', style: { gap: '6px' } }, shiftRows.map((row) => row.wrap)),
           h('div', { class: 'hint' }, t('emp.rateHint', 'سعر الشفت مطلوب عشان المرتب يتحسب')),
+          h('div', { class: 'grid', style: { gridTemplateColumns: '1fr 1fr', gap: '12px' } },
+            field(t('emp.payMethod', 'طريقة القبض'), payMethod)),
+          h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
+          bankFields,
         ),
       })
     : card({
@@ -356,6 +459,6 @@ export async function renderEmployeeForm(ctx) {
         ),
       ),
     }),
-    h('div', { class: 'grid', style: { gap: '16px' } }, identityCard, jobCard, payCard, h('div', { class: 'btn-row' }, saveButton), slipHolder),
+    h('div', { class: 'grid', style: { gap: '16px' } }, identityCard, jobCard, locationCard, payCard, h('div', { class: 'btn-row' }, saveButton), slipHolder),
   );
 }

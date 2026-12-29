@@ -213,12 +213,52 @@ export function registerApprovalRoutes(router) {
           next.setUTCMonth(next.getUTCMonth() + 1);
           return next.toISOString().slice(0, 7);
         })();
+        // The owner may change the amount or the months at his own step. When he
+        // does, the number the employee asked for stays on the request, so the
+        // finance and accounts steps see both figures instead of only the new one.
+        const corrections = all(
+          ctx.db,
+          `SELECT a.before_json, a.after_json, a.created_at, u.username, u.email, e.first_name_ar, e.last_name_ar
+           FROM audit_logs a
+           LEFT JOIN users u ON u.id = a.actor_user_id
+           LEFT JOIN employees e ON e.id = u.employee_id
+           WHERE a.action = 'loan.adjust' AND a.entity_type = 'loan' AND a.entity_id = ?
+           ORDER BY a.id`,
+          [String(loan.id)],
+        ).map((row) => {
+          let before = null;
+          let after = null;
+          try {
+            before = JSON.parse(row.before_json || 'null');
+          } catch {
+            before = null;
+          }
+          try {
+            after = JSON.parse(row.after_json || 'null');
+          } catch {
+            after = null;
+          }
+          return {
+            at: row.created_at,
+            by: [row.first_name_ar, row.last_name_ar].filter(Boolean).join(' ') || row.username || row.email || null,
+            fromAmount: before?.amount ?? null,
+            fromMonths: before?.months ?? null,
+            toAmount: after?.amount ?? null,
+            toMonths: after?.months ?? null,
+          };
+        });
+        const firstCorrection = corrections[0] || null;
         detail = {
           kind: 'loan',
           expectedFirstDeductionMonth: expectedMonth,
           id: loan.id,
           amount: loan.amount,
           months: loan.months,
+          // What the employee actually asked for, before any correction.
+          originalAmount: firstCorrection?.fromAmount ?? loan.amount,
+          originalMonths: firstCorrection?.fromMonths ?? loan.months,
+          adjusted: corrections.length > 0,
+          corrections,
           installment: loan.installment,
           remainingAmount: loan.remaining_amount,
           status: loan.status,

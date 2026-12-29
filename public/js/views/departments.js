@@ -1,19 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import {
-  h,
-  card,
-  pageHead,
-  table,
-  statusBadge,
-  emptyState,
-  field,
-  input,
-  select,
-  toast,
-  modal,
-  confirmDialog,
-} from '../ui.js';
+import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, employeePicker } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -338,8 +325,9 @@ export async function renderDepartments(ctx) {
                   'div',
                   { style: { minWidth: '240px' } },
                   h('div', { class: 'hint', style: { marginBlockEnd: '4px' } }, t('dept.shiftManager')),
-                  select({
+                  employeePicker({
                     value: shift.managerEmployeeId || '',
+                    searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
                     options: [{ value: '', label: t('shift.noManager') }].concat(
                       people.map((person) => ({
                         value: person.id,
@@ -347,7 +335,7 @@ export async function renderDepartments(ctx) {
                       })),
                     ),
                     onChange: (value) => saveShiftManager(shift, value),
-                  }),
+                  }).wrap,
                 ),
               ),
             )

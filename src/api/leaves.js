@@ -6,26 +6,30 @@ import { leaveApprovalLevels, openApproval } from '../services/approvals.js';
 import { ensureBalancesForEmployee } from '../services/shift-balances.js';
 import { cancelLeave } from '../services/leave-cancel.js';
 import { leaveBalanceDrift } from '../services/leave-reconcile.js';
+import { overAllowanceMode, permissionBalanceFor, requestMinutes } from '../services/permission-balance.js';
 import { notifyEmployee } from '../services/notify.js';
 import { eachDate, isRealDate, rangeProblem, toDateString, weekdayOf } from '../time.js';
+import { scopeMatches } from '../holiday-scope.js';
 
 function companyWorkingDays(db) {
   return getSetting(db, 'work.working_days', [0, 1, 2, 3, 4]).map(Number);
 }
 
-function holidaySet(db, from, to) {
+function holidaySet(db, from, to, religion = null) {
   const rows = all(
     db,
-    'SELECT holiday_date FROM holidays WHERE holiday_date BETWEEN ? AND ?',
+    'SELECT holiday_date, scope FROM holidays WHERE holiday_date BETWEEN ? AND ?',
     [from, to],
   );
-  return new Set(rows.map((r) => r.holiday_date));
+  // A religious holiday is a working day for everybody else, so a leave that
+  // falls on someone else's feast costs that person a day.
+  return new Set(rows.filter((r) => scopeMatches(r.scope, religion)).map((r) => r.holiday_date));
 }
 
 /** Leave days = working days in the range, excluding weekends and official holidays. */
-export function countLeaveDays(db, startDate, endDate) {
+export function countLeaveDays(db, startDate, endDate, religion = null) {
   const working = companyWorkingDays(db);
-  const holidays = holidaySet(db, startDate, endDate);
+  const holidays = holidaySet(db, startDate, endDate, religion);
   let days = 0;
   const counted = [];
   for (const date of eachDate(startDate, endDate)) {
@@ -329,6 +333,100 @@ export function registerLeaveRoutes(router) {
     };
   });
 
+  /* --------------------- a correction for one person ------------------ */
+  /**
+   * A balance correction for one employee: extra days agreed with him, or days
+   * taken back. Owner and HR only, with a reason, additive to the shift's own
+   * entitlement, and every change written to the audit log.
+   */
+  router.get('/api/employees/:id/leave-adjustments', (ctx) => {
+    requireEntitlementAdmin(ctx.user);
+    const employeeId = Number(ctx.params.id);
+    const year = Number(ctx.query.get('year') || new Date().getFullYear());
+    return {
+      year,
+      items: all(
+        ctx.db,
+        `SELECT la.*, lt.name_ar, lt.name_en, lt.key, sh.name_ar AS shift_ar, sh.name_en AS shift_en,
+                u.username AS created_by_username
+         FROM leave_adjustments la
+         JOIN leave_types lt ON lt.id = la.leave_type_id
+         LEFT JOIN shifts sh ON sh.id = la.shift_id
+         LEFT JOIN users u ON u.id = la.created_by_user_id
+         WHERE la.employee_id = ? AND la.year = ?
+         ORDER BY la.created_at DESC, la.id DESC`,
+        [employeeId, year],
+      ),
+    };
+  });
+
+  router.post('/api/employees/:id/leave-adjustments', async (ctx) => {
+    requireEntitlementAdmin(ctx.user);
+    const employeeId = Number(ctx.params.id);
+    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ? AND archived_at IS NULL', [employeeId]);
+    if (!employee) throw notFound('الموظف مش موجود');
+    const body = await ctx.body();
+    const leaveTypeId = Number(body.leaveTypeId ?? body.leave_type_id);
+    const year = Number(body.year || new Date().getFullYear());
+    const days = Number(body.days);
+    const reason = String(body.reason || '').trim();
+    const shiftId = body.shiftId ?? body.shift_id ? Number(body.shiftId ?? body.shift_id) : null;
+    if (!get(ctx.db, 'SELECT id FROM leave_types WHERE id = ?', [leaveTypeId])) {
+      throw badRequest('نوع الإجازة مش معروف', { field: 'leaveTypeId' });
+    }
+    if (!Number.isFinite(days) || days === 0) {
+      throw badRequest('اكتب عدد أيام زيادة أو نقص (مش صفر)', { field: 'days' });
+    }
+    if (reason.length < 5) throw badRequest('اكتب سبب التعديل (٥ حروف على الأقل)', { field: 'reason' });
+
+    const before = Number(
+      get(
+        ctx.db,
+        `SELECT COALESCE(SUM(days), 0) AS days FROM leave_adjustments
+         WHERE employee_id = ? AND leave_type_id = ? AND year = ? AND (shift_id IS NULL OR shift_id = ?)`,
+        [employeeId, leaveTypeId, year, shiftId],
+      )?.days || 0,
+    );
+    const inserted = run(
+      ctx.db,
+      `INSERT INTO leave_adjustments (employee_id, leave_type_id, shift_id, year, days, reason, created_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [employeeId, leaveTypeId, shiftId, year, days, reason.slice(0, 300), ctx.user.id],
+    );
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'leave.balance.adjust', 'employee', ?, ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        String(employeeId),
+        JSON.stringify({ year, leaveTypeId, shiftId, adjustedDays: before }),
+        JSON.stringify({ year, leaveTypeId, shiftId, days, reason, adjustedDays: before + days }),
+        ctx.ip || null,
+      ],
+    );
+    return { id: inserted.lastInsertRowid, year, adjustedDays: before + days };
+  });
+
+  router.delete('/api/employees/:id/leave-adjustments/:adjustmentId', (ctx) => {
+    requireEntitlementAdmin(ctx.user);
+    const employeeId = Number(ctx.params.id);
+    const adjustment = get(ctx.db, 'SELECT * FROM leave_adjustments WHERE id = ? AND employee_id = ?', [
+      Number(ctx.params.adjustmentId),
+      employeeId,
+    ]);
+    if (!adjustment) throw notFound('التعديل مش موجود');
+    run(ctx.db, 'DELETE FROM leave_adjustments WHERE id = ?', [adjustment.id]);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+       VALUES (?, ?, 'leave.balance.adjust.remove', 'employee', ?, ?, NULL, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(employeeId), JSON.stringify(adjustment), ctx.ip || null],
+    );
+    return { ok: true };
+  });
+
   router.get('/api/leaves/balances', (ctx) => {
     const employeeId = Number(ctx.query.get('employee_id') || ctx.user.employeeId);
     if (!employeeId) throw badRequest('employee_id is required');
@@ -350,14 +448,30 @@ export function registerLeaveRoutes(router) {
        WHERE lb.employee_id = ? AND lb.year = ?
        ORDER BY sh.start_time, lt.id`,
       [employeeId, year],
-    ).map((row) => ({
-      ...row,
-      shiftId: row.shift_id,
-      shiftAr: row.shift_ar,
-      shiftEn: row.shift_en,
-      available: Number(row.entitled_days) + Number(row.carried_over) - Number(row.used_days),
-      unlimited: false,
-    }));
+    ).map((row) => {
+      // A correction for this person, on this type and shift, sits on top of the
+      // shift's own number - it never replaces it.
+      const adjusted = Number(
+        get(
+          ctx.db,
+          `SELECT COALESCE(SUM(days), 0) AS days FROM leave_adjustments
+           WHERE employee_id = ? AND leave_type_id = ? AND year = ?
+             AND (shift_id IS NULL OR shift_id = ?)`,
+          [employeeId, row.leave_type_id, year, row.shift_id],
+        )?.days || 0,
+      );
+      return {
+        ...row,
+        shiftId: row.shift_id,
+        shiftAr: row.shift_ar,
+        shiftEn: row.shift_en,
+        adjusted,
+        entitled_days: Number(row.entitled_days) + adjusted,
+        baseEntitledDays: Number(row.entitled_days),
+        available: Number(row.entitled_days) + adjusted + Number(row.carried_over) - Number(row.used_days),
+        unlimited: false,
+      };
+    });
 
     // مرضي has no entitlement and no cap: show the days taken per shift instead.
     const uncapped = all(ctx.db, "SELECT id, key, name_ar, name_en FROM leave_types WHERE is_active = 1 AND key = 'sick'");
@@ -475,7 +589,7 @@ export function registerLeaveRoutes(router) {
       throw badRequest('You can only take leave from a shift you work', { field: 'shift_ids', outside });
     }
 
-    const { days, dates } = countLeaveDays(ctx.db, startDate, endDate);
+    const { days, dates } = countLeaveDays(ctx.db, startDate, endDate, employee.religion || null);
     if (days === 0) throw badRequest('The selected range contains no working days');
     if (leaveType.max_days_per_request && days > leaveType.max_days_per_request) {
       throw badRequest(`This leave type allows at most ${leaveType.max_days_per_request} days per request`);
@@ -629,7 +743,18 @@ export function registerLeaveRoutes(router) {
       params.push(...scope.departmentIds);
     }
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+    // Whose allowance the screen should show: the person named, or the reader's
+    // own. A month with no requests reads as a full four hours, which is right.
+    const balanceEmployeeId = ctx.query.get('employee_id')
+      ? Number(ctx.query.get('employee_id'))
+      : scope.selfOnly
+        ? scope.employeeId
+        : ctx.user.employeeId ?? null;
+    const balance = balanceEmployeeId
+      ? permissionBalanceFor(ctx.db, balanceEmployeeId, ctx.query.get('month') || new Date().toISOString().slice(0, 10))
+      : null;
     return {
+      balance,
       items: all(
         ctx.db,
         `SELECT pr.*, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
@@ -675,14 +800,40 @@ export function registerLeaveRoutes(router) {
     if (shiftId && !workedShifts.includes(shiftId)) {
       throw badRequest('You can only request a permission on a shift you work', { field: 'shift_id' });
     }
+    // Four hours a month, renewed on the first of the next month. The check is
+    // here, on the server, so a screen that forgets it cannot spend more: a
+    // request whose minutes would take the month past the allowance is refused
+    // outright, and the person is told what is left and when it comes back.
+    const minutes = requestMinutes({
+      minutes: body.minutes,
+      start_time: body.start_time,
+      end_time: body.end_time,
+    });
+    const balance = permissionBalanceFor(ctx.db, employee.id, body.request_date);
+    if (minutes > balance.remainingMinutes) {
+      if (overAllowanceMode(ctx.db) === 'block') {
+        const hours = (value) => Math.round((value / 60) * 10) / 10;
+        throw conflict(
+          `رصيد الأذونات خلص: مسموح ${hours(balance.limitMinutes)} ساعة في الشهر، استخدمت ${hours(
+            balance.usedMinutes,
+          )}، وفاضل ${hours(balance.remainingMinutes)}. الطلب ده ${hours(minutes)} ساعة. الرصيد بيتجدد أول الشهر الجاي.`,
+          {
+            balance,
+            requestedMinutes: minutes,
+            renewsOn: `${balance.month}-01`,
+          },
+        );
+      }
+    }
+    const coveredMinutes = Math.min(minutes, balance.remainingMinutes);
     const inserted = run(
       ctx.db,
       `INSERT INTO permission_requests
-         (employee_id, kind, shift_id, request_date, start_time, end_time, minutes, reason, created_by_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (employee_id, kind, shift_id, request_date, start_time, end_time, minutes, covered_minutes, reason, created_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         employee.id, body.kind, shiftId, body.request_date, body.start_time || null, body.end_time || null,
-        body.minutes ? Number(body.minutes) : null, body.reason ? String(body.reason).slice(0, 500) : null,
+        minutes || null, coveredMinutes || null, body.reason ? String(body.reason).slice(0, 500) : null,
         ctx.user.id,
       ],
     );

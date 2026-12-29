@@ -103,6 +103,9 @@ export const api = {
   changePin: (currentPin, newPin) =>
     request('POST', '/api/auth/pin', { current_pin: currentPin, new_pin: newPin }),
   employeeAccount: (id) => request('GET', `/api/employees/${id}/account`),
+  leaveAdjustments: (id, year) => request('GET', `/api/employees/${id}/leave-adjustments${year ? `?year=${year}` : ''}`),
+  addLeaveAdjustment: (id, payload) => request('POST', `/api/employees/${id}/leave-adjustments`, payload),
+  removeLeaveAdjustment: (id, adjustmentId) => request('DELETE', `/api/employees/${id}/leave-adjustments/${adjustmentId}`),
   issueEmployeePin: (id, payload = {}) => request('POST', `/api/employees/${id}/account/pin`, payload),
   setEmployeeAccountActive: (id, isActive) =>
     request('POST', `/api/employees/${id}/account/active`, { is_active: isActive }),
@@ -123,6 +126,8 @@ export const api = {
   cancelAttendanceDay: (id, reason) => request('POST', `/api/attendance/${id}/cancel`, { reason }),
   correctAttendance: (id, payload) => request('POST', `/api/attendance/${id}/correct`, payload),
 
+  payrollReadiness: () => request('GET', '/api/payroll/readiness'),
+  payrollReadinessOne: (id) => request('GET', `/api/payroll/readiness/${id}`),
   payrollRuns: () => request('GET', '/api/payroll/runs'),
   payrollRun: (id) => request('GET', `/api/payroll/runs/${id}`),
   createPayrollRun: (payload) => request('POST', '/api/payroll/runs', payload),
@@ -139,6 +144,7 @@ export const api = {
   users: () => request('GET', '/api/users'),
   audit: (limit = 100) => request('GET', `/api/audit?limit=${limit}`),
   createUser: (payload) => request('POST', '/api/users', payload),
+  credentialSheet: () => request('POST', '/api/users/credential-sheet'),
   updateUser: (id, payload) => request('PATCH', `/api/users/${id}`, payload),
   resetUserPassword: (id) => request('POST', `/api/users/${id}/reset-password`, {}),
   updateUserPages: (id, pages) => request('PATCH', `/api/users/${id}/pages`, { pages }),
@@ -173,6 +179,8 @@ export const api = {
   deleteEmployeeDocument: (id, docId) => request('DELETE', `/api/employees/${id}/documents/${docId}`),
   employeeDocumentUrl: (id, docId) => `/api/employees/${id}/documents/${docId}/file`,
   reportXlsxUrl: (type, params) => `/api/reports/${type}/export.xlsx?${new URLSearchParams(params)}`,
+  reportPdfUrl: (type, params) => `/api/reports/${type}/export.pdf?${new URLSearchParams(params)}`,
+  reportEmployees: () => request('GET', '/api/reports/employees'),
 
   notifications: () => request('GET', '/api/notifications'),
   readAll: () => request('POST', '/api/notifications/read-all', {}),
@@ -180,6 +188,23 @@ export const api = {
   departments: (params = {}) => request('GET', `/api/departments?${new URLSearchParams(params)}`),
   departmentSuggestions: () => request('GET', '/api/departments/suggestions'),
   shifts: () => request('GET', '/api/shifts'),
+  payrollBulkIncentives: ({ year, month, percent }) =>
+    request(
+      'GET',
+      `/api/payroll/incentives/bulk?year=${year}&month=${month}${percent != null ? `&percent=${percent}` : ''}`,
+    ),
+  savePayrollBulkIncentives: (payload) => request('POST', '/api/payroll/incentives/bulk', payload),
+  updatePayrollBulkIncentive: (employeeId, payload) =>
+    request('PATCH', `/api/payroll/incentives/bulk/${employeeId}`, payload),
+  payrollAdvances: ({ year, month, percent }) =>
+    request(
+      'GET',
+      `/api/payroll/advances?year=${year}&month=${month}${percent != null ? `&percent=${percent}` : ''}`,
+    ),
+  savePayrollAdvance: (payload) => request('POST', '/api/payroll/advances', payload),
+  updatePayrollAdvance: (employeeId, payload) => request('PATCH', `/api/payroll/advances/${employeeId}`, payload),
+  removePayrollAdvance: (employeeId, year, month) =>
+    request('DELETE', `/api/payroll/advances/${employeeId}?year=${year}&month=${month}`),
   payrollIncentives: (year, month) =>
     request('GET', `/api/payroll/incentives?year=${year}&month=${month}`),
   addPayrollIncentive: (payload) => request('POST', '/api/payroll/incentives', payload),
@@ -219,6 +244,7 @@ export const api = {
   createPermit: (payload) => request('POST', '/api/permission-requests', payload),
   holidays: () => request('GET', '/api/holidays'),
   createHoliday: (payload) => request('POST', '/api/holidays', payload),
+  updateHoliday: (id, payload) => request('PATCH', `/api/holidays/${id}`, payload),
   deleteHoliday: (id) => request('DELETE', `/api/holidays/${id}`),
   seedHolidayYear: (year) => request('POST', '/api/holidays/seed-year', { year }),
 

@@ -171,6 +171,8 @@ try {
     owner: namedOwner.status,
   });
 
+  // A run with an unpriced person cannot be approved.
+  await owner.patch(`/api/employees/${created.body?.id}`, { shift_rate: 100 });
   const runCreated = await owner.post('/api/payroll/runs', { year: 2026, month: 12 });
   const runId = runCreated.body?.run?.id;
   if (runId) await owner.post(`/api/payroll/runs/${runId}/approve`, {});

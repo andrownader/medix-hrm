@@ -365,6 +365,15 @@ export async function renderApprovalDetail(ctx) {
     );
   } else if (data.detail?.kind === 'loan') {
     const loan = data.detail;
+    // When the owner changed the numbers at his step, the employee's own request
+    // stays on the page: the finance and accounts steps sign the corrected
+    // figure, and they can see what was asked for.
+    if (loan.adjusted) {
+      detailRows.push([
+        t('loan.originalValue'),
+        `${i18n.fmtNumber(loan.originalAmount)} ${t('common.egp')} · ${i18n.fmtNumber(loan.originalMonths)} ${t('loan.monthUnit')}`,
+      ]);
+    }
     detailRows.push(
       [t('loan.amount'), `${i18n.fmtNumber(loan.amount)} ${t('common.egp')}`],
       [t('loan.months'), `${i18n.fmtNumber(loan.months)} ${t('loan.monthUnit')}`],
@@ -378,6 +387,10 @@ export async function renderApprovalDetail(ctx) {
       [t('leave.reason'), loan.reason || '—'],
       [t('common.status'), statusBadge(loan.status)],
     );
+    if (loan.adjusted) {
+      const last = loan.corrections?.[loan.corrections.length - 1];
+      if (last) detailRows.push([t('loan.adjustedBy'), `${last.by || '—'} · ${String(last.at || '').slice(0, 10)}`]);
+    }
   } else if (data.detail?.kind === 'attendance') {
     const record = data.detail.record;
     detailRows.push(

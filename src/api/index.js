@@ -12,6 +12,7 @@ import { registerApprovalPolicyRoutes } from './approval-policies.js';
 import { registerDepartmentRoutes } from './departments.js';
 import { registerShiftRoutes } from './shifts.js';
 import { registerPayrollRoutes } from './payroll.js';
+import { registerPayrollReadinessRoutes } from './payroll-readiness.js';
 import { registerDeductionRoutes } from './deductions.js';
 import { registerHolidayRoutes } from './holidays.js';
 import { registerPenaltyRoutes } from './penalties.js';
@@ -37,6 +38,7 @@ export function buildRoutes() {
   registerDepartmentRoutes(router);
   registerShiftRoutes(router);
   registerPayrollRoutes(router);
+  registerPayrollReadinessRoutes(router);
   registerDeductionRoutes(router);
   registerHolidayRoutes(router);
   registerPenaltyRoutes(router);

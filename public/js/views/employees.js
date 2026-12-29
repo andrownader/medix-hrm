@@ -344,13 +344,28 @@ export async function renderEmployeeProfile(ctx) {
       : (ctx.meta?.shifts || []).map((shift) => ({ shiftId: shift.id, code: shift.code, nameAr: shift.nameAr, nameEn: shift.nameEn, rate: null }))
     ).map((row) => {
       const field = input({ type: 'number', min: 0, step: '0.01', value: row.rate ?? '' });
+      // The department this shift is worked in, beside its price: a person can
+      // work shift A in one department and shift B in another, and an empty
+      // choice means his own department.
+      const department = select({
+        options: [
+          { value: '', label: t('emp.deptSame', 'قسم الموظف') },
+          ...(ctx.meta?.departments || []).map((dept) => ({ value: String(dept.id), label: i18n.pick(dept, 'name') })),
+        ],
+        value: row.departmentId ? String(row.departmentId) : '',
+      });
       const wrap = h(
         'label',
         { class: 'hint', style: { display: 'grid', gap: '2px' } },
         h('span', {}, i18n.pick(row, 'name') || row.code),
-        field,
+        h(
+          'div',
+          { style: { display: 'grid', gridTemplateColumns: '90px 1fr', gap: '6px' } },
+          field,
+          department,
+        ),
       );
-      return { shiftId: row.shiftId, label: i18n.pick(row, 'name') || row.code, field, wrap };
+      return { shiftId: row.shiftId, label: i18n.pick(row, 'name') || row.code, field, department, wrap };
     });
     // Why a field cannot be typed in, in plain words, so nobody wonders.
     const monthlyLockNote = h(
@@ -418,11 +433,18 @@ export async function renderEmployeeProfile(ctx) {
                 shift_rates[row.shiftId] = row.field.value === '' ? null : Number(row.field.value);
               }
             }
+            const shift_departments = {};
+            if (!monthlyBasis && !hourlyBasis) {
+              for (const row of priceRows) {
+                if (!payState.ticked.has(Number(row.shiftId))) continue;
+                shift_departments[row.shiftId] = row.department.value === '' ? null : Number(row.department.value);
+              }
+            }
             await api.updateEmployee(employee.id, {
               pay_basis: basis.value,
               ...(monthlyBasis ? { monthly_salary: monthly.value === '' ? null : Number(monthly.value) } : {}),
               ...(hourlyBasis ? { hourly_rate: hourly.value === '' ? null : Number(hourly.value) } : {}),
-              ...(!monthlyBasis && !hourlyBasis ? { shift_rates } : {}),
+              ...(!monthlyBasis && !hourlyBasis ? { shift_rates, shift_departments } : {}),
             });
             toast(t('common.saved'), 'success');
             ctx.refresh();
@@ -543,6 +565,49 @@ export async function renderEmployeeProfile(ctx) {
     );
   })();
 
+  // Punching from anywhere is the owner's decision, so the switch is his alone.
+  // HR sees the state; only a holder of attendance.exempt_location flips it.
+  const canExempt = permissions.includes('attendance.exempt_location');
+  const anyLocationBox = h('input', {
+    type: 'checkbox',
+    checked: Boolean(employee.allowAnyLocation),
+    disabled: !canExempt,
+  });
+  anyLocationBox.addEventListener('change', async () => {
+    const wanted = anyLocationBox.checked;
+    anyLocationBox.disabled = true;
+    try {
+      await api.updateEmployee(employee.id, { allow_any_location: wanted });
+      employee.allowAnyLocation = wanted;
+      toast(wanted ? t('emp.anyLocationOn') : t('emp.anyLocationOff'), 'success');
+    } catch (error) {
+      anyLocationBox.checked = !wanted;
+      toast(error.message || t('err.generic'), 'error', 5000);
+    } finally {
+      anyLocationBox.disabled = !canExempt;
+    }
+  });
+  const locationCard = card({
+    title: t('emp.anyLocation', 'يسجل حضور من أي مكان'),
+    sub: t(
+      'emp.anyLocationSub',
+      'لما تتشغّل، الموظف ده بس يقدر يسجل حضوره وانصرافه من بره نطاق الفرع، والتسجيل بيتعلّم في سجله.',
+    ),
+    body: h(
+      'div',
+      { class: 'grid', style: { gap: '8px' } },
+      h(
+        'label',
+        { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
+        anyLocationBox,
+        h('span', {}, t('emp.anyLocationBox', 'يسجل حضور وانصراف من أي مكان')),
+      ),
+      canExempt
+        ? null
+        : h('div', { class: 'hint' }, t('emp.anyLocationLocked', 'التغيير متاح لصاحب العمل أو الأدمن بس.')),
+    ),
+  });
+
   const employment = card({
     title: t('emp.employment'),
     body: h(
@@ -563,6 +628,13 @@ export async function renderEmployeeProfile(ctx) {
 
 
   // Where the treasury pays this person. Hidden from anyone who cannot see pay.
+  const payMethodSelect = select({
+    options: [
+      { value: 'bank', label: t('emp.payMethod.bank', 'بنك') },
+      { value: 'manual', label: t('emp.payMethod.manual', 'مانيوال (كاش)') },
+    ],
+    value: employee.payMethod === 'manual' ? 'manual' : 'bank',
+  });
   const bankCard = canSeePay
     ? card({
         title: t('emp.bank', 'بيانات البنك'),
@@ -570,8 +642,10 @@ export async function renderEmployeeProfile(ctx) {
         body: h(
           'div',
           { class: 'grid', style: { gap: '10px' } },
+          field(t('emp.payMethod', 'طريقة القبض'), payMethodSelect),
           field(t('emp.bankName', 'البنك'), bankNameInput),
           field(t('emp.bankAccount', 'رقم الحساب / IBAN'), bankAccountInput),
+          h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
           h(
             'button',
             {
@@ -580,6 +654,7 @@ export async function renderEmployeeProfile(ctx) {
                 event.target.disabled = true;
                 try {
                   await api.updateEmployee(employee.id, {
+                    pay_method: payMethodSelect.value,
                     bank_name: bankNameInput.value,
                     bank_account: bankAccountInput.value,
                   });
@@ -717,6 +792,121 @@ export async function renderEmployeeProfile(ctx) {
         )
       : emptyState(t('common.noData'), ''),
   });
+
+  /**
+   * A balance correction for this one person.
+   *
+   * The shift sets the entitlement for everybody on it; this is the exception
+   * agreed with one employee, added on top and never replacing it. Owner and HR
+   * only, always with a reason, and every change is in the audit log.
+   */
+  const adjustmentCard = ['super_admin', 'hr_manager'].includes(ctx.user?.role)
+    ? (() => {
+        const holder = h('div', { class: 'grid', style: { gap: '8px' } });
+        const typeSelect = select({
+          options: (data.balances || [])
+            .filter((row) => row.key !== 'sick')
+            .filter((row, index, list) => list.findIndex((other) => other.leave_type_id === row.leave_type_id) === index)
+            .map((row) => ({ value: String(row.leave_type_id), label: i18n.pick(row, 'name') })),
+        });
+        const shiftSelect = select({
+          options: [{ value: '', label: t('emp.adjustAllShifts', 'كل الشفتات') }].concat(
+            (data.balances || [])
+              .filter((row) => row.shiftId)
+              .filter((row, index, list) => list.findIndex((other) => other.shiftId === row.shiftId) === index)
+              .map((row) => ({ value: String(row.shiftId), label: i18n.pick(row, 'shift') })),
+          ),
+        });
+        const yearInput = input({ type: 'number', value: new Date().getFullYear(), min: 2000, max: 2100 });
+        const daysInput = input({ type: 'number', step: '0.5', placeholder: t('emp.adjustDays', 'أيام (+) أو (-)') });
+        const reasonInput = input({ placeholder: t('emp.adjustReason', 'سبب التعديل') });
+        const list = h('div', { class: 'grid', style: { gap: '6px' } });
+
+        async function loadAdjustments() {
+          const result = await api.leaveAdjustments(employee.id, Number(yearInput.value) || undefined).catch(() => ({ items: [] }));
+          const items = result.items || [];
+          list.replaceChildren(
+            ...(items.length
+              ? items.map((row) =>
+                  h(
+                    'div',
+                    { class: 'bar-row', style: { alignItems: 'center' } },
+                    h('span', { class: 'bar-label' }, `${i18n.pick(row, 'name')}${row.shift_ar ? ` · ${i18n.lang === 'ar' ? row.shift_ar : row.shift_en}` : ''}`),
+                    h(
+                      'span',
+                      { class: 'bar-value num', style: { color: Number(row.days) < 0 ? 'var(--danger, #b42318)' : '' } },
+                      `${Number(row.days) > 0 ? '+' : ''}${i18n.fmtNumber(row.days)}`,
+                    ),
+                    h('span', { class: 'hint', style: { flex: '1 1 auto' } }, row.reason || ''),
+                    h(
+                      'button',
+                      {
+                        class: 'btn sm ghost',
+                        onclick: async () => {
+                          try {
+                            await api.removeLeaveAdjustment(employee.id, row.id);
+                            toast(t('common.saved'), 'success', 2000);
+                            await loadAdjustments();
+                            ctx.refresh?.();
+                          } catch (error) {
+                            toast(error.message || t('err.generic'), 'error', 4000);
+                          }
+                        },
+                      },
+                      t('common.delete', 'حذف'),
+                    ),
+                  ),
+                )
+              : [h('div', { class: 'hint' }, t('emp.adjustNone', 'مفيش تعديلات على رصيده'))]),
+          );
+        }
+
+        const save = h('button', { class: 'btn primary sm' }, t('emp.adjustSave', 'حفظ التعديل'));
+        save.onclick = async () => {
+          save.disabled = true;
+          try {
+            await api.addLeaveAdjustment(employee.id, {
+              leaveTypeId: Number(typeSelect.value),
+              shiftId: shiftSelect.value ? Number(shiftSelect.value) : null,
+              year: Number(yearInput.value) || new Date().getFullYear(),
+              days: Number(daysInput.value),
+              reason: reasonInput.value.trim(),
+            });
+            toast(t('emp.adjustSaved', 'التعديل اتحفظ واتسجل في سجل العمليات'), 'success', 3000);
+            daysInput.value = '';
+            reasonInput.value = '';
+            await loadAdjustments();
+            ctx.refresh?.();
+          } catch (error) {
+            toast(error.message || t('err.generic'), 'error', 5000);
+          } finally {
+            save.disabled = false;
+          }
+        };
+
+        loadAdjustments();
+
+        return card({
+          title: t('emp.adjustTitle', 'تعديل رصيد الإجازات'),
+          sub: t('emp.adjustSub', 'زيادة أو نقص لموظف واحد، فوق استحقاق الشفت، بالسبب. بيتسجل في سجل العمليات.'),
+          body: h(
+            'div',
+            { class: 'grid', style: { gap: '10px' } },
+            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+              field(t('emp.adjustType', 'نوع الإجازة'), typeSelect),
+              field(t('emp.adjustShift', 'الشفت'), shiftSelect),
+            ),
+            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+              field(t('emp.adjustYear', 'السنة'), yearInput),
+              field(t('emp.adjustDays', 'أيام (+) أو (-)'), daysInput),
+            ),
+            field(t('emp.adjustReason', 'سبب التعديل'), reasonInput),
+            h('div', { class: 'btn-row' }, save),
+            list,
+          ),
+        });
+      })()
+    : null;
 
   const attendance = card({
     title: t('emp.recentAttendance'),
@@ -917,7 +1107,7 @@ export async function renderEmployeeProfile(ctx) {
     letterhead,
     pageHead({ title: t('emp.profile'), sub: `${i18n.pick(employee, 'name')} · ${employee.code}` }),
     header,
-    h('div', { class: 'grid split-2-1', style: { marginBlockStart: '16px' } }, h('div', { class: 'grid', style: { gap: '16px' } }, personal, attendance), h('div', { class: 'grid', style: { gap: '16px' } }, employment, accountCard, bankCard, balances, documentsCard)),
+    h('div', { class: 'grid split-2-1', style: { marginBlockStart: '16px' } }, h('div', { class: 'grid', style: { gap: '16px' } }, personal, locationCard, attendance), h('div', { class: 'grid', style: { gap: '16px' } }, employment, accountCard, bankCard, balances, adjustmentCard, documentsCard)),
     printFootline({ user: ctx.user }),
   );
 }

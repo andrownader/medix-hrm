@@ -337,6 +337,63 @@ export function registerUserRoutes(router) {
   });
 
   /**
+   * The printable sheet: one temporary password per employee, made together.
+   *
+   * HR hands every employee their own slip on the first day, so the whole roster
+   * has to come out in one pass. Every password is generated here, different for
+   * each person, stored only as a hash, and forced to change at first sign-in.
+   * Pressing it again makes a fresh set, which is what keeps a sheet that was
+   * left on a desk from working after it has been replaced.
+   *
+   * Owner only, like every other account surface.
+   */
+  router.post('/api/users/credential-sheet', async (ctx) => {
+    requireOwner(ctx.user);
+    const rows = all(
+      ctx.db,
+      `${USER_SELECT}
+       WHERE u.is_active = 1 AND e.id IS NOT NULL AND e.archived_at IS NULL
+         AND e.employment_status <> 'terminated'
+         -- Staff only: the owner's, the finance and the system accounts keep the
+         -- password they have. Rotating one of those from a sheet would lock the
+         -- person running the lab out of his own account.
+         AND r.key IN ('employee', 'department_manager')
+       ORDER BY e.employee_code`,
+    );
+    if (!rows.length) return { items: [], generatedAt: new Date().toISOString() };
+    const out = [];
+    for (const row of rows) {
+      const password = generateTemporaryPassword();
+      run(
+        ctx.db,
+        `UPDATE users SET password_hash = ?, must_change_password = 1, failed_attempts = 0,
+                locked_until = NULL WHERE id = ?`,
+        [hashPassword(password), row.id],
+      );
+      out.push({
+        code: row.employee_code || '',
+        nameAr: `${row.first_name_ar || ''} ${row.last_name_ar || ''}`.trim(),
+        nameEn: `${row.first_name_en || ''} ${row.last_name_en || ''}`.trim(),
+        username: row.username || row.email || '',
+        password,
+      });
+    }
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'account.credential_sheet', 'user', ?, ?, ?)`,
+      [
+        ctx.user.companyId,
+        ctx.user.id,
+        'batch',
+        JSON.stringify({ accounts: out.length, mustChangePassword: true }),
+        ctx.ip || null,
+      ],
+    );
+    return { items: out, generatedAt: new Date().toISOString() };
+  });
+
+  /**
    * Deleting an account is for a mistake: one created and never used. An
    * account that did anything keeps its history, so it is deactivated instead —
    * the audit log has to keep naming who did what.

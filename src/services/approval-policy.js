@@ -74,8 +74,20 @@ export function readPolicy(db, companyId, requestType) {
  * end. Callers refuse that rather than silently moving his step, so the screen
  * cannot claim a chain that the engine would not build.
  */
-export function normalizeChain(levels) {
+export function normalizeChain(levels, { requestType = null } = {}) {
   const list = Array.isArray(levels) ? levels : [];
+  // The owner's rule is that he closes every chain. He carved out one exception
+  // himself: an إذن is the shift manager's call alone, and putting his signature
+  // on every permission would queue him behind every late arrival in the lab.
+  // So a permission chain is saved exactly as written, owner step or not.
+  if (requestType === 'permission') {
+    return {
+      levels: list
+        .map((level, index) => ({ role: String(level?.role || '').trim(), level: index + 1 }))
+        .filter((level) => level.role),
+      ownerNotLast: false,
+    };
+  }
   const cleaned = [];
   let ownerNotLast = false;
   list.forEach((level, index) => {
@@ -95,13 +107,13 @@ export function normalizeChain(levels) {
 }
 
 /** Rejects a chain that names a seat the engine cannot resolve. */
-export function validateChain(levels) {
+export function validateChain(levels, options = {}) {
   if (!Array.isArray(levels)) throw badRequest('levels must be a list of steps', { field: 'levels' });
   const unknown = levels
     .map((level) => String(level?.role || '').trim())
     .filter((role) => role && !ROLE_KEYS.has(role));
   if (unknown.length) throw badRequest('Unknown approval seat', { unknown });
-  const { levels: normalized, ownerNotLast } = normalizeChain(levels);
+  const { levels: normalized, ownerNotLast } = normalizeChain(levels, options);
   if (ownerNotLast) {
     throw badRequest('The owner step is the last step and cannot be moved', { field: 'levels' });
   }
@@ -109,7 +121,7 @@ export function validateChain(levels) {
 }
 
 export function savePolicy(db, companyId, requestType, levels) {
-  const normalized = validateChain(levels);
+  const normalized = validateChain(levels, { requestType });
   run(
     db,
     `INSERT INTO approval_policies (company_id, request_type, levels_json, is_active, updated_at)

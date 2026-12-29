@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob } from '../ui.js';
+import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob, employeePicker } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -95,11 +95,14 @@ export async function renderPayroll(ctx) {
     const year = input({ type: 'number', value: now.getFullYear(), style: { maxWidth: '110px' } });
     const month = input({ type: 'number', min: 1, max: 12, value: now.getMonth() + 1, style: { maxWidth: '90px' } });
     const people = await api.employees({ pageSize: '200' }).catch(() => ({ items: [] }));
-    const employee = select({
+    // Searching by name or code: the lab has fifty people and a plain dropdown
+    // made the owner scroll to find one.
+    const employee = employeePicker({
       options: (people.items || []).map((item) => ({
         value: item.id,
         label: `${item.code} · ${i18n.pick(item, 'name')}`,
       })),
+      searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
     });
     const amount = input({ type: 'number', placeholder: t('pay.amount') });
     const reason = input({ placeholder: t('pay.reason') });
@@ -140,7 +143,7 @@ export async function renderPayroll(ctx) {
       h('div', { class: 'btn-row' }, h('div', { style: { width: '120px' } }, year), h('div', { style: { width: '100px' } }, month)),
       rowsBox,
       h('div', { class: 'grid', style: { gap: '8px', marginBlockStart: '8px' } },
-        employee, amount, reason,
+        employee.wrap, amount, reason,
         h(
           'button',
           {
@@ -148,7 +151,7 @@ export async function renderPayroll(ctx) {
             onclick: async () => {
               try {
                 await api.addPayrollIncentive({
-                  employee_id: Number(employee.value),
+                  employee_id: Number(employee.value()),
                   year: Number(year.value),
                   month: Number(month.value),
                   amount: Number(amount.value),
@@ -175,7 +178,16 @@ export async function renderPayroll(ctx) {
   return h(
     'div',
     {},
-    pageHead({ title: t('pay.title'), sub: t('pay.sub') }),
+    pageHead({
+      title: t('pay.title'),
+      sub: t('pay.sub'),
+      // One door to the board that says what is missing before the month is run.
+      actions: h(
+        'button',
+        { class: 'btn ghost sm', onclick: () => ctx.navigate('#/payroll/readiness') },
+        t('payroll.readinessLink', 'جاهزية المرتبات'),
+      ),
+    }),
     notice ? h('div', { style: { marginBlockEnd: '16px' } }, notice) : null,
     listCard,
     h('div', { style: { marginBlockStart: '16px' } }, incentivesCard),

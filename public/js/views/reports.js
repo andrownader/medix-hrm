@@ -4,7 +4,7 @@ import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterh
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
-const TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll'];
+const TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll', 'payroll-cash'];
 
 // The preview pages the rows so a thousand-line report stays readable on screen;
 // the printout is never paged, it carries every row.
@@ -21,12 +21,15 @@ export async function renderReports(ctx) {
     type: 'daily',
     payrollYear: now.getFullYear(),
     payrollMonth: now.getMonth() + 1,
+    // Which pocket the money leaves from: bank, cash, or both on one sheet.
+    payMethod: '',
     shiftId: null,
     from: monthStart(),
     to: todayString(),
     department_id: '',
     branch_id: '',
     employee_id: '',
+    employeeName: '',
   };
 
   const container = h('div', {});
@@ -36,8 +39,12 @@ export async function renderReports(ctx) {
   let printTotalNode = null;
 
   async function load() {
-    if (state.type === 'payroll') {
+    if (state.type === 'payroll' || state.type === 'payroll-cash') {
       const payrollParams = { year: state.payrollYear, month: state.payrollMonth };
+      // The cash sheet is the payroll report with the cash lines only: same
+      // columns, same totals, its own tab and its own print-out.
+      if (state.type === 'payroll-cash') payrollParams.pay_method = 'manual';
+      else if (state.payMethod) payrollParams.pay_method = state.payMethod;
       const payrollData = await api.report('payroll', payrollParams);
       draw(payrollData, payrollParams);
       return;
@@ -60,6 +67,7 @@ export async function renderReports(ctx) {
     printPeriod = [
       meta.year ? `${meta.year}-${String(meta.month || '').padStart(2, '0')}` : '',
       meta.from && meta.to ? `${meta.from} → ${meta.to}` : '',
+      state.employeeName || '',
       meta.departmentName || '',
     ].filter(Boolean).join(' · ');
     const summaryOf = (totalsRow) => {
@@ -198,8 +206,13 @@ export async function renderReports(ctx) {
       ),
     );
 
-    const csvUrl = api.reportCsvUrl(state.type, params);
-    const xlsxUrl = api.reportXlsxUrl(state.type, params);
+    // The cash sheet is the payroll report on the server; only the screen and
+    // the printed title differ, so the exports ask for the payroll report with
+    // the cash filter already in the params.
+    const exportType = state.type === 'payroll-cash' ? 'payroll' : state.type;
+    const csvUrl = api.reportCsvUrl(exportType, params);
+    const xlsxUrl = api.reportXlsxUrl(exportType, params);
+    const pdfUrl = api.reportPdfUrl(exportType, params);
     const head = h(
       'div',
       { class: 'card-head' },
@@ -210,9 +223,9 @@ export async function renderReports(ctx) {
         h(
           'div',
           { class: 'sub' },
-          state.type === 'payroll'
+          state.type === 'payroll' || state.type === 'payroll-cash'
             ? `${monthLabel(state.payrollMonth)} ${state.payrollYear} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}`
-            : `${t('rep.range')}: ${i18n.fmtDate(data.meta.from)} — ${i18n.fmtDate(data.meta.to)} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}`,
+            : `${t('rep.range')}: ${i18n.fmtDate(data.meta.from)} — ${i18n.fmtDate(data.meta.to)} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}${state.employeeName ? ` · ${state.employeeName}` : ''}`,
         ),
       ),
       h('div', { class: 'spacer' }),
@@ -221,6 +234,7 @@ export async function renderReports(ctx) {
         { class: 'btn-row no-print' },
         h('a', { class: 'btn sm ghost', href: csvUrl, download: '' }, icon('download', { size: 15 }), t('rep.exportCsv')),
         h('a', { class: 'btn sm ghost', href: xlsxUrl, download: '' }, icon('download', { size: 15 }), t('rep.exportXlsx')),
+        h('a', { class: 'btn sm ghost', href: pdfUrl, download: '' }, icon('printer', { size: 15 }), t('rep.exportPdf')),
         h('button', { class: 'btn sm ghost', onclick: () => window.print() }, icon('printer', { size: 15 }), t('common.print')),
       ),
     );
@@ -278,9 +292,13 @@ export async function renderReports(ctx) {
             [...event.currentTarget.parentElement.children].forEach((el) => el.classList.remove('active'));
             event.currentTarget.classList.add('active');
             // The payroll report is read by month, the others by date range.
+            const byMonth = type === 'payroll' || type === 'payroll-cash';
             if (filters && payrollFilters) {
-              filters.style.display = type === 'payroll' ? 'none' : '';
-              payrollFilters.style.display = type === 'payroll' ? '' : 'none';
+              filters.style.display = byMonth ? 'none' : '';
+              payrollFilters.style.display = byMonth ? '' : 'none';
+              // The cash sheet is already filtered to cash: showing the box
+              // would invite a choice that cannot change anything.
+              payMethodBox.style.display = type === 'payroll-cash' ? 'none' : '';
             }
             printTitleNode.textContent = t(`rep.${type}`, type);
             load();
@@ -305,6 +323,83 @@ export async function renderReports(ctx) {
     },
   });
 
+  // The employee the report is narrowed to. 33 names today and more later, so a
+  // plain <select> would be a wall of names: type a name or a code and the list
+  // narrows. The list comes from the report's own scope on the server, so an HR
+  // clerk who may read reports does not need the employee module's permission.
+  const employeeItems = await api.reportEmployees().then((data) => data.items || []).catch(() => []);
+  const employeeLabelOf = (item) => `${item.code} · ${i18n.lang === 'ar' ? item.nameAr : item.nameEn}`;
+  const employeeInput = input({ placeholder: t('rep.employeeAll') });
+  const employeeList = h('div', { class: 'pick-list', hidden: true });
+  const employeeBox = h('div', { class: 'pick' }, employeeInput, employeeList);
+
+  function hideEmployeeList() {
+    employeeList.hidden = true;
+  }
+
+  function chooseEmployee(item) {
+    state.employee_id = item ? item.id : '';
+    state.employeeName = item ? employeeLabelOf(item) : '';
+    employeeInput.value = item ? employeeLabelOf(item) : '';
+    hideEmployeeList();
+    load();
+  }
+
+  function drawEmployeeList() {
+    const query = employeeInput.value.trim().toLowerCase();
+    const matches = employeeItems
+      .filter(
+        (item) =>
+          !query ||
+          String(item.code).toLowerCase().includes(query) ||
+          (item.nameAr || '').toLowerCase().includes(query) ||
+          (item.nameEn || '').toLowerCase().includes(query),
+      )
+      .slice(0, 8);
+    employeeList.replaceChildren();
+    if (!matches.length) {
+      employeeList.append(h('div', { class: 'pick-empty' }, t('rep.noMatch')));
+    } else {
+      matches.forEach((item) =>
+        employeeList.append(
+          h(
+            'button',
+            { type: 'button', class: 'pick-item', onclick: () => chooseEmployee(item) },
+            h('span', { class: 'pick-code' }, item.code),
+            h('span', {}, i18n.lang === 'ar' ? item.nameAr : item.nameEn),
+          ),
+        ),
+      );
+    }
+    employeeList.hidden = false;
+  }
+
+  employeeInput.addEventListener('focus', drawEmployeeList);
+  employeeInput.addEventListener('input', () => {
+    drawEmployeeList();
+    // Typing over a chosen name drops the filter, so the sheet is never narrower
+    // than what the box says.
+    if (state.employee_id) {
+      const chosen = employeeItems.find((item) => String(item.id) === String(state.employee_id));
+      if (!chosen || employeeInput.value.trim() !== employeeLabelOf(chosen)) {
+        state.employee_id = '';
+        state.employeeName = '';
+        load();
+      }
+    }
+  });
+  employeeInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      employeeInput.value = state.employeeName || '';
+      hideEmployeeList();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const first = employeeList.querySelector('.pick-item');
+      if (first) first.click();
+    }
+  });
+  employeeInput.addEventListener('blur', () => setTimeout(hideEmployeeList, 160));
+
   const payrollYearInput = input({
     type: 'number',
     value: state.payrollYear,
@@ -321,18 +416,38 @@ export async function renderReports(ctx) {
       load();
     },
   });
+  const payMethodSelect = select({
+    value: state.payMethod,
+    options: [
+      { value: '', label: t('rep.payMethodAll', 'الكل') },
+      { value: 'bank', label: t('emp.payMethod.bank', 'بنك') },
+      { value: 'manual', label: t('emp.payMethod.manual', 'مانيوال (كاش)') },
+    ],
+    onChange: (value) => {
+      state.payMethod = value;
+      load();
+    },
+  });
+  const payMethodBox = h(
+    'span',
+    { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+    h('span', { class: 'muted' }, t('rep.payMethod', 'طريقة القبض')),
+    payMethodSelect,
+  );
   const payrollFilters = h(
     'div',
     { class: 'toolbar', style: { marginBlockEnd: '14px', display: 'none' } },
     h('span', { class: 'muted' }, t('rep.payrollMonth')),
     payrollYearInput,
     payrollMonthSelect,
+    payMethodBox,
     h('span', { class: 'muted' }, t('rep.payrollHint')),
   );
 
   const filters = h(
     'div',
     { class: 'toolbar', style: { marginBlockEnd: '14px' } },
+    employeeBox,
     h('input', {
       class: 'input',
       type: 'date',

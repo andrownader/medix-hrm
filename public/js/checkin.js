@@ -148,8 +148,11 @@ function askCredentials(message) {
     }
     const pending = recalled() || { method: 'qr', qr_token: token };
     if (login.payload?.user?.mustChangePin) {
-      // The PIN change screen lives in the app; send them there with the scan kept.
-      location.href = '/?pin=1';
+      // A first PIN has to become the person's own before it counts. It is done
+      // here, on the same screen, because sending them into the app would lose
+      // the scan and the ninety-second window with it.
+      button.disabled = false;
+      askNewPin(pin.value.trim(), pending);
       return;
     }
     const result = await post('/api/attendance/check-in', pending);
@@ -164,6 +167,52 @@ function askCredentials(message) {
   });
 
   el.body.replaceChildren(code, pin, button, error);
+}
+
+/**
+ * The first PIN, chosen on the spot.
+ *
+ * HR issues a PIN; the person replaces it with one only they know before it is
+ * ever used for a punch. Same screen, same scan, so the token is not lost.
+ */
+function askNewPin(currentPin, pending) {
+  el.title.textContent = 'اختر رقمك السري';
+  el.sub.textContent = 'الرقم اللي معاك مؤقت. اختار رقم جديد من ٤ لـ ٦ أرقام، وبعدها يتم تسجيل حضورك.';
+  const fresh = document.createElement('input');
+  fresh.type = 'password';
+  fresh.inputMode = 'numeric';
+  fresh.placeholder = 'الرقم السري الجديد';
+  fresh.autocomplete = 'new-password';
+  const button = document.createElement('button');
+  button.className = 'btn primary';
+  button.type = 'button';
+  button.textContent = 'حفظ وتسجيل الحضور';
+  const error = document.createElement('div');
+  error.className = 'ci-error';
+  error.hidden = true;
+
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    error.hidden = true;
+    const changed = await post('/api/auth/pin', { current_pin: currentPin, new_pin: fresh.value.trim() });
+    if (changed.status !== 200) {
+      button.disabled = false;
+      error.hidden = false;
+      error.textContent = changed.payload?.error?.message || 'تعذّر تغيير الرقم السري';
+      return;
+    }
+    const result = await post('/api/attendance/check-in', pending);
+    button.disabled = false;
+    if (result.status === 200) {
+      clearRemembered();
+      showResult(result.payload);
+      return;
+    }
+    error.hidden = false;
+    error.textContent = result.payload?.error?.message || 'تم تغيير الرقم، لكن تعذّر تسجيل الحضور';
+  });
+
+  el.body.replaceChildren(fresh, button, error);
 }
 
 if (!token) {

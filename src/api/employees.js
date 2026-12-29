@@ -16,7 +16,13 @@ import { can, generatePin, hashPassword, hashPin, isValidPin, revokeSessions, te
 import { LEAVE_TYPES } from '../leave-types.js';
 import { config } from '../config.js';
 import { currentEmployee } from './attendance.js';
-import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
+import {
+  assignedShiftId,
+  setShiftDepartment,
+  setShiftRate,
+  shiftDepartmentsFor,
+  shiftRatesFor,
+} from '../payroll.js';
 import { leaveBalancesFor } from '../leave-balances.js';
 import { accountProblem, normalizeAccount } from '../bank.js';
 import { employeeEmailProblem } from '../payslip-access.js';
@@ -116,6 +122,14 @@ function shapeEmployee(row, { sensitive }) {
     shiftRate: sensitive ? row.shift_rate : undefined,
     monthlySalary: sensitive ? row.monthly_salary : undefined,
     payBasis: row.pay_basis || 'per_shift',
+    // Cleared by the owner to punch in and out from anywhere, not just the branch.
+    allowAnyLocation: Number(row.allow_any_location) === 1,
+    // Bank transfer or cash: the bank file only carries the bank ones.
+    payMethod: row.pay_method === 'manual' ? 'manual' : 'bank',
+    // Which religious holidays are this person's. Personal data, so it travels
+    // only where the pay fields travel: HR and the owner, never a manager or the
+    // employee's own copy of the record.
+    religion: sensitive ? row.religion || null : undefined,
     hourlyRate: sensitive ? row.hourly_rate : undefined,
     // Where the treasury pays this person. Restricted like the pay fields.
     bankName: sensitive ? row.bank_name : undefined,
@@ -144,6 +158,7 @@ const BASE_SELECT = `
  */
 function shiftRateRows(db, employeeId) {
   const rates = shiftRatesFor(db, employeeId);
+  const departments = shiftDepartmentsFor(db, employeeId);
   return db
     .prepare('SELECT id, code, name_ar, name_en, start_time, end_time FROM shifts WHERE is_active = 1 ORDER BY start_time, id')
     .all()
@@ -155,6 +170,8 @@ function shiftRateRows(db, employeeId) {
       startTime: shift.start_time,
       endTime: shift.end_time,
       rate: rates.has(Number(shift.id)) ? rates.get(Number(shift.id)) : null,
+      // The department this shift is worked in, when it differs from his own.
+      departmentId: departments.has(Number(shift.id)) ? departments.get(Number(shift.id)) : null,
     }));
 }
 
@@ -177,6 +194,14 @@ function applyShiftRates(db, employeeId, body) {
       if (!shiftId) continue;
       setShiftRate(db, employeeId, shiftId, row.rate === '' ? null : row.rate);
       touched += 1;
+    }
+  }
+  // The department of each shift, written after the prices so the row exists.
+  const departments = body.shift_departments;
+  if (departments && typeof departments === 'object' && !Array.isArray(departments)) {
+    for (const [shiftId, departmentId] of Object.entries(departments)) {
+      if (!Number(shiftId)) continue;
+      setShiftDepartment(db, employeeId, Number(shiftId), departmentId);
     }
   }
   // The legacy field only writes a real number: an absent or empty value means
@@ -656,6 +681,21 @@ export function registerEmployeeRoutes(router) {
       body.bank_account = normalizeAccount(body.bank_account);
     }
     if (body.bank_name !== undefined) body.bank_name = String(body.bank_name || '').trim().slice(0, 120);
+    if (body.pay_method !== undefined) {
+      const method = String(body.pay_method || '').trim();
+      if (!['bank', 'manual'].includes(method)) {
+        throw badRequest('طريقة القبض لازم تكون بنك أو مانيوال', { field: 'pay_method' });
+      }
+      body.pay_method = method;
+    }
+    // Religion is a choice between two, or empty - never free text.
+    if (body.religion !== undefined) {
+      const raw = String(body.religion || '').trim();
+      if (raw && !['muslim', 'christian'].includes(raw)) {
+        throw badRequest('الديانة لازم تكون مسلم أو مسيحي، أو تسيبها فاضية', { field: 'religion' });
+      }
+      body.religion = raw || null;
+    }
 
     // Shift membership is many-to-many: shift_ids replaces it when present.
     let shiftIdsUpdated = null;
@@ -670,6 +710,18 @@ export function registerEmployeeRoutes(router) {
         );
       });
       run(ctx.db, 'UPDATE employees SET shift_id = ? WHERE id = ?', [shiftIdsUpdated[0] ?? null, id]);
+    }
+
+    // Punching from anywhere is the owner's call, not the clerk's: the flag is
+    // handled apart from the rest of the record, refused without the permission,
+    // and written to the audit log with the value it replaced.
+    let locationFlag = null;
+    if (body.allow_any_location !== undefined) {
+      if (!can(ctx.user, 'attendance.exempt_location')) {
+        throw forbidden('إذن التسجيل من أي مكان بيعدّله صاحب العمل أو الأدمن بس');
+      }
+      locationFlag = body.allow_any_location ? 1 : 0;
+      delete body.allow_any_location;
     }
 
     // The basis locks one side of the pay: a monthly employee cannot be given
@@ -717,6 +769,7 @@ export function registerEmployeeRoutes(router) {
       sick_leave_balance: 'sick_leave_balance', emergency_contact_name: 'emergency_contact_name',
       emergency_contact_phone: 'emergency_contact_phone', email: 'email',
       bank_name: 'bank_name', bank_account: 'bank_account', hourly_rate: 'hourly_rate',
+      religion: 'religion', pay_method: 'pay_method',
     };
     const sets = [];
     const params = [];
@@ -725,14 +778,39 @@ export function registerEmployeeRoutes(router) {
       sets.push(`${column} = ?`);
       params.push(body[key] === '' ? null : body[key]);
     }
-    const hasRates = body.shift_rates !== undefined || body.shift_rate !== undefined;
-    if (!sets.length && shiftIdsUpdated === null && !hasRates) throw badRequest('Nothing to update');
+    const hasRates =
+      body.shift_rates !== undefined ||
+      body.shift_rate !== undefined ||
+      body.shift_departments !== undefined;
+    if (!sets.length && shiftIdsUpdated === null && !hasRates && locationFlag === null) {
+      throw badRequest('Nothing to update');
+    }
     if (sets.length) {
       sets.push("updated_at = datetime('now')");
       run(ctx.db, `UPDATE employees SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
     }
 
     const ratesTouched = applyShiftRates(ctx.db, id, body);
+
+    if (locationFlag !== null) {
+      run(ctx.db, "UPDATE employees SET allow_any_location = ?, updated_at = datetime('now') WHERE id = ?", [
+        locationFlag,
+        id,
+      ]);
+      run(
+        ctx.db,
+        `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+         VALUES (?, ?, 'employee.location_exemption', 'employee', ?, ?, ?, ?)`,
+        [
+          ctx.user.companyId,
+          ctx.user.id,
+          String(id),
+          JSON.stringify({ allowAnyLocation: Number(existing.allow_any_location) === 1 }),
+          JSON.stringify({ allowAnyLocation: locationFlag === 1 }),
+          ctx.ip,
+        ],
+      );
+    }
 
     const after = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [id]);
     run(
@@ -904,6 +982,11 @@ export async function createEmployeeRecord(ctx, body) {
 
   // An email is not required: people sign in with a username, and the owner does
   // not have an address for everyone. Nothing is stored in its place.
+  // How he is paid: bank to the account on the record, or cash by hand.
+  if (body.pay_method !== undefined && !['bank', 'manual'].includes(String(body.pay_method))) {
+    throw badRequest('طريقة القبض لازم تكون بنك أو مانيوال', { field: 'pay_method' });
+  }
+
   const email = body.email ? String(body.email).trim() : null;
   if (email) {
     const problem = employeeEmailProblem(ctx.db, email);
@@ -929,16 +1012,18 @@ export async function createEmployeeRecord(ctx, body) {
     ctx.db,
     `INSERT INTO employees
        (company_id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en, email, phone,
-        address, national_id, birth_date, gender, branch_id, department_id, job_title_ar, job_title_en,
+        address, national_id, birth_date, gender, religion, branch_id, department_id, job_title_ar, job_title_en,
         manager_id, hire_date, employment_status, contract_type, basic_salary, shift_rate, shift_id,
         pay_basis, monthly_salary, hourly_rate,
         annual_leave_balance, sick_leave_balance, emergency_contact_name, emergency_contact_phone,
-        bank_name, bank_account)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        bank_name, bank_account, pay_method)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       ctx.user.companyId, code, body.first_name_ar, body.last_name_ar, body.first_name_en, body.last_name_en,
       email, body.phone || null, body.address || null, body.national_id || null, body.birth_date || null,
-      body.gender || null, Number(body.branch_id), Number(body.department_id), body.job_title_ar || null,
+      body.gender || null,
+      ['muslim', 'christian'].includes(body.religion) ? body.religion : null,
+      Number(body.branch_id), Number(body.department_id), body.job_title_ar || null,
       body.job_title_en || null, body.manager_id ? Number(body.manager_id) : null, body.hire_date,
       body.employment_status || 'active', body.contract_type || 'full_time',
       body.basic_salary != null ? Number(body.basic_salary) : null,
@@ -951,6 +1036,7 @@ export async function createEmployeeRecord(ctx, body) {
       Number(getSetting(ctx.db, 'leave.sick_entitlement', 14)),
       body.emergency_contact_name || null, body.emergency_contact_phone || null,
       bankName, bankAccount,
+      body.pay_method === 'manual' ? 'manual' : 'bank',
     ],
   );
   const employeeId = inserted.lastInsertRowid;

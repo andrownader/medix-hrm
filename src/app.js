@@ -17,6 +17,10 @@ const PIN_EXEMPT = new Set([
 const PASSWORD_EXEMPT = new Set([
   '/api/auth/change-password',
   '/api/auth/pin',
+  // The first day is a scan and a code with a PIN: it must not stop on a
+  // temporary password. The app still asks for the change at the first sign-in.
+  '/api/attendance/check-in',
+  '/api/attendance/check-out',
   '/api/auth/me',
   '/api/auth/logout',
   '/api/auth/preferences',
