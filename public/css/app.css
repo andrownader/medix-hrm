@@ -337,10 +337,27 @@ input, select, textarea, button {
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(900px 500px at 100% 0%, rgba(47, 91, 255, 0.42), transparent 60%),
-    radial-gradient(700px 500px at 0% 100%, rgba(47, 91, 255, 0.2), transparent 55%),
-    linear-gradient(160deg, var(--navy-800), var(--navy-900));
+    radial-gradient(620px 460px at 4% 0%, rgba(34, 199, 230, 0.4), transparent 70%),
+    radial-gradient(820px 620px at 100% 108%, rgba(59, 108, 255, 0.7), transparent 70%),
+    radial-gradient(620px 460px at 55% 118%, rgba(99, 80, 255, 0.35), transparent 70%),
+    #0a1836;
 }
+/* The card is light in both themes, so its words are always the light theme's.
+   In the dark theme they were near-white on white. */
+.login-card, .login-lang {
+  --text: #0b1b3b;
+  --text-2: #2c3d5f;
+  --muted: #4a5b80;
+  --card: #ffffff;
+  --card-2: #f5f8fe;
+  --border: #dbe5f5;
+  --royal-500: #3b76f6;
+  --royal-600: #2563eb;
+  --danger: #b4232a;
+  color: var(--text);
+}
+.login-lang .lang-toggle button { color: #2c3d5f; }
+.login-lang .lang-toggle button.active { color: #fff; }
 /* The mark as page texture, sitting behind the card: the frosted card picks it
    up through the blur, and it still textures the navy around the card. It is
    anchored to the card column, so it follows the card when the page mirrors. */
@@ -450,7 +467,7 @@ input, select, textarea, button {
   min-width: 0;
   /* Frosted glass: the navy field and the watermark read through the card,
      while the fill stays opaque enough that every string keeps its contrast. */
-  background: linear-gradient(180deg, rgba(248, 251, 255, 0.88), rgba(238, 244, 255, 0.74));
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(240, 246, 255, 0.88));
   -webkit-backdrop-filter: blur(34px) saturate(125%);
   backdrop-filter: blur(34px) saturate(125%);
   border: 1px solid rgba(255, 255, 255, 0.72);
@@ -862,7 +879,7 @@ input, select, textarea, button {
   font-weight: 700;
 }
 [data-theme="dark"] .section-tab .n { color: #dbe7ff; }
-.section-tab.active .n { background: rgba(255, 255, 255, 0.24); color: #fff; }
+.section-tab.active .n, [data-theme="dark"] .section-tab.active .n { background: #fff; color: #1d4ed8; }
 .section-tab .pill {
   min-width: 20px;
   padding: 0 6px;
@@ -1043,7 +1060,8 @@ input, select, textarea, button {
 .btn.danger { background: #b4232a; color: #fff; }
 .btn.danger:hover { filter: brightness(1.05); }
 .btn.success { background: #0f7a45; color: #fff; }
-.btn.soft { background: var(--royal-50); color: var(--royal-600); }
+.btn.soft { background: var(--royal-50); color: var(--royal-700); }
+[data-theme="dark"] .btn.soft { color: #a9c5ff; }
 .btn.sm { height: 38px; padding: 0 14px; font-size: 13.5px; border-radius: 12px; }
 .btn.sm svg { width: 15px; height: 15px; }
 .btn.lg { height: 54px; padding: 0 26px; font-size: 17px; border-radius: 18px; }
@@ -1863,7 +1881,6 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .login-main { padding: 28px 16px; border-inline-start: 0; }
   .login-card { padding: 30px 20px 26px; }
   .login-card h2 { font-size: 24px; }
-  .login-card .btn { font-size: 13px; }
   .login-foot { inset-block-end: 14px; font-size: 11.5px; }
   .grid.split-2-1, .grid.split-1-2 { grid-template-columns: minmax(0, 1fr); }
   .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2285,12 +2302,12 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 .login-card .input {
   background: rgba(255, 255, 255, 0.92);
   /* a 1px edge has to clear 3:1 against the card to still read as a field */
-  border-color: rgba(15, 23, 42, 0.68);
+  border-color: rgba(15, 23, 42, 0.5);
 }
 .login-card .input::placeholder { color: #4d5972; }
 .login-card .login-mode {
   background: rgba(255, 255, 255, 0.6);
-  border-color: rgba(15, 23, 42, 0.66);
+  border-color: rgba(15, 23, 42, 0.3);
   color: var(--text-2);
 }
 .login-card .login-forgot { color: #17318c; }
@@ -2298,7 +2315,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 /* White on the light end of the brand gradient only reaches 4.2:1, so the
    login button starts one step deeper; the rest of the app keeps its gradient. */
 .login-card .btn.primary {
-  background: linear-gradient(180deg, #3f64f0, var(--royal-600));
+  background: linear-gradient(100deg, #2563eb, #1d63cf);
 }
 
 /* A field the pay basis locks: dimmed, and it says why underneath. */

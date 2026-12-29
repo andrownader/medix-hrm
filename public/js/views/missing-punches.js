@@ -155,7 +155,6 @@ export async function renderMissingPunches(ctx) {
     pageHead({
       title: t('att.missingTitle'),
       sub: t('att.missingSub'),
-      actions: h('button', { class: 'btn ghost sm', onclick: () => ctx.navigate('#/attendance') }, t('common.back')),
     }),
     h('div', { class: 'toolbar', style: { marginBlockEnd: '14px' } }, fromInput, toInput),
     container,

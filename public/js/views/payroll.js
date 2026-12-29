@@ -240,12 +240,6 @@ export async function renderPayroll(ctx) {
     pageHead({
       title: t('pay.title'),
       sub: t('pay.sub'),
-      // One door to the board that says what is missing before the month is run.
-      actions: h(
-        'button',
-        { class: 'btn ghost sm', onclick: () => ctx.navigate('#/payroll/readiness') },
-        t('payroll.readinessLink', 'جاهزية المرتبات'),
-      ),
     }),
     notice ? h('div', { style: { marginBlockEnd: '16px' } }, notice) : null,
     tabbed({

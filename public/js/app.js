@@ -502,7 +502,9 @@ function userChip() {
       type: 'button',
       title: t('nav.account'),
       onclick: () => {
-        const first = MY_PAGES.find(isOpen);
+        // His attendance and pay are already on an employee's menu.
+        const mine = state.user.role === 'employee' ? MY_PAGES.slice(2) : MY_PAGES;
+        const first = mine.find(isOpen);
         closeDrawer();
         if (first) navigate(first.route);
       },
@@ -716,7 +718,8 @@ function syncSidebar() {
   let scrim = document.querySelector('.sidebar-scrim');
   if (wantScrim && !scrim) {
     scrim = h('div', { class: 'sidebar-scrim', onclick: () => toggleSidebar() });
-    document.body.append(scrim);
+    // Beside the sheet, not above the whole app: the shell is its own layer.
+    sidebar.before(scrim);
   } else if (!wantScrim && scrim) {
     scrim.remove();
   }

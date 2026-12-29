@@ -293,8 +293,12 @@ async function adminDashboard(ctx, data) {
             h(
               'div',
               { class: 'btn-row item-actions' },
-              h('button', { class: 'btn sm ghost', onclick: () => decide(item, 'reject') }, t('common.reject')),
-              h('button', { class: 'btn sm primary', onclick: () => decide(item, 'approve') }, t('common.approve')),
+              item.canDecide
+                ? [
+                    h('button', { class: 'btn sm ghost', onclick: () => decide(item, 'reject') }, t('common.reject')),
+                    h('button', { class: 'btn sm primary', onclick: () => decide(item, 'approve') }, t('common.approve')),
+                  ]
+                : h('button', { class: 'btn sm ghost', onclick: () => ctx.navigate(`#/approvals/${item.id}`) }, t('common.view')),
             ),
           ),
         )

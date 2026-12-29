@@ -841,10 +841,12 @@ export function textarea({ value = '', placeholder = '', name, rows = 3 }) {
   return h('textarea', { class: 'textarea', name, placeholder, rows }, value);
 }
 
-export function select({ options, value, name, onChange, disabled }) {
+export function select({ options, value, name, onChange, disabled, ...rest }) {
   const el = h(
     'select',
-    { class: 'select', name, disabled },
+    // As in input(): the month pickers of the advance and the bonuses passed
+    // their handler here, it was dropped, and every save went to this month.
+    { ...rest, class: 'select', name, disabled },
     options.map((opt) =>
       h('option', { value: opt.value, selected: String(opt.value) === String(value) }, opt.label),
     ),

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterhead, printFootline, foldFilters } from '../ui.js';
+import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterhead, printFootline, foldFilters, whole } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -8,7 +8,7 @@ const TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'departme
 
 // The preview pages the rows so a thousand-line report stays readable on screen;
 // the printout is never paged, it carries every row.
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
 
 // Month names for the payroll picker, so the owner reads «ديسمبر» not «12».
 const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -109,7 +109,7 @@ export async function renderReports(ctx) {
       h(
         'tr',
         { class: index < PAGE_SIZE ? '' : 'page-off' },
-        columns.map((c) => h('td', { class: c.align === 'end' ? 'num' : '' }, c.render(row))),
+        columns.map((c) => h('td', { class: c.align === 'end' ? 'num' : '' }, whole(c.render(row)))),
       ),
     );
 

@@ -645,13 +645,6 @@ export async function renderAttendanceRecords(ctx) {
     actions: h(
       'div',
       { class: 'btn-row' },
-      canCorrect
-        ? h(
-            'button',
-            { class: 'btn ghost sm', onclick: () => ctx.navigate('#/attendance/missing') },
-            t('att.missingTitle'),
-          )
-        : null,
       h('button', { class: 'btn ghost sm', onclick: () => load() }, t('common.refresh')),
     ),
   });

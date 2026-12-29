@@ -250,7 +250,7 @@ export async function renderAdvances(ctx) {
         title: t('adv.pageTitle', 'الدفعة المقدمة'),
         sub: t('adv.pageSub', 'صرف جزء من مرتب الشهر كاش قبل العيد، والباقي في معاد القبض.'),
       }),
-      h('div', { class: 'grid', style: { gap: '16px' } }, settings, summary, state.loading ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list),
+      h('div', { class: 'grid', style: { gap: '16px' } }, settings, summary, state.loading && !state.data ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list),
     );
   }
 

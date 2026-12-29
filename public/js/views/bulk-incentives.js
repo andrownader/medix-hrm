@@ -218,7 +218,7 @@ export async function renderBulkIncentives(ctx) {
         { class: 'grid', style: { gap: '16px' } },
         settings,
         summary,
-        state.loading ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list,
+        state.loading && !state.data ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list,
       ),
     );
   }

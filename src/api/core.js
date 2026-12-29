@@ -26,7 +26,7 @@ import {
   clearSessionCookie,
   unauthorized,
 } from '../http.js';
-import { STEP_IS_MINE, stepIsMineParams } from '../services/approvals.js';
+import { STEP_IS_MINE, canDecide, getApproval, stepIsMineParams } from '../services/approvals.js';
 import { unreadCount } from '../services/notify.js';
 import { addDays, minutesOfDay, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
@@ -472,6 +472,9 @@ export function registerCoreRoutes(router) {
        ORDER BY ar.created_at DESC LIMIT 5`,
       mineParams,
     ).map((row) => ({
+      // The list also carries steps the owner only watches over. Whether he may
+      // sign this one is asked of the rule that will judge the signature.
+      canDecide: canDecide(ctx.db, ctx.user, getApproval(ctx.db, row.id)),
       ...row,
       titleAr: row.title_ar,
       titleEn: row.title_en,

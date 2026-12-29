@@ -4,6 +4,22 @@ import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, in
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
+/**
+ * A balance with nothing granted and nothing taken says nothing, and a person on
+ * one shift had one for every other shift. Each leave type keeps at least a card.
+ */
+function worthShowing(list) {
+  const kind = (b) => b.key || b.leave_type_id;
+  const used = list.filter((b) => Number(b.entitled_days) > 0 || Number(b.used_days) > 0);
+  const kinds = new Set(used.map(kind));
+  for (const b of list) {
+    if (kinds.has(kind(b))) continue;
+    kinds.add(kind(b));
+    used.push(b);
+  }
+  return used;
+}
+
 export async function renderLeaves(ctx) {
   const [balances, mine, all, colleagues, myShifts] = await Promise.all([
     api.balances().catch(() => ({ balances: [] })),
@@ -18,7 +34,7 @@ export async function renderLeaves(ctx) {
   const balanceCards = h(
     'div',
     { class: 'grid kpi' },
-    balances.balances.map((b) =>
+    worthShowing(balances.balances).map((b) =>
       h(
         'div',
         { class: 'stat' },
