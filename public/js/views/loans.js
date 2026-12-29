@@ -74,7 +74,7 @@ export async function renderLoans(ctx) {
       : [
           h(
             'div',
-            { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+            { class: 'grid cols-2', style: { gap: '10px' } },
             field(t('loan.amount'), amount),
             field(t('loan.months'), months),
           ),

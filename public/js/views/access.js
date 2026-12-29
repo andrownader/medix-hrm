@@ -106,7 +106,7 @@ export async function renderPermissions() {
           { class: 'card-body' },
           h('div', { class: 'hint', style: { marginBlockEnd: '12px' } },
             t('perm.hint', 'الشيخ هنا هو اللي بيقرر مين يشوف إيه. صاحب العمل دايمًا معاه كل حاجة.')),
-          tableEl,
+          h('div', { class: 'table-wrap' }, tableEl),
         ),
       ),
       h(

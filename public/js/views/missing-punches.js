@@ -118,7 +118,7 @@ export async function renderMissingPunches(ctx) {
                 h(
                   'div',
                   { class: 'btn-row' },
-                  h('button', { class: 'btn primary sm', onclick: () => openFix(row) }, t('att.fixTitle')),
+                  h('button', { class: 'btn soft sm', onclick: () => openFix(row) }, t('att.fixTitle')),
                   h('button', { class: 'btn ghost sm', onclick: () => openCancel(row) }, t('att.cancelDay')),
                 ),
             },
@@ -155,7 +155,6 @@ export async function renderMissingPunches(ctx) {
     pageHead({
       title: t('att.missingTitle'),
       sub: t('att.missingSub'),
-      actions: h('button', { class: 'btn ghost sm', onclick: () => ctx.navigate('#/attendance') }, t('common.back')),
     }),
     h('div', { class: 'toolbar', style: { marginBlockEnd: '14px' } }, fromInput, toInput),
     container,

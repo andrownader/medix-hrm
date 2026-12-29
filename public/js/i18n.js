@@ -28,8 +28,12 @@ export const i18n = {
   /** Picks the right language from a pair of fields, e.g. {nameAr, nameEn}. */
   pick(obj, base) {
     if (!obj) return '';
-    const ar = obj[`${base}Ar`];
-    const en = obj[`${base}En`];
+    // Some answers carry the database's own names (name_ar), others the shaped
+    // ones (nameAr). Reading only the second left leave types, role names and
+    // the bell's titles blank.
+    const snake = base.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    const ar = obj[`${base}Ar`] ?? obj[`${snake}_ar`];
+    const en = obj[`${base}En`] ?? obj[`${snake}_en`];
     return this.lang === 'ar' ? ar || en || '' : en || ar || '';
   },
 
@@ -41,6 +45,7 @@ export const i18n = {
     }).format(Number(value || 0));
   },
 
+  /** Written with no-break spaces: a date never falls onto three lines. */
   fmtDate(dateString, opts = {}) {
     if (!dateString) return '—';
     const date = dateString instanceof Date ? dateString : new Date(dateString);
@@ -50,7 +55,7 @@ export const i18n = {
       month: 'short',
       year: 'numeric',
       ...opts,
-    }).format(date);
+    }).format(date).replace(/ /g, '\u00a0');
   },
 
   fmtDateTime(iso) {

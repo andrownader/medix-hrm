@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob, employeePicker } from '../ui.js';
+import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob, employeePicker, tabbed } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -110,38 +110,47 @@ export async function renderPayroll(ctx) {
 
     async function reload() {
       const data = await api.payrollIncentives(Number(year.value), Number(month.value)).catch(() => ({ items: [] }));
+      async function remove(item) {
+        const sure = await confirmDialog({
+          title: t('pay.deleteIncentive'),
+          text: `${item.nameAr} · ${i18n.fmtNumber(item.amount)} ${t('common.egp')}`,
+          confirmLabel: t('common.delete'),
+          danger: true,
+        });
+        if (!sure) return;
+        try {
+          await api.deletePayrollIncentive(item.id);
+          toast(t('pay.incentiveDeleted'), 'success');
+          await reload();
+        } catch (error) {
+          toast(error.message || t('err.generic'), 'error', 5000);
+        }
+      }
       rowsBox.replaceChildren(
-        ...(data.items.length
-          ? data.items.map((item) =>
-              h(
-                'div',
-                { class: 'bar-row' },
-                h('span', { class: 'bar-label' }, `${item.employeeCode} · ${item.nameAr}`),
-                h('span', { class: 'hint' }, item.reasonAr),
-                h('span', { class: 'bar-value num' }, i18n.fmtNumber(item.amount)),
+        table({
+          search: true,
+          columns: [
+            { label: t('common.employee'), strong: true, render: (item) => item.nameAr },
+            { label: t('common.code'), render: (item) => item.employeeCode },
+            { label: t('common.reason'), render: (item) => item.reasonAr },
+            { label: t('pay.amount'), align: 'end', render: (item) => i18n.fmtNumber(item.amount) },
+            {
+              label: '',
+              render: (item) =>
                 item.frozen
                   ? statusBadge('approved')
-                  : h(
-                      'button',
-                      {
-                        class: 'btn ghost sm',
-                        onclick: async () => {
-                          await api.deletePayrollIncentive(item.id).catch(() => {});
-                          await reload();
-                        },
-                      },
-                      t('common.delete'),
-                    ),
-              ),
-            )
-          : [h('div', { class: 'hint' }, t('pay.noIncentives'))]),
+                  : h('button', { class: 'btn ghost sm', onclick: () => remove(item) }, t('common.delete')),
+            },
+          ],
+          rows: data.items,
+          empty: h('div', { class: 'hint' }, t('pay.noIncentives')),
+        }),
       );
     }
 
     box.replaceChildren(
       h('div', { class: 'hint' }, t('pay.incentivesHint')),
       h('div', { class: 'btn-row' }, h('div', { style: { width: '120px' } }, year), h('div', { style: { width: '100px' } }, month)),
-      rowsBox,
       h('div', { class: 'grid', style: { gap: '8px', marginBlockStart: '8px' } },
         employee.wrap, amount, reason,
         h(
@@ -169,7 +178,10 @@ export async function renderPayroll(ctx) {
           t('pay.addIncentive'),
         ),
       ),
+          rowsBox,
     );
+    year.addEventListener('change', reload);
+    month.addEventListener('change', reload);
     await reload();
   }
 
@@ -228,17 +240,16 @@ export async function renderPayroll(ctx) {
     pageHead({
       title: t('pay.title'),
       sub: t('pay.sub'),
-      // One door to the board that says what is missing before the month is run.
-      actions: h(
-        'button',
-        { class: 'btn ghost sm', onclick: () => ctx.navigate('#/payroll/readiness') },
-        t('payroll.readinessLink', 'جاهزية المرتبات'),
-      ),
     }),
     notice ? h('div', { style: { marginBlockEnd: '16px' } }, notice) : null,
-    listCard,
-    h('div', { style: { marginBlockStart: '16px' } }, templateCard),
-    h('div', { style: { marginBlockStart: '16px' } }, incentivesCard),
+    tabbed({
+      key: 'payroll',
+      tabs: [
+        { id: 'months', label: t('pay.tab.months'), body: [listCard] },
+        { id: 'bonus', label: t('pay.tab.bonus'), body: [incentivesCard] },
+        { id: 'bank', label: t('bank.template'), body: [templateCard] },
+      ],
+    }),
   );
 }
 

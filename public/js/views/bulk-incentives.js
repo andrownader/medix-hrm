@@ -113,7 +113,7 @@ export async function renderBulkIncentives(ctx) {
         { class: 'grid', style: { gap: '12px' } },
         h(
           'div',
-          { class: 'grid', style: { gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' } },
+          { class: 'grid cols-3 keep-2', style: { gap: '12px' } },
           field(t('common.month', 'الشهر'), monthSelect()),
           field(t('common.year', 'السنة'), yearSelect()),
           field(t('bin.percent', 'النسبة %'), percentInput),
@@ -218,7 +218,7 @@ export async function renderBulkIncentives(ctx) {
         { class: 'grid', style: { gap: '16px' } },
         settings,
         summary,
-        state.loading ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list,
+        state.loading && !state.data ? h('div', { class: 'hint' }, t('common.loading', 'بيتحمّل...')) : list,
       ),
     );
   }

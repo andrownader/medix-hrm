@@ -1,8 +1,56 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, icon, toast, field, input, brandMark } from '../ui.js';
+import { h, icon, toast, field, input, brandMark, themedBrand } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
+
+/** A field with its picture, and an eye on the ones that hide what is typed. */
+function pictured(control, iconName, secret = false) {
+  const box = h('div', { class: `input-box${secret ? ' secret' : ''}` }, icon(iconName, { size: 20 }), control);
+  if (!secret) return box;
+  const peek = h(
+    'button',
+    {
+      class: 'peek',
+      type: 'button',
+      'aria-label': t('login.show'),
+      onclick: () => {
+        const show = control.type === 'password';
+        control.type = show ? 'text' : 'password';
+        peek.setAttribute('aria-label', t(show ? 'login.hide' : 'login.show'));
+        peek.replaceChildren(icon(show ? 'eyeOff' : 'eye', { size: 20 }));
+      },
+    },
+    icon('eye', { size: 20 }),
+  );
+  box.append(peek);
+  return box;
+}
+
+/** A day at the lab, drawn small: the page's one picture. Says nothing to read. */
+function dayPicture() {
+  const dots = (from, count, late = 0) =>
+    Array.from({ length: count }, (_, i) =>
+      h('span', {
+        class: `dot${i >= count - late ? ' late' : ''}`,
+        style: {
+          insetInlineStart: `calc(${from}% + ${Math.floor(i / 3) * 13}px)`,
+          top: `${4 + (i % 3) * 11.5}px`,
+          animationDelay: `${500 + i * 70}ms`,
+        },
+      }),
+    );
+  const row = (start, width, people) =>
+    h('div', { class: 'row' }, h('i', { style: { insetInlineStart: `${start}%`, width: `${width}%` } }), people);
+  return h(
+    'div',
+    { class: 'login-board on-glass', style: { position: 'relative' }, 'aria-hidden': 'true' },
+    row(14, 46, dots(7, 20, 4)),
+    row(38, 46, dots(30, 8)),
+    row(74, 26, []),
+    h('span', { class: 'sweep' }),
+  );
+}
 
 const DEMO = [
   { labelAr: 'مدير النظام', labelEn: 'Super Admin', email: 'admin@smarthrm.local', password: 'Admin@12345' },
@@ -56,9 +104,9 @@ export function renderPasswordChange({ user, onSuccess, onCancel }) {
       },
     },
     h('div', { class: 'sub', style: { marginBlockEnd: '14px' } }, t('pwd.forcedSub')),
-    field(t('pwd.current'), currentInput),
-    field(t('pwd.new'), nextInput),
-    field(t('pwd.confirm'), confirmInput),
+    field(t('pwd.current'), pictured(currentInput, 'lock', true)),
+    field(t('pwd.new'), pictured(nextInput, 'lock', true)),
+    field(t('pwd.confirm'), pictured(confirmInput, 'lock', true)),
     h('div', { class: 'hint', style: { marginBlock: '8px' } }, t('pwd.rules')),
     errorBox,
     h('div', { style: { marginBlockStart: '16px' } }, submit),
@@ -73,8 +121,8 @@ export function renderPasswordChange({ user, onSuccess, onCancel }) {
 
   return h(
     'div',
-    { class: 'login-main' },
-    h('div', { class: 'login-card' }, h('h2', {}, t('pwd.forcedTitle')), form),
+    { class: 'login-wrap solo' },
+    h('div', { class: 'login-main' }, h('div', { class: 'login-card' }, h('h2', {}, t('pwd.forcedTitle')), form)),
   );
 }
 
@@ -112,9 +160,9 @@ export function renderPinChange({ user, onSuccess, onCancel }) {
       },
     },
     h('div', { class: 'sub', style: { marginBlockEnd: '14px' } }, t('pin.forcedSub')),
-    field(t('pin.current'), currentInput),
-    field(t('pin.new'), nextInput),
-    field(t('pin.confirm'), confirmInput),
+    field(t('pin.current'), pictured(currentInput, 'lock', true)),
+    field(t('pin.new'), pictured(nextInput, 'lock', true)),
+    field(t('pin.confirm'), pictured(confirmInput, 'lock', true)),
     h('div', { class: 'hint', style: { marginBlock: '8px' } }, t('pin.rules')),
     errorBox,
     h('div', { style: { marginBlockStart: '16px' } }, submit),
@@ -132,10 +180,8 @@ export function renderPinChange({ user, onSuccess, onCancel }) {
       : null,
   );
 
+  // Placed where the sign-in card was, so only the card is built here.
   return h(
-    'div',
-    { class: 'login-main' },
-    h(
       'div',
       { class: 'login-card' },
       h('h2', {}, t('pin.forcedTitle')),
@@ -143,8 +189,7 @@ export function renderPinChange({ user, onSuccess, onCancel }) {
         ? h('div', { class: 'sub' }, `${user.employee.firstNameAr} ${user.employee.lastNameAr} · ${user.employee.code}`)
         : null,
       form,
-    ),
-  );
+    );
 }
 
 // The status the caller fetched (company name, demo flag). Kept so a language
@@ -155,12 +200,13 @@ let setupStatusCache = null;
 export function renderLogin({ onSuccess, prefill, status } = {}) {
   const codeInput = input({ name: 'employee_code', placeholder: 'EMP-0000', autocomplete: 'username' });
   const pinInput = input({ type: 'password', inputmode: 'numeric', name: 'pin', placeholder: '••••', autocomplete: 'current-password' });
-  const emailInput = input({ type: 'text', name: 'email', placeholder: 'username', autocomplete: 'username' });
-  const passwordInput = input({ type: 'password', name: 'password', placeholder: '••••••••' });
+  const emailInput = input({ type: 'text', name: 'email', placeholder: '', autocomplete: 'username' });
+  const passwordInput = input({ type: 'password', name: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
   // Switching language rebuilds the page, so whatever was typed (and any error
   // already showing) comes back with it instead of being wiped.
   let mode = prefill?.mode === 'email' ? 'email' : 'code';
   let errorKey = prefill?.error || null;
+  let pickedTheme = prefill?.theme || null;
   if (status) setupStatusCache = status;
   const setupInfo = setupStatusCache || {};
   const setupCompany = setupInfo.company || {};
@@ -191,11 +237,6 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       : '',
     h('span', { class: 'login-brand-company-name' }, companyName || ''),
   );
-  const footLine = h(
-    'div',
-    { class: 'login-foot', hidden: !companyName },
-    companyName ? `${companyName} · MEDIX` : '',
-  );
   const card = h('div', { class: 'login-card' });
 
   // One form is built per paint, with its own submit button, error box and
@@ -220,20 +261,6 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       },
       mode === 'code' ? t('login.forgotPin') : t('login.forgot'),
     );
-    const toggle = h(
-      'button',
-      {
-        class: 'btn ghost block login-mode',
-        type: 'button',
-        style: { marginBlockStart: '8px' },
-        onclick: () => {
-          mode = mode === 'code' ? 'email' : 'code';
-          paint();
-        },
-      },
-      mode === 'code' ? t('login.useEmail') : t('login.useCode'),
-    );
-
     async function send(request) {
       errorBox.hidden = true;
       submit.disabled = true;
@@ -255,8 +282,8 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
 
     const fields =
       mode === 'code'
-        ? [field(t('login.code'), codeInput), field(t('login.pin'), pinInput)]
-        : [field(t('login.identifier'), emailInput), field(t('login.password'), passwordInput)];
+        ? [field(t('login.code'), pictured(codeInput, 'user')), field(t('login.pin'), pictured(pinInput, 'lock', true))]
+        : [field(t('login.identifier'), pictured(emailInput, 'user')), field(t('login.password'), pictured(passwordInput, 'lock', true))];
 
     return h(
       'form',
@@ -273,13 +300,18 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       ...fields,
       errorBox,
       h('div', { style: { marginBlockStart: '18px' } }, submit),
-      toggle,
       forgotLink,
       forgotHint,
     );
   }
 
   function paint() {
+    modeSwitch.classList.toggle('second', mode === 'email');
+    modeButtons.forEach((button, i) => {
+      const on = (i === 0) === (mode === 'code');
+      button.classList.toggle('active', on);
+      button.setAttribute('aria-pressed', String(on));
+    });
     const demos =
       mode === 'email' && isDemo
         ? h(
@@ -310,9 +342,10 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
         : null;
 
     card.replaceChildren(
-      h('div', { class: 'login-brand' }, brandMark({ size: 46, subtitle: true }), cardCompany),
+      h('div', { class: 'login-brand' }, themedBrand({ size: 44 }), cardCompany),
       h('h2', {}, t('login.title')),
       h('div', { class: 'sub' }, mode === 'code' ? t('login.subCode') : t('login.sub')),
+      modeSwitch,
       buildForm(),
       demos || '',
     );
@@ -322,7 +355,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
     // The language picked here is the person's preference from now on, so the
     // app opens in it and the server copy is updated for their next sign-in.
     try {
-      await api.prefs({ locale: i18n.lang });
+      await api.prefs({ locale: i18n.lang, ...(pickedTheme ? { theme: pickedTheme } : {}) });
     } catch {
       /* the app still opens in the chosen language; the stored copy can lag */
     }
@@ -334,7 +367,49 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
     await onSuccess(user);
   }
 
+  const modeButton = (value, iconName, label) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        onclick: () => {
+          if (mode === value) return;
+          mode = value;
+          errorKey = null;
+          paint();
+          (mode === 'code' ? codeInput : emailInput).focus({ preventScroll: true });
+        },
+      },
+      icon(iconName, { size: 18 }),
+      label,
+    );
+  const modeButtons = [modeButton('code', 'users', t('login.modeStaff')), modeButton('email', 'shield', t('login.modeManagers'))];
+  const modeSwitch = h('div', { class: 'login-modes', role: 'group', 'aria-label': t('login.title') }, modeButtons);
+
   paint();
+
+  // The theme is chosen here too, and goes with the person into the app.
+  const themeKey = h(
+    'button',
+    {
+      class: 'icon-btn',
+      type: 'button',
+      'aria-label': t('nav.theme'),
+      title: t('nav.theme'),
+      onclick: () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        try {
+          localStorage.setItem('hrm.theme', next);
+        } catch {
+          /* private mode: the choice lasts for this visit */
+        }
+        pickedTheme = next;
+        themeKey.replaceChildren(icon(next === 'dark' ? 'sun' : 'moon'));
+      },
+    },
+    icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'),
+  );
 
   // The same toggle the signed-in app uses, so a person can read the sign-in
   // screen in their own language before they have an account session.
@@ -362,28 +437,26 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
   const wrap = h(
     'div',
     { class: 'login-wrap' },
-    h('div', { class: 'login-lang' }, langSwitch),
+    h('div', { class: 'login-tools' }, langSwitch, themeKey),
     h(
       'aside',
       { class: 'login-aside' },
+      brandMark({ size: 50, light: true }),
+      h('div', {}, companyLine, h('h1', {}, t('login.heroTitle')), h('p', {}, t('login.heroLine'))),
+      dayPicture(),
       h(
         'div',
-        {},
-        brandMark({ size: 46, light: true }),
-        companyLine,
-        h('h1', {}, t('login.heroTitle')),
-        h('p', {}, t('login.heroText')),
-        h(
-          'div',
-          { class: 'login-features' },
-          ['login.f1', 'login.f2', 'login.f3', 'login.f4'].map((key) =>
-            h('div', { class: 'login-feature' }, h('span', { class: 'tick' }, '✓'), h('span', {}, t(key))),
-          ),
-        ),
+        { class: 'login-points' },
+        [
+          ['clock', 'login.p1'],
+          ['calendar', 'login.p2'],
+          ['wallet', 'login.p3'],
+        ].map(([iconName, key]) => h('div', { class: 'login-point on-glass' }, icon(iconName, { size: 24 }), t(key))),
       ),
       footerNote,
     ),
-    h('div', { class: 'login-main' }, card, footLine),
+    h('div', { class: 'login-phone-brand' }, brandMark({ size: 40, light: true, subtitle: false }), h('b', {}, companyName || t('login.heroTitle'))),
+    h('div', { class: 'login-main' }, card),
   );
 
   // A language switch rebuilds the whole page from scratch, which is the only
@@ -400,6 +473,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
           email: emailInput.value,
           password: passwordInput.value,
           error: errorKey,
+          theme: pickedTheme,
         },
       }),
     );

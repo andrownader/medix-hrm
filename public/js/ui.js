@@ -77,6 +77,17 @@ const ICONS = {
   pin: 'M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Zm0-9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
   pushpin: 'M12 17v5M8.5 3h7l-1 5 3 3.5V13H6.5v-1.5L9.5 8l-1-5Z',
   inbox: 'M22 12h-6l-2 3h-4l-2-3H2m20 0-3-7H5l-3 7v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6Z',
+  hourglass: 'M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9s8 4 8 9',
+  wallet: 'M3 6h18v12H3V6Zm9 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
+  sliders: 'M4 7h10m4 0h2M4 17h2m4 0h10M16 4v6M8 14v6',
+  bars: 'M4 20V11m5 9V5m5 15v-7m5 7V8',
+  request: 'M4 4h16v12h-5l-3 4-3-4H4V4Z',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  megaphone: 'M3 10v4h4l8 5V5l-8 5H3Zm15-1a4 4 0 0 1 0 6',
+  x: 'M6 6l12 12M18 6 6 18',
+  lock: 'M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v4',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  eyeOff: 'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.6M6.5 6.6A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2',
   grid: 'M3 3h7v7H3V3Zm11 0h7v7h-7V3ZM3 14h7v7H3v-7Zm11 0h7v7h-7v-7Z',
 };
 
@@ -156,6 +167,23 @@ export function brandMark({ size = 40, subtitle = true, light = false, className
       style: { height: `${size}px`, width: `${size}px`, display: 'block' },
     }),
     h('span', { class: 'brand-text' }, ...parts),
+  );
+}
+
+/** The mark in both artworks; the theme shows the one that reads on it. */
+export function themedMark({ size = 40 } = {}) {
+  const image = (file, cls) =>
+    h('img', { class: cls, src: `/assets/${file}`, alt: 'MEDIX', width: size, height: size, decoding: 'sync' });
+  return [image('medix-mark-128-clean.png', 'only-light'), image('medix-mark-128-dark-clean.png', 'only-dark')];
+}
+
+/** The mark and the name, readable on whichever theme is showing. */
+export function themedBrand({ size = 42 } = {}) {
+  return h(
+    'span',
+    { class: 'brand-lockup' },
+    themedMark({ size }),
+    h('span', { class: 'brand-text' }, h('span', { class: 'brand-wordmark', style: { fontSize: `${Math.round(size * 0.44)}px` } }, 'MEDIX')),
   );
 }
 
@@ -365,9 +393,10 @@ export function sparkline(values, { color = 'var(--royal-600)', height = 30 } = 
   return svg;
 }
 
-export function lineChart({ labels, series, height = 190 }) {
-  const width = 640;
-  const pad = { top: 12, right: 8, bottom: 24, left: 30 };
+export function lineChart({ labels, series, height = 190, wide = false }) {
+  // Drawn at about the width it is shown, so its type keeps its size on a phone.
+  const width = window.innerWidth <= 620 ? 340 : wide && window.innerWidth > 1080 ? 1100 : 640;
+  const pad = { top: 12, right: 8, bottom: 26, left: 34 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
   const max = Math.max(1, ...series.flatMap((s) => s.values));
@@ -379,6 +408,8 @@ export function lineChart({ labels, series, height = 190 }) {
   svg.setAttribute('class', 'chart');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('role', 'img');
+  // Time runs left to right in both languages, and so do its figures.
+  svg.setAttribute('direction', 'ltr');
 
   for (let i = 0; i <= 4; i += 1) {
     const gy = pad.top + (plotH / 4) * i;
@@ -395,21 +426,22 @@ export function lineChart({ labels, series, height = 190 }) {
     text.setAttribute('x', pad.left - 8);
     text.setAttribute('y', gy + 3.5);
     text.setAttribute('text-anchor', 'end');
-    text.setAttribute('font-size', '9.5');
-    text.setAttribute('fill', 'var(--muted-2)');
+    text.setAttribute('font-size', '12');
+    text.setAttribute('fill', 'var(--muted)');
     text.textContent = String(Math.round(niceMax - (niceMax / 4) * i));
     svg.append(text);
   }
 
-  const labelStep = Math.max(1, Math.ceil(labels.length / 7));
+  const labelStep = Math.max(1, Math.ceil(labels.length / (width < 400 ? 5 : 10)));
   labels.forEach((label, i) => {
-    if (i % labelStep !== 0 && i !== labels.length - 1) return;
+    const last = labels.length - 1;
+    if (i !== last && (i % labelStep !== 0 || last - i < labelStep)) return;
     const text = document.createElementNS(SVG_NS, 'text');
     text.setAttribute('x', x(i));
     text.setAttribute('y', height - 6);
     text.setAttribute('text-anchor', 'middle');
-    text.setAttribute('font-size', '9.5');
-    text.setAttribute('fill', 'var(--muted-2)');
+    text.setAttribute('font-size', '12');
+    text.setAttribute('fill', 'var(--muted)');
     text.textContent = label;
     svg.append(text);
   });
@@ -425,14 +457,14 @@ export function lineChart({ labels, series, height = 190 }) {
         `${path} L${x(s.values.length - 1).toFixed(1)},${pad.top + plotH} L${x(0).toFixed(1)},${pad.top + plotH} Z`,
       );
       area.setAttribute('fill', s.color);
-      area.setAttribute('opacity', '0.08');
+      area.setAttribute('opacity', '0.14');
       svg.append(area);
     }
     const line = document.createElementNS(SVG_NS, 'path');
     line.setAttribute('d', path);
     line.setAttribute('fill', 'none');
     line.setAttribute('stroke', s.color);
-    line.setAttribute('stroke-width', '2.2');
+    line.setAttribute('stroke-width', '3');
     line.setAttribute('stroke-linecap', 'round');
     line.setAttribute('stroke-linejoin', 'round');
     svg.append(line);
@@ -442,7 +474,7 @@ export function lineChart({ labels, series, height = 190 }) {
       const dot = document.createElementNS(SVG_NS, 'circle');
       dot.setAttribute('cx', x(i));
       dot.setAttribute('cy', y(v));
-      dot.setAttribute('r', '3.5');
+      dot.setAttribute('r', '5');
       dot.setAttribute('fill', s.color);
       svg.append(dot);
     });
@@ -495,7 +527,16 @@ export function barList(items, { color = 'var(--royal-600)', secondaryColor = 'v
 // table scrolls sideways, so a wide sheet never loses the row's name. The
 // offsets depend on how wide the pinned columns actually render, so they are
 // measured once the table is in the page.
-export function table({ columns, rows, empty, rowKey, footer, search, onRowClick }) {
+/** An employee code stays in one piece instead of breaking at its dash. */
+export function whole(value) {
+  return typeof value === 'string' && /^[A-Za-z]+-\d+$/.test(value) ? h('span', { class: 'nowrap' }, value) : value;
+}
+
+/** The page and the search of each list, kept while the site is open, so saving
+    a row or coming back from a detail lands where the person was. */
+const listPlaces = new Map();
+
+export function table({ columns, rows, empty, rowKey, footer, search, onRowClick, pageSize = 20 }) {
   if (!rows?.length) {
     return empty || emptyState(t('common.noData'), '');
   }
@@ -516,7 +557,7 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
         h(
           'td',
           { class: cellClass(c, c.strong ? 'strong' : ''), dataset: stickyAttr(c, i) },
-          c.render ? c.render(row, index) : row[c.key] ?? '—',
+          whole(c.render ? c.render(row, index) : row[c.key] ?? '—'),
         ),
       ),
     ),
@@ -580,7 +621,42 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
     setTimeout(pin, 120);
     window.addEventListener('resize', pin, { passive: true });
   }
-  if (!search) return wrap;
+  const paged = pageSize > 0 && rowEls.length > pageSize;
+  if (!search && !paged) return wrap;
+
+  // A long list shows one page of rows. Every row stays in the table, so the
+  // search looks through all of them and a printed list is complete.
+  const pager = h('div', { class: 'no-print' });
+  const placeKey = `${location.hash}|${columns.map((c) => c.label).join('|')}`;
+  const place = listPlaces.get(placeKey) || { page: 1, needle: '' };
+  listPlaces.set(placeKey, place);
+  let { page } = place;
+  function paint() {
+    const matching = rowEls.filter((row) => !row.hidden);
+    const pages = paged ? Math.max(1, Math.ceil(matching.length / pageSize)) : 1;
+    page = Math.min(page, pages);
+    place.page = page;
+    matching.forEach((row, i) => row.classList.toggle('page-off', paged && Math.floor(i / pageSize) + 1 !== page));
+    clear(pager);
+    if (pages > 1) {
+      pager.append(
+        pagination({
+          page,
+          pageSize,
+          total: matching.length,
+          onChange: (next) => {
+            page = next;
+            paint();
+            wrap.scrollIntoView({ block: 'nearest' });
+          },
+        }),
+      );
+    }
+  }
+  if (!search) {
+    paint();
+    return h('div', { class: 'table-block' }, wrap, pager);
+  }
 
   // A name filter for the list already on the page: type part of a name and the
   // rows that do not carry it step out of the way. No submit button, no reload.
@@ -590,24 +666,32 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
     type: 'search',
     placeholder: typeof search === 'string' ? search : t('common.searchByName'),
     'aria-label': typeof search === 'string' ? search : t('common.searchByName'),
+    value: place.needle,
     oninput: (event) => {
-      const needle = event.target.value.trim().toLowerCase();
-      let shown = 0;
-      for (const row of rowEls) {
-        const hit = !needle || row.textContent.toLowerCase().includes(needle);
-        row.hidden = !hit;
-        if (hit) shown += 1;
-      }
-      noMatch.hidden = shown > 0;
+      place.needle = event.target.value;
+      page = 1;
+      filterRows();
     },
   });
+  function filterRows() {
+    const needle = place.needle.trim().toLowerCase();
+    let shown = 0;
+    for (const row of rowEls) {
+      const hit = !needle || row.textContent.toLowerCase().includes(needle);
+      row.hidden = !hit;
+      if (hit) shown += 1;
+    }
+    noMatch.hidden = shown > 0;
+    paint();
+  }
+  filterRows();
   const bar = h(
     'div',
     { class: 'filter-bar no-print' },
     icon('search', { size: 15 }),
     filterInput,
   );
-  return h('div', { class: 'table-block' }, bar, wrap, noMatch);
+  return h('div', { class: 'table-block' }, bar, wrap, noMatch, pager);
 }
 
 export function pagination({ page, pageSize, total, onChange }) {
@@ -643,6 +727,97 @@ export function pagination({ page, pageSize, total, onChange }) {
   );
 }
 
+/**
+ * Several parts of one long page, one at a time.
+ *
+ * All parts stay in the page, so nothing typed in one is lost by looking at
+ * another. The chosen part is remembered for this visit: saving refreshes the
+ * screen, and the person should land where he was.
+ */
+export function tabbed({ key, tabs }) {
+  const usable = tabs.filter((tab) => tab && [tab.body].flat(3).some(Boolean));
+  const storeKey = `hrm.tab.${key}`;
+  let current = null;
+  try {
+    current = sessionStorage.getItem(storeKey);
+  } catch {
+    /* private mode: always the first part */
+  }
+  if (!usable.some((tab) => tab.id === current)) current = usable[0]?.id;
+  const buttons = [];
+  const panes = [];
+  const show = (id) => {
+    usable.forEach((tab, i) => {
+      const on = tab.id === id;
+      buttons[i].classList.toggle('active', on);
+      buttons[i].setAttribute('aria-selected', String(on));
+      buttons[i].tabIndex = on ? 0 : -1;
+      panes[i].hidden = !on;
+      if (on) requestAnimationFrame(() => buttons[i].scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    });
+    try {
+      sessionStorage.setItem(storeKey, id);
+    } catch {
+      /* private mode */
+    }
+  };
+  usable.forEach((tab, i) => {
+    buttons.push(
+      h(
+        'button',
+        {
+          class: 'tab',
+          type: 'button',
+          role: 'tab',
+          onclick: () => show(tab.id),
+          onkeydown: (event) => {
+            const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+            if (!step) return;
+            const forward = document.documentElement.dir === 'rtl' ? -step : step;
+            const next = (i + forward + usable.length) % usable.length;
+            show(usable[next].id);
+            buttons[next].focus();
+          },
+        },
+        tab.label,
+      ),
+    );
+    panes.push(h('div', { class: 'tab-pane', role: 'tabpanel' }, tab.body));
+  });
+  show(current);
+  return h('div', {}, h('div', { class: 'tabs no-print', role: 'tablist' }, buttons), panes);
+}
+
+/**
+ * On a phone a row of filters stands between the person and the list. The first
+ * control (the search) stays, the rest open with one tap.
+ */
+export function foldFilters(toolbar, key) {
+  const storeKey = `hrm.filters.${key}`;
+  const paint = () => {
+    const open = sessionStorage.getItem(storeKey) === '1';
+    toolbar.classList.toggle('open', open);
+    button.setAttribute('aria-expanded', String(open));
+  };
+  const button = h(
+    'button',
+    {
+      class: 'btn ghost filter-toggle',
+      type: 'button',
+      onclick: () => {
+        sessionStorage.setItem(storeKey, sessionStorage.getItem(storeKey) === '1' ? '0' : '1');
+        paint();
+      },
+    },
+    icon('filter'),
+    t('common.filter'),
+  );
+  toolbar.classList.add('foldable');
+  toolbar.firstElementChild?.after(button);
+  paint();
+  return toolbar;
+}
+
 export function emptyState(title, text, iconName = 'inbox') {
   return h(
     'div',
@@ -657,8 +832,11 @@ export function field(label, control, hint) {
   return h('div', { class: 'field' }, h('label', {}, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
 }
 
-export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled }) {
+// Anything else a screen passes (a handler, a width, a keyboard hint) reaches
+// the field. Dropping it silently left date filters that did nothing.
+export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled, ...rest }) {
   return h('input', {
+    ...rest,
     class: 'input',
     type,
     value,
@@ -676,10 +854,12 @@ export function textarea({ value = '', placeholder = '', name, rows = 3 }) {
   return h('textarea', { class: 'textarea', name, placeholder, rows }, value);
 }
 
-export function select({ options, value, name, onChange, disabled }) {
+export function select({ options, value, name, onChange, disabled, ...rest }) {
   const el = h(
     'select',
-    { class: 'select', name, disabled },
+    // As in input(): the month pickers of the advance and the bonuses passed
+    // their handler here, it was dropped, and every save went to this month.
+    { ...rest, class: 'select', name, disabled },
     options.map((opt) =>
       h('option', { value: opt.value, selected: String(opt.value) === String(value) }, opt.label),
     ),
@@ -729,7 +909,7 @@ export function modal({ title, sub, content, footer, wide = false, onClose }) {
   const backdrop = h('div', { class: 'modal-backdrop' });
   const panel = h(
     'div',
-    { class: `modal${wide ? ' wide' : ''}` },
+    { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': typeof title === 'string' ? title : undefined, tabindex: '-1' },
     h('div', { class: 'modal-head' }, h('div', {}, h('h3', {}, title), sub ? h('div', { class: 'sub' }, sub) : null)),
     h('div', { class: 'modal-body' }, content),
     footer ? h('div', { class: 'modal-foot' }, footer) : null,
@@ -742,11 +922,16 @@ export function modal({ title, sub, content, footer, wide = false, onClose }) {
     if (event.key === 'Escape') close();
   };
   document.addEventListener('keydown', onKey);
+  const cameFrom = document.activeElement;
   root.append(backdrop);
+  panel.focus({ preventScroll: true });
 
   function close() {
+    if (backdrop.classList.contains('closing')) return;
     document.removeEventListener('keydown', onKey);
-    backdrop.remove();
+    backdrop.classList.add('closing');
+    setTimeout(() => backdrop.remove(), 190);
+    if (cameFrom?.isConnected) cameFrom.focus?.({ preventScroll: true });
     onClose?.();
   }
   return { close, panel };
@@ -813,14 +998,13 @@ export function toast(message, type = 'info', timeout = 3600) {
   const el = h(
     'div',
     { class: `toast ${type}` },
-    h('span', { class: 'ico' }, type === 'error' ? '⚠' : type === 'success' ? '✓' : 'ℹ'),
+    h('span', { class: 'ico' }, icon(type === 'error' ? 'alert' : type === 'success' ? 'check' : 'bell', { size: 16 })),
     h('span', {}, message),
+    h('span', { class: 'life', style: { animationDuration: `${timeout}ms` } }),
   );
   root.append(el);
   setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(8px)';
-    el.style.transition = 'all .25s ease';
+    el.classList.add('leaving');
     setTimeout(() => el.remove(), 260);
   }, timeout);
 }
