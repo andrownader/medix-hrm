@@ -1,0 +1,35 @@
+{
+  // A copy to try a branch on, with made-up data only. It has its own Worker, its
+  // own storage and no route, so it can never take the live address or read the
+  // live data.   npx wrangler deploy -c wrangler.preview.jsonc
+  "name": "medix-hrm-preview",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "HRM", "class_name": "Hrm" }]
+  },
+  "exports": {
+    "Hrm": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"],
+    "not_found_handling": "single-page-application",
+    "html_handling": "none"
+  },
+  "rules": [
+    { "type": "Data", "globs": ["**/*.ttf", "**/*.png", "**/*.xlsx"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }
+  ],
+  "vars": {
+    "NODE_ENV": "production",
+    "HRM_DEMO": "1",
+    "COOKIE_SECURE": "1",
+    "HRM_OBJECT_NAME": "preview",
+    "HRM_RANDOM_TEMP_PASSWORDS": "1"
+  }
+}
