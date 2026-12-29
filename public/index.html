@@ -6,16 +6,7 @@
     <meta name="theme-color" content="#0A1730" />
     <meta name="color-scheme" content="light" />
     <title>MEDIX — نظام إدارة الموارد البشرية</title>
-    <script>
-      // The stored language has to settle the direction before anything paints,
-      // otherwise an English reader sees the Arabic layout for a moment.
-      try {
-        if (localStorage.getItem('hrm.lang') === 'en') {
-          document.documentElement.lang = 'en';
-          document.documentElement.dir = 'ltr';
-        }
-      } catch (e) {}
-    </script>
+    <script src="/js/lang-first.js"></script>
     <link rel="icon" href="/assets/medix-icon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/assets/medix-icon-180.png" />
     <link rel="preload" as="image" href="/assets/medix-mark-128-clean.png" fetchpriority="high" />

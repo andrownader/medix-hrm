@@ -486,7 +486,7 @@ export async function renderEmployeeProfile(ctx) {
 
     return h(
       'div',
-      { class: 'grid', style: { gap: '8px', width: '240px' } },
+      { class: 'grid', style: { gap: '8px', width: 'min(240px, 100%)' } },
       h('label', { class: 'hint' }, t('pay.basis')),
       basis,
       monthlyField,
@@ -533,9 +533,12 @@ export async function renderEmployeeProfile(ctx) {
       const end = input({ type: 'time', value: own?.endTime || shift.endTime, 'aria-label': t('emp.ownEnd', 'إلى') });
       const times = h(
         'div',
-        { style: { display: 'grid', gridTemplateColumns: 'auto 1fr auto 1fr', gap: '6px', alignItems: 'center', fontSize: '13px' } },
-        h('span', {}, t('emp.ownStart', 'من')), start,
-        h('span', {}, t('emp.ownEnd', 'إلى')), end,
+        // Side by side where there is room, one under the other on a phone.
+        { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 14px', fontSize: '13px' } },
+        [[t('emp.ownStart', 'من'), start], [t('emp.ownEnd', 'إلى'), end]].map(([label, control]) => {
+          control.style.width = '140px';
+          return h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, h('span', { style: { minWidth: '24px' } }, label), control);
+        }),
       );
       const ownRow = h(
         'div',
@@ -550,7 +553,7 @@ export async function renderEmployeeProfile(ctx) {
       );
       const syncOwn = () => {
         ownRow.style.display = box.checked ? 'grid' : 'none';
-        times.style.display = ownBox.checked ? 'grid' : 'none';
+        times.style.display = ownBox.checked ? 'flex' : 'none';
       };
       ownBox.addEventListener('change', syncOwn);
       box.addEventListener('change', syncOwn);

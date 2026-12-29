@@ -765,8 +765,8 @@ input, select, textarea, button {
 .grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.kpi { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-.grid.split-2-1 { grid-template-columns: 2fr 1fr; }
-.grid.split-1-2 { grid-template-columns: 1fr 2fr; }
+.grid.split-2-1 { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.grid.split-1-2 { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 
 /* -------------------------------- stats ---------------------------------- */
 .stat {
@@ -1389,7 +1389,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 .approval-item .title { font-weight: 600; font-size: 13.5px; color: var(--text); }
 .approval-item .meta { font-size: 12px; color: var(--muted); margin-block-start: 3px; }
 
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; font-size: 13.5px; }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 18px; font-size: 13.5px; }
 .kv .k { color: var(--muted); }
 .kv .v { color: var(--text); font-weight: 600; }
 
@@ -1467,7 +1467,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .login-card h2 { font-size: 24px; }
   .login-card .btn { font-size: 13px; }
   .login-foot { inset-block-end: 14px; font-size: 11.5px; }
-  .grid.split-2-1, .grid.split-1-2 { grid-template-columns: 1fr; }
+  .grid.split-2-1, .grid.split-1-2 { grid-template-columns: minmax(0, 1fr); }
   .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
