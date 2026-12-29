@@ -514,7 +514,16 @@ export function barList(items, { color = 'var(--royal-600)', secondaryColor = 'v
 // table scrolls sideways, so a wide sheet never loses the row's name. The
 // offsets depend on how wide the pinned columns actually render, so they are
 // measured once the table is in the page.
-export function table({ columns, rows, empty, rowKey, footer, search, onRowClick, pageSize = 0 }) {
+/** An employee code stays in one piece instead of breaking at its dash. */
+export function whole(value) {
+  return typeof value === 'string' && /^[A-Za-z]+-\d+$/.test(value) ? h('span', { class: 'nowrap' }, value) : value;
+}
+
+/** The page and the search of each list, kept while the site is open, so saving
+    a row or coming back from a detail lands where the person was. */
+const listPlaces = new Map();
+
+export function table({ columns, rows, empty, rowKey, footer, search, onRowClick, pageSize = 20 }) {
   if (!rows?.length) {
     return empty || emptyState(t('common.noData'), '');
   }
@@ -535,7 +544,7 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
         h(
           'td',
           { class: cellClass(c, c.strong ? 'strong' : ''), dataset: stickyAttr(c, i) },
-          c.render ? c.render(row, index) : row[c.key] ?? '—',
+          whole(c.render ? c.render(row, index) : row[c.key] ?? '—'),
         ),
       ),
     ),
@@ -605,11 +614,15 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
   // A long list shows one page of rows. Every row stays in the table, so the
   // search looks through all of them and a printed list is complete.
   const pager = h('div', { class: 'no-print' });
-  let page = 1;
+  const placeKey = `${location.hash}|${columns.map((c) => c.label).join('|')}`;
+  const place = listPlaces.get(placeKey) || { page: 1, needle: '' };
+  listPlaces.set(placeKey, place);
+  let { page } = place;
   function paint() {
     const matching = rowEls.filter((row) => !row.hidden);
     const pages = paged ? Math.max(1, Math.ceil(matching.length / pageSize)) : 1;
     page = Math.min(page, pages);
+    place.page = page;
     matching.forEach((row, i) => row.classList.toggle('page-off', paged && Math.floor(i / pageSize) + 1 !== page));
     clear(pager);
     if (pages > 1) {
@@ -627,8 +640,10 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
       );
     }
   }
-  paint();
-  if (!search) return h('div', { class: 'table-block' }, wrap, pager);
+  if (!search) {
+    paint();
+    return h('div', { class: 'table-block' }, wrap, pager);
+  }
 
   // A name filter for the list already on the page: type part of a name and the
   // rows that do not carry it step out of the way. No submit button, no reload.
@@ -638,19 +653,25 @@ export function table({ columns, rows, empty, rowKey, footer, search, onRowClick
     type: 'search',
     placeholder: typeof search === 'string' ? search : t('common.searchByName'),
     'aria-label': typeof search === 'string' ? search : t('common.searchByName'),
+    value: place.needle,
     oninput: (event) => {
-      const needle = event.target.value.trim().toLowerCase();
-      let shown = 0;
-      for (const row of rowEls) {
-        const hit = !needle || row.textContent.toLowerCase().includes(needle);
-        row.hidden = !hit;
-        if (hit) shown += 1;
-      }
-      noMatch.hidden = shown > 0;
+      place.needle = event.target.value;
       page = 1;
-      paint();
+      filterRows();
     },
   });
+  function filterRows() {
+    const needle = place.needle.trim().toLowerCase();
+    let shown = 0;
+    for (const row of rowEls) {
+      const hit = !needle || row.textContent.toLowerCase().includes(needle);
+      row.hidden = !hit;
+      if (hit) shown += 1;
+    }
+    noMatch.hidden = shown > 0;
+    paint();
+  }
+  filterRows();
   const bar = h(
     'div',
     { class: 'filter-bar no-print' },
@@ -754,6 +775,36 @@ export function tabbed({ key, tabs }) {
   return h('div', {}, h('div', { class: 'tabs no-print', role: 'tablist' }, buttons), panes);
 }
 
+/**
+ * On a phone a row of filters stands between the person and the list. The first
+ * control (the search) stays, the rest open with one tap.
+ */
+export function foldFilters(toolbar, key) {
+  const storeKey = `hrm.filters.${key}`;
+  const paint = () => {
+    const open = sessionStorage.getItem(storeKey) === '1';
+    toolbar.classList.toggle('open', open);
+    button.setAttribute('aria-expanded', String(open));
+  };
+  const button = h(
+    'button',
+    {
+      class: 'btn ghost filter-toggle',
+      type: 'button',
+      onclick: () => {
+        sessionStorage.setItem(storeKey, sessionStorage.getItem(storeKey) === '1' ? '0' : '1');
+        paint();
+      },
+    },
+    icon('filter'),
+    t('common.filter'),
+  );
+  toolbar.classList.add('foldable');
+  toolbar.firstElementChild?.after(button);
+  paint();
+  return toolbar;
+}
+
 export function emptyState(title, text, iconName = 'inbox') {
   return h(
     'div',
@@ -768,8 +819,11 @@ export function field(label, control, hint) {
   return h('div', { class: 'field' }, h('label', {}, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
 }
 
-export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled }) {
+// Anything else a screen passes (a handler, a width, a keyboard hint) reaches
+// the field. Dropping it silently left date filters that did nothing.
+export function input({ type = 'text', value = '', placeholder = '', name, required, min, max, step, disabled, ...rest }) {
   return h('input', {
+    ...rest,
     class: 'input',
     type,
     value,

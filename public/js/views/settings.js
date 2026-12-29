@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, select, statusBadge, toast, field, input, table, emptyState, confirmDialog, printLetterhead, printFootline } from '../ui.js';
+import { h, card, pageHead, select, statusBadge, toast, field, input, table, emptyState, confirmDialog, printLetterhead, printFootline, tabbed } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -838,16 +838,15 @@ export async function renderSettings(ctx) {
     'div',
     {},
     pageHead({ title: t('set.title'), sub: t('set.sub') }),
-    labCard ? h('div', { style: { marginBlockEnd: '16px' } }, labCard) : null,
-    shiftsCard ? h('div', { style: { marginBlockEnd: '16px' } }, shiftsCard) : null,
-    entitlementCard ? h('div', { style: { marginBlockEnd: '16px' } }, entitlementCard) : null,
-    h('div', { class: 'grid split-2-1' }, attendanceCard, h('div', { class: 'grid', style: { gap: '16px' } }, leaveCard, rolesCard)),
-    h('div', { style: { marginBlockStart: '16px' } }, chainCard),
-    h('div', { style: { marginBlockStart: '16px' } }, insuranceCard),
-    h('div', { style: { marginBlockStart: '16px' } }, holidaysCard),
-    h('div', { style: { marginBlockStart: '16px' } }, penaltiesCard),
-    h('div', { style: { marginBlockStart: '16px' } }, notifyCard),
-    h('div', { style: { marginBlockStart: '16px' } }, kioskCard),
-    usersCard ? h('div', { style: { marginBlockStart: '16px' } }, usersCard) : null,
+    tabbed({
+      key: 'settings',
+      tabs: [
+        { id: 'attendance', label: t('nav.attendanceShort'), body: [attendanceCard, labCard, shiftsCard, kioskCard] },
+        { id: 'leave', label: t('set.tab.leave'), body: [leaveCard, entitlementCard, holidaysCard] },
+        { id: 'pay', label: t('nav.pay'), body: [insuranceCard, penaltiesCard] },
+        { id: 'approvals', label: t('set.tab.approvals'), body: [chainCard, notifyCard] },
+        { id: 'users', label: t('nav.accounts'), body: [rolesCard, usersCard] },
+      ],
+    }),
   );
 }

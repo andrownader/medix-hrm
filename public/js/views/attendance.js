@@ -17,6 +17,7 @@ import {
   pagination,
   icon,
   clear,
+  foldFilters,
 } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
@@ -550,7 +551,7 @@ export async function renderAttendanceRecords(ctx) {
       },
     });
 
-    const cardEl = h('div', { class: 'card' }, h('div', { class: 'card-body' }, filters, periodNote, chips, tableEl), pager);
+    const cardEl = h('div', { class: 'card' }, h('div', { class: 'card-body' }, foldFilters(filters, 'attendance'), periodNote, chips, tableEl), pager);
     clear(container).append(cardEl);
   }
 

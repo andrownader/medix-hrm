@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterhead, printFootline } from '../ui.js';
+import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterhead, printFootline, foldFilters } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -515,7 +515,7 @@ export async function renderReports(ctx) {
     printHeader,
     pageHead({ title: t('rep.title'), sub: t('rep.sub') }),
     tabs,
-    filters,
+    foldFilters(filters, 'reports'),
     payrollFilters,
     container,
     printFootline({

@@ -17,6 +17,8 @@ import {
   printLetterhead,
   printFootline,
   confirmDialog,
+  tabbed,
+  foldFilters,
 } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
@@ -205,7 +207,7 @@ export async function renderEmployees(ctx) {
       },
     });
 
-    const wrap = h('div', { class: 'card' }, h('div', { class: 'card-body' }, toolbar, tableEl), pager);
+    const wrap = h('div', { class: 'card' }, h('div', { class: 'card-body' }, foldFilters(toolbar, 'employees'), tableEl), pager);
     while (container.firstChild) container.firstChild.remove();
     container.append(wrap);
   }
@@ -1155,7 +1157,21 @@ export async function renderEmployeeProfile(ctx) {
     letterhead,
     pageHead({ title: t('emp.profile'), sub: `${i18n.pick(employee, 'name')} · ${employee.code}` }),
     header,
-    h('div', { class: 'grid split-2-1', style: { marginBlockStart: '16px' } }, h('div', { class: 'grid', style: { gap: '16px' } }, personal, locationCard, attendance), h('div', { class: 'grid', style: { gap: '16px' } }, employment, accountCard, bankCard, balances, adjustmentCard, documentsCard)),
+    h(
+      'div',
+      { style: { marginBlockStart: '16px' } },
+      tabbed({
+        key: 'employee',
+        tabs: [
+          { id: 'personal', label: t('emp.tab.personal'), body: [personal] },
+          { id: 'work', label: t('emp.tab.work'), body: [employment, bankCard] },
+          { id: 'attendance', label: t('nav.attendanceShort'), body: [attendance, locationCard] },
+          { id: 'leave', label: t('nav.leaves'), body: [balances, adjustmentCard] },
+          { id: 'documents', label: t('emp.tab.documents'), body: [documentsCard] },
+          { id: 'account', label: t('emp.tab.account'), body: [accountCard] },
+        ],
+      }),
+    ),
     printFootline({ user: ctx.user }),
   );
 }

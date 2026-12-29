@@ -45,6 +45,7 @@ export const i18n = {
     }).format(Number(value || 0));
   },
 
+  /** Written with no-break spaces: a date never falls onto three lines. */
   fmtDate(dateString, opts = {}) {
     if (!dateString) return '—';
     const date = dateString instanceof Date ? dateString : new Date(dateString);
@@ -54,7 +55,7 @@ export const i18n = {
       month: 'short',
       year: 'numeric',
       ...opts,
-    }).format(date);
+    }).format(date).replace(/ /g, '\u00a0');
   },
 
   fmtDateTime(iso) {

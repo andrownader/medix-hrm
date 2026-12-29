@@ -118,7 +118,7 @@ export async function renderMissingPunches(ctx) {
                 h(
                   'div',
                   { class: 'btn-row' },
-                  h('button', { class: 'btn primary sm', onclick: () => openFix(row) }, t('att.fixTitle')),
+                  h('button', { class: 'btn soft sm', onclick: () => openFix(row) }, t('att.fixTitle')),
                   h('button', { class: 'btn ghost sm', onclick: () => openCancel(row) }, t('att.cancelDay')),
                 ),
             },

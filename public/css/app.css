@@ -833,6 +833,7 @@ input, select, textarea, button {
 .section-tabs::-webkit-scrollbar { display: none; }
 .section-tabs[hidden] { display: none; }
 .section-tab {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -973,6 +974,9 @@ input, select, textarea, button {
   opacity: 0.75;
 }
 .badge.plain::before { display: none; }
+.badge.success { background: var(--success-bg); color: var(--success); }
+.badge.warning { background: var(--warning-bg); color: var(--warning); }
+.badge.danger, .chip.danger { background: var(--danger-bg); color: var(--danger); }
 .badge.green { background: var(--success-bg); color: var(--success); }
 .badge.orange { background: var(--warning-bg); color: var(--warning); }
 .badge.red { background: var(--danger-bg); color: var(--danger); }
@@ -1095,6 +1099,7 @@ input, select, textarea, button {
   flex-wrap: wrap;
 }
 .toolbar .input, .toolbar .select { height: 44px; width: auto; min-width: 150px; max-width: 100%; }
+.filter-toggle { display: none; }
 .search-wrap { position: relative; flex: 1; min-width: 190px; max-width: 340px; }
 
 /* The employee picker: a text box that narrows as it is typed, with the matches
@@ -1207,6 +1212,7 @@ table.table tfoot td {
 }
 table.table td.strong { color: var(--text); font-weight: 600; }
 table.table td.num, table.table th.num { text-align: end; font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }
 .cell-user { display: flex; align-items: center; gap: 9px; }
 .cell-user .name { font-weight: 600; color: var(--text); }
 .cell-user .sub { font-size: 12.5px; color: var(--muted); }
@@ -1309,6 +1315,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
+  flex: none;
   border: 0;
   background: transparent;
   min-height: 40px;
@@ -2010,6 +2017,11 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
     min-width: 0;
     max-width: none;
   }
+  /* The search and one key for the rest of the filters. */
+  .toolbar.foldable > :first-child { flex: 1 1 0; width: auto; }
+  .toolbar .filter-toggle { display: inline-flex; padding-inline: 14px; }
+  .toolbar.foldable:not(.open) > :nth-child(n + 3) { display: none !important; }
+  .toolbar.foldable.open .filter-toggle { background: var(--royal-50); color: var(--royal-600); }
   .grid.cols-4, .grid.cols-2 { grid-template-columns: minmax(0, 1fr); }
   .grid.keep-2, .grid.kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rate-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2035,6 +2047,8 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   .board-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .board-row > div:first-child { display: flex; justify-content: space-between; align-items: baseline; }
   .icon-btn { width: 42px; height: 42px; }
+  .filter-input { width: 100%; }
+  table.table td .btn-row { flex-wrap: nowrap; }
   /* A dialog is a sheet that comes up from the thumb's side. */
   .modal-backdrop { place-items: end center; padding: 0; }
   .modal, .modal.wide {
@@ -2735,17 +2749,22 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 
 /* ---------------------------- name filter ---------------------------- */
 .filter-bar {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-block-end: 8px;
+  margin-block-end: 12px;
   color: var(--muted);
 }
+.filter-bar > svg { position: absolute; inset-inline-start: 14px; pointer-events: none; }
+.card-body.flush .filter-bar { padding: 14px 16px 0; }
+.card-body.flush .filter-bar > svg { inset-inline-start: 30px; }
+.card-body.flush .filter-empty { padding: 12px 18px; }
 .filter-input {
   width: 260px;
   max-width: 100%;
   min-height: 42px;
-  padding: 6px 14px;
+  padding-block: 6px;
+  padding-inline: 38px 14px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--card);
