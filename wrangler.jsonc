@@ -6,6 +6,7 @@
   // The live address. Never deploy another Worker (for example a test copy) with this file: it would take the address over.
   "routes": [{ "pattern": "hr.nileegyptlabs.com", "custom_domain": true }],
   "workers_dev": true,
+  "build": { "command": "node scripts/guard-live.mjs" },
   "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [{ "name": "HRM", "class_name": "Hrm" }]
@@ -30,5 +31,21 @@
     "COOKIE_SECURE": "1",
     "HRM_OBJECT_NAME": "main",
     "HRM_RANDOM_TEMP_PASSWORDS": "1"
+  },
+  // Every branch gets a copy of its own to try before it is merged: its own
+  // address, its own empty storage, and made-up people that fill it by itself.
+  // Nothing above is shared with it. SESSION_SECRET is set once for all of them:
+  //   npx wrangler preview base-config secret put SESSION_SECRET
+  "previews": {
+    "durable_objects": {
+      "bindings": [{ "name": "HRM", "class_name": "Hrm" }]
+    },
+    "vars": {
+      "NODE_ENV": "production",
+      "HRM_DEMO": "1",
+      "COOKIE_SECURE": "1",
+      "HRM_OBJECT_NAME": "branch",
+      "HRM_RANDOM_TEMP_PASSWORDS": "1"
+    }
   }
 }

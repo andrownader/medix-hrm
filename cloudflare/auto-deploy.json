@@ -1,0 +1,4 @@
+{
+  "live": false,
+  "why": "master holds the redesign. It goes live when the customer has checked it and the owner says so: change live to true in a pull request."
+}

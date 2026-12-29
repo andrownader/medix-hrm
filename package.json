@@ -15,9 +15,13 @@
     "test": "node scripts/test-all.mjs",
     "cloud:dev": "wrangler dev",
     "cloud:schema": "node scripts/dump-cloud-schema.mjs",
-    "cloud:deploy": "wrangler deploy"
+    "cloud:deploy": "wrangler deploy",
+    "check": "node scripts/check-source.mjs && node scripts/check-bundle.mjs && node scripts/test-all.mjs",
+    "check:browser": "node tests/browser/check.mjs",
+    "deploy:live": "node scripts/deploy-live.mjs"
   },
   "devDependencies": {
+    "playwright": "^1.63.0",
     "wrangler": "^4.177.0"
   }
 }

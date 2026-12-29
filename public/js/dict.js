@@ -895,7 +895,6 @@ export const DICT = {
   'status.skipped': ['اتخطى — مفيش حد في المكان ده', 'Skipped - nobody in this seat'],
   'status.skippedNoAccount': ['اتخطى — مفيش حساب دخول للشخص ده', 'Skipped - this person has no login'],
   'status.rejected': ['مرفوض', 'Rejected'],
-  'status.cancelled': ['ملغي', 'Cancelled'],
   'status.auto_approved': ['اعتماد تلقائي', 'Auto approved'],
   'status.not_required': ['لا يحتاج اعتماد', 'Not required'],
   'status.active': ['نشط', 'Active'],

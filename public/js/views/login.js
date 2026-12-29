@@ -56,6 +56,8 @@ const DEMO = [
   { labelAr: 'مدير النظام', labelEn: 'Super Admin', email: 'admin@smarthrm.local', password: 'Admin@12345' },
   { labelAr: 'مدير الموارد البشرية', labelEn: 'HR Manager', email: 'hr@smarthrm.local', password: 'Hr@12345' },
   { labelAr: 'مدير قسم', labelEn: 'Department Manager', email: 'manager@smarthrm.local', password: 'Manager@12345' },
+  { labelAr: 'المدير المالي', labelEn: 'Finance Manager', email: 'fin@smarthrm.local', password: 'Employee@12345' },
+  { labelAr: 'مدير الحسابات', labelEn: 'Accounts Manager', email: 'acc@smarthrm.local', password: 'Employee@12345' },
   { labelAr: 'موظف', labelEn: 'Employee', email: 'employee@smarthrm.local', password: 'Employee@12345' },
 ];
 

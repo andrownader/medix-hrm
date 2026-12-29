@@ -87,7 +87,8 @@ async function main() {
   }
   const server = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), HRM_DB: DB_FILE },
+    // The owner may sign for finance only while nobody holds that seat.
+    env: { ...process.env, PORT: String(PORT), HRM_DB: DB_FILE, HRM_DEMO_FINANCE: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';

@@ -3,7 +3,7 @@ import { openDatabase, get } from './src/db.js';
 import { config, describeConfig } from './src/config.js';
 import { applyStagedRestore } from './src/backup.js';
 import { ensureReferenceData, isDemoInstall, needsSetup } from './src/install.js';
-import { seedDatabase } from './src/seed.js';
+import { fillDemo } from './src/demo.js';
 import { serveStatic, PUBLIC_DIR } from './src/http.js';
 import { createApi, SECURITY_HEADERS } from './src/app.js';
 import { secureCookieFor } from './src/config.js';
@@ -25,7 +25,7 @@ ensureReferenceData(db);
 let setupRequired = needsSetup(db);
 
 if (config.demo && setupRequired) {
-  const result = seedDatabase(db);
+  const result = fillDemo(db);
   if (result.seeded) {
     console.log(`[hrm] demo data installed: ${result.employees} employees`);
     setupRequired = needsSetup(db);

@@ -106,3 +106,19 @@ Deploy outside working hours: it restarts the system for a moment.
 
 It is public. No real employee data, passwords, keys or backups may be committed. Secrets live only in
 Cloudflare. `data/`, databases, exports, password lists and backups are ignored by Git.
+
+## From a change to the live site
+
+1. Work on a branch and open a pull request. GitHub runs the checks: nothing private, the Worker builds,
+   the tests, and every page as all six roles on a phone and a computer.
+2. Cloudflare gives the branch a copy of its own, at `https://<branch>-medix-hrm.andrownader.workers.dev`,
+   with its own storage and made-up people. Try it there. Sign in under "management" with the demo keys.
+3. Merge. Cloudflare deploys `master` to the live site while `cloudflare/auto-deploy.json` says `"live": true`,
+   then checks that the site answers.
+
+| Command | What it does |
+| --- | --- |
+| `npm run check` | the checks and tests, without a browser |
+| `npm run check:browser` | every page, every role (`BROWSER=chrome` uses the installed Chrome) |
+| `npx wrangler preview` | makes or updates the copy of the branch you are on |
+| `npx wrangler rollback` | puts the version before this one back on the live site |
