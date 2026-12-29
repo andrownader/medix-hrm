@@ -31,6 +31,7 @@ import { unreadCount } from '../services/notify.js';
 import { addDays, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
 import { leaveBalancesFor } from '../leave-balances.js';
+import { canDecideDeduction } from './deductions.js';
 
 /** The company record as the UI reads it: Arabic and English names side by side. */
 function shapeCompany(row) {
@@ -595,6 +596,9 @@ export function publicUser(db, row) {
     hasPin: Boolean(row.pin_hash),
     hasPassword: Boolean(row.password_hash),
     role: row.role_key,
+    // Only for the menu: the deductions page is empty for anyone who can neither
+    // raise one nor decide one. The server still checks every call itself.
+    decidesDeductions: canDecideDeduction(db, { role: row.role_key, employeeId: row.employee_id }),
     roleNameAr: row.role_name_ar,
     roleNameEn: row.role_name_en,
     locale: row.locale,

@@ -28,16 +28,16 @@
 
   --text: #0f172a;
   --text-2: #334155;
-  --muted: #64748b;
-  --muted-2: #94a3b8;
+  --muted: #4a5b80;
+  --muted-2: #64748b;
 
-  --success: #16a34a;
+  --success: #0f7a45;
   --success-bg: #e7f7ee;
-  --warning: #d97706;
+  --warning: #a04a06;
   --warning-bg: #fef3e2;
-  --danger: #dc2626;
+  --danger: #b4232a;
   --danger-bg: #fdeaea;
-  --info: #0284c7;
+  --info: #0369a1;
   --info-bg: #e3f3fd;
   --purple: #7c3aed;
   --purple-bg: #f1e9ff;
@@ -59,6 +59,12 @@
 }
 
 [data-theme="dark"] {
+  --success: #4ade80;
+  --warning: #fbbf5c;
+  --danger: #ff8b8b;
+  --info: #6cc5f7;
+  --purple: #b79bff;
+
   --bg: #070d1a;
   --bg-soft: #0b1424;
   --card: #0e1729;
@@ -760,7 +766,11 @@ input, select, textarea, button {
 .card-body { padding: 18px 20px; }
 .card-body.flush { padding: 0; }
 
-.grid { display: grid; gap: 16px; }
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+/* A grid child may shrink below its content: without this one wide table widens
+   its whole column, and on a phone the form above it leaves the screen. */
+.grid > * { min-width: 0; }
+.rate-row { gap: 8px; align-items: center; grid-template-columns: minmax(0, 1fr) 130px 170px; }
 .grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -897,9 +907,9 @@ input, select, textarea, button {
 .btn.primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
 .btn.ghost { background: var(--card); border-color: var(--border); color: var(--text-2); }
 .btn.ghost:hover { border-color: var(--border-strong); color: var(--text); background: var(--card-2); }
-.btn.danger { background: var(--danger); color: #fff; }
+.btn.danger { background: #b4232a; color: #fff; }
 .btn.danger:hover { filter: brightness(1.05); }
-.btn.success { background: var(--success); color: #fff; }
+.btn.success { background: #0f7a45; color: #fff; }
 .btn.soft { background: var(--royal-50); color: var(--royal-600); }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
 .btn.sm svg { width: 15px; height: 15px; }
@@ -1501,7 +1511,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
      the off-canvas sidebar into view. */
   .content { padding: 18px 16px; overflow-x: clip; }
   .topbar { padding-inline: 16px; }
-  .grid.cols-3 { grid-template-columns: 1fr; }
+  .grid.cols-3 { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 620px) {
@@ -1525,7 +1535,10 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
     min-width: 0;
     max-width: none;
   }
-  .grid.cols-4, .grid.cols-2 { grid-template-columns: 1fr; }
+  .grid.cols-4, .grid.cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .grid.keep-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rate-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rate-row > :first-child { grid-column: 1 / -1; }
   .field-row { grid-template-columns: 1fr; }
   .page-head h1 { font-size: 20px; }
   .punch-clock { font-size: 36px; }

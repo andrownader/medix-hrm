@@ -213,7 +213,7 @@ export async function renderAccounts(ctx) {
       body: h(
         'div',
         { class: 'grid', style: { gap: '10px' } },
-        h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+        h('div', { class: 'grid cols-2', style: { gap: '10px' } },
           field(t('acc.username'), username),
           field(t('acc.email'), email),
         ),

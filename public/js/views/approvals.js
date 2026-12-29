@@ -430,7 +430,7 @@ export async function renderApprovalDetail(ctx) {
       h('div', { class: 'hint', style: { marginBlockEnd: '8px' } }, t('loan.adjustHint')),
       h(
         'div',
-        { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+        { class: 'grid cols-2', style: { gap: '10px' } },
         field(t('loan.amount'), amount),
         field(t('loan.months'), months),
       ),

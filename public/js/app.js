@@ -127,11 +127,12 @@ const NAV = [
     items: [
       { route: '#/reports', label: 'nav.reports', icon: 'chart', perm: 'reports.view_self' },
       { route: '#/departments', label: 'nav.departments', icon: 'building', perm: 'org.manage' },
-      { route: '#/payroll', label: 'nav.payroll', icon: 'chart', perm: ['employees.manage', 'payroll.view'] },
+      { route: '#/payroll', label: 'nav.payroll', icon: 'chart', perm: 'payroll.view' },
+      { route: '#/payroll/readiness', label: 'nav.payrollReadiness', icon: 'check', perm: ['employees.manage', 'payroll.view'] },
       { route: '#/advances', label: 'adv.nav', icon: 'briefcase', perm: 'payroll.manage' },
       { route: '#/bulk-incentives', label: 'bin.nav', icon: 'chart', perm: 'payroll.manage' },
       { route: '#/payslips', label: 'nav.payslips', icon: 'file', perm: ['payroll.view'] },
-      { route: '#/deductions', label: 'nav.deductions', icon: 'clipboard', perm: ['employees.view_department', 'payroll.view'] },
+      { route: '#/deductions', label: 'nav.deductions', icon: 'clipboard', when: (user) => can('employees.view_department') || user.decidesDeductions },
       { route: '#/my-payslips', label: 'nav.myPayslips', icon: 'file' },
       { route: '#/announcements', label: 'ann.nav', icon: 'inbox', perm: 'employees.manage' },
       { route: '#/accounts', label: 'acc.title', icon: 'shield', page: 'accounts' },
@@ -191,7 +192,8 @@ export function pageForRoute(hash) {
 }
 
 export function canOpenPage(pageKey) {
-  if (!pageKey) return true;
+  // The dashboard is where every account lands, so the menu always offers it.
+  if (!pageKey || pageKey === 'dashboard') return true;
   return pages().includes(pageKey);
 }
 
@@ -200,6 +202,11 @@ export function can(permission) {
   if (state.user.role === 'super_admin') return true;
   if (Array.isArray(permission)) return permission.some((p) => state.user.permissions.includes(p));
   return state.user.permissions.includes(permission);
+}
+
+/** The employee search answers only people who may open the employee list. */
+export function canSearchEmployees() {
+  return can(['employees.view_all', 'employees.view_department']) && canOpenPage('employees');
 }
 
 export function navigate(route) {
@@ -326,7 +333,7 @@ function buildShell() {
       h('div', { class: 'page-sub', id: 'page-sub' }, ''),
     ),
     h('div', { class: 'topbar-spacer' }),
-    employeeSearchBox(),
+    canSearchEmployees() ? employeeSearchBox() : null,
     langToggle(),
     h(
       'button',
@@ -583,6 +590,7 @@ function buildNav() {
     const items = group.items.filter(
       (item) =>
         (!item.perm || can(item.perm)) &&
+        (!item.when || item.when(state.user)) &&
         (!item.requiresEmployee || state.user.employeeId) &&
         canOpenPage(pageForRoute(item.route)),
     );

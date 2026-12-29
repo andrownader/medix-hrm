@@ -730,11 +730,11 @@ export async function renderSettings(ctx) {
               })
             : emptyState(t('set.users'), t('set.usersHint')),
           h('div', { class: 'grid', style: { gap: '10px', marginBlockStart: '14px' } },
-            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
               field(t('set.username'), username),
               field(t('set.role'), role),
             ),
-            h('div', { class: 'grid', style: { gap: '10px', gridTemplateColumns: '1fr 1fr' } },
+            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
               field(t('set.email'), email),
               field(t('set.password'), password),
             ),
