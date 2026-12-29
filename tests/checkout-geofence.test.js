@@ -153,11 +153,18 @@ async function main() {
     const today = (open.body?.rows || []).find((row) => row.checkInAt && !row.checkOutAt);
     check('the day is still open after the refused punches', Boolean(today), open.body?.rows?.length);
     // A check-out time after the punch that was recorded, whenever the test runs.
-    const nowLocal = new Date(Date.now() + 20 * 60 * 1000);
-    const hh = String(nowLocal.getHours()).padStart(2, '0');
-    const mm = String(nowLocal.getMinutes()).padStart(2, '0');
+    // In the company's time zone, not the one of the computer running the test,
+    // and never past midnight, which would be before the check-in.
+    const cairo = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    const later = cairo.format(new Date(Date.now() + 20 * 60 * 1000));
+    const clock = later > cairo.format(new Date()) ? later : '23:59';
     const corrected = await admin.post(`/api/attendance/${today.id}/correct`, {
-      check_out_time: `${hh}:${mm}`,
+      check_out_time: clock,
       reason: 'الموظف نسي يسجل انصرافه والموبايل كان مقفول',
     });
     check('HR can close the day by hand', corrected.status === 200, corrected.body);
