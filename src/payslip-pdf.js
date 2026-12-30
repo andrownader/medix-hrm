@@ -79,14 +79,27 @@ export function payslipRows(payslip) {
     { label: ar('pay.workedShifts'), detail: '', amount: count(payslip.workedShifts) },
     { label: ar('pay.leaveShifts'), detail: '', amount: count(payslip.leaveShifts) },
     { label: ar('pay.absentShifts'), detail: '', amount: count(payslip.absentShifts) },
-  ];
+    Number(payslip.unpaidLeaveDays || 0) > 0
+      ? { label: ar('pay.unpaidLeave'), detail: ar('pay.unpaidLeaveWhy'), amount: count(payslip.unpaidLeaveDays) }
+      : null,
+  ].filter(Boolean);
+
+  // The whole loan, which instalment this is, what was taken, and what is left.
+  const { loan } = payslip;
+  const loanRows = loan
+    ? [
+        { section: ar('pay.sectionLoan') },
+        { label: ar('pay.loanTotal'), detail: '', amount: amount(loan.total) },
+        { label: ar('pay.loanNumber'), detail: '', amount: ar('pay.loanNumberOf').replace('{k}', loan.number).replace('{n}', loan.months) },
+        { label: ar('pay.loanThis'), detail: '', amount: amount(loan.amount) },
+        { label: ar('pay.loanLeft'), detail: '', amount: amount(loan.left) },
+      ]
+    : [];
 
   const incentives = [
-    {
-      label: ar('pay.overtime'),
-      detail: `${count(payslip.overtimeHours)} ${ar('pay.hours')} × ${number.format(Number(payslip.shiftHourlyRate ?? payslip.hourlyRate ?? 0))} ${ar('pay.perHour')} × 1`,
-      amount: amount(payslip.overtimeAmount),
-    },
+    ...((payslip.overtimeRows || []).length
+      ? payslip.overtimeRows.map((row) => ({ label: ar('pay.overtime'), detail: row.reasonAr, amount: amount(row.amount) }))
+      : [{ label: ar('pay.overtime'), detail: '', amount: amount(0), muted: true }]),
     ...(payslip.incentives || []).map((item) => ({
       label: ar('pay.incentives'),
       detail: item.reasonAr || '',
@@ -142,6 +155,7 @@ export function payslipRows(payslip) {
     ...writtenOff,
     { label: ar('pay.net'), detail: '', amount: amount(payslip.netAmount), strong: !advanceRows.length, total: !advanceRows.length },
     ...advanceRows,
+    ...loanRows,
   ];
 }
 
@@ -203,34 +217,41 @@ function drawPayslip(page, payslip, { printedBy }) {
   page.rect(LEFT, top, WIDTH, 22, '#eef2f7');
   page.text(ar('pay.item'), COL.item.x, top + 6, { size: 9, color: '#334155', align: 'right', width: COL.item.width });
   page.text(ar('pay.details'), COL.detail.x, top + 6, { size: 9, color: '#334155', align: 'right', width: COL.detail.width });
-  page.text(`${ar('pay.amountShort')}${currency ? ` (${currency})` : ''}`, COL.amount.x, top + 6, {
+  page.text(`${ar('pay.amountShort')}${currency ? ` · ${currency}` : ''}`, COL.amount.x, top + 6, {
     size: 9, color: '#334155', align: 'right', width: COL.amount.width,
   });
   top += 22;
 
-  for (const row of payslipRows(payslip)) {
+  // A month with everything in it is tightened to stay on its one page.
+  const rows = payslipRows(payslip).map((row) => {
+    // A long reason wraps onto the next lines instead of being cut off.
+    const lines = row.detail ? page.document.font.wrap(row.detail, 8.5, COL.detail.width).slice(0, 3) : [];
+    return { ...row, lines, height: row.section ? 20 : Math.max(row.strong ? 22 : 18, lines.length > 1 ? 6 + lines.length * 11 : 0) };
+  });
+  const spare = A4.height - 150 - top - rows.reduce((sum, row) => sum + row.height, 0);
+  const trim = spare < 0 ? Math.min(4, -spare / rows.length) : 0;
+  for (const row of rows) {
+    const height = row.height - trim;
+    const lift = trim / 2;
     if (row.section) {
-      page.rect(LEFT, top, WIDTH, 20, '#f8fafc');
-      page.text(row.section, COL.item.x, top + 5, { size: 9.5, color: '#0f172a', align: 'right', width: COL.item.width });
-      top += 20;
+      page.rect(LEFT, top, WIDTH, height, '#f8fafc');
+      page.text(row.section, COL.item.x, top + 5 - lift, { size: 9.5, color: '#0f172a', align: 'right', width: COL.item.width });
+      top += height;
       continue;
     }
-    // A long reason wraps onto a second line instead of being cut off.
-    const lines = row.detail ? page.document.font.wrap(row.detail, 8.5, COL.detail.width).slice(0, 2) : [];
-    const height = Math.max(row.strong ? 22 : 18, lines.length > 1 ? 28 : 0);
     if (row.strong) page.rect(LEFT, top, WIDTH, height, '#eef2f7');
-    page.text(row.label || '', COL.item.x, top + 4, {
+    page.text(row.label || '', COL.item.x, top + 4 - lift, {
       size: row.strong ? 10 : 9.5,
       color: row.muted ? '#6b7280' : '#111827',
       align: 'right',
       width: COL.item.width,
     });
-    lines.forEach((line, index) => {
-      page.text(line, COL.detail.x, top + 5 + index * 11, {
+    row.lines.forEach((line, index) => {
+      page.text(line, COL.detail.x, top + 5 - lift + index * 11, {
         size: 8.5, color: '#6b7280', align: 'right', width: COL.detail.width,
       });
     });
-    page.text(row.amount || '', COL.amount.x, top + (row.strong ? 5 : 4), {
+    page.text(row.amount || '', COL.amount.x, top + (row.strong ? 5 : 4) - lift, {
       size: row.strong ? 11 : 9.5,
       color: row.muted ? '#6b7280' : '#111827',
       align: 'right',

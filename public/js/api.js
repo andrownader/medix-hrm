@@ -129,10 +129,9 @@ export const api = {
 
   setupStatus: () => request('GET', '/api/setup/status'),
   setup: (payload) => request('POST', '/api/setup', payload),
-  login: (email, password) =>
-    request('POST', '/api/auth/login', { email, password }, { keepOnUnauthorized: true }),
-  loginWithCode: (employeeCode, pin) =>
-    request('POST', '/api/auth/login', { employee_code: employeeCode, pin }, { keepOnUnauthorized: true }),
+  // A code or a username, with a PIN or a password: the server tells them apart.
+  login: (name, secret) =>
+    request('POST', '/api/auth/login', { employee_code: name, pin: secret }, { keepOnUnauthorized: true }),
   changePassword: (currentPassword, newPassword) =>
     request('POST', '/api/auth/change-password', { currentPassword, newPassword }),
   changePin: (currentPin, newPin) =>
@@ -187,7 +186,6 @@ export const api = {
   inbox: () => request('GET', '/api/approvals/inbox'),
   approval: (id) => request('GET', `/api/approvals/${id}`),
   decide: (id, payload) => request('POST', `/api/approvals/${id}/decide`, payload),
-  moveApprovalStep: (id, payload = {}) => request('POST', `/api/approvals/${id}/skip-step`, payload),
 
   employees: (params) => request('GET', `/api/employees?${new URLSearchParams(params)}`),
   employee: (id) => request('GET', `/api/employees/${id}`),

@@ -16,7 +16,8 @@ function period(payslip) {
 
 function amount(value, currency) {
   if (value == null) return t('pay.notPublished');
-  return `${i18n.fmtNumber(value)} ${currency || ''}`.trim();
+  // Piastres show when there are any, so the rows add up to the net by eye.
+  return `${i18n.fmtNumber(value, Number.isInteger(Number(value)) ? 0 : 2)} ${currency || ''}`.trim();
 }
 
 /** One row: the item, its details or reason, and the figure (or a count). */
@@ -80,16 +81,29 @@ function payslipSheet(payslip, ctx) {
     line(t('pay.workedShifts'), '', i18n.fmtNumber(payslip.workedShifts || 0)),
     line(t('pay.leaveShifts'), '', i18n.fmtNumber(payslip.leaveShifts || 0)),
     line(t('pay.absentShifts'), '', i18n.fmtNumber(payslip.absentShifts || 0)),
+    ...(Number(payslip.unpaidLeaveDays || 0) > 0
+      ? [line(t('pay.unpaidLeave'), t('pay.unpaidLeaveWhy'), h('bdi', {}, `${i18n.fmtNumber(payslip.unpaidLeaveDays)} ${t('pay.unpaidLeaveDays')}`))]
+      : []),
   ];
 
-  const overtimeRow = line(
-    t('pay.overtime'),
-    `${i18n.fmtNumber(payslip.overtimeHours || 0)} ${t('pay.hours')} × ${i18n.fmtNumber(payslip.shiftHourlyRate ?? payslip.hourlyRate ?? 0)} ${t('pay.perHour')} × 1`,
-    amount(payslip.overtimeAmount, currency),
+  // The loan as the person knows it: the whole, where he is in it, and what is left.
+  const loan = payslip.loan;
+  const loanRows = loan
+    ? [
+        line(t('pay.loanTotal'), '', amount(loan.total, currency)),
+        line(t('pay.loanNumber'), '', h('bdi', {}, t('pay.loanNumberOf').replace('{k}', i18n.fmtNumber(loan.number)).replace('{n}', i18n.fmtNumber(loan.months)))),
+        line(t('pay.loanThis'), '', amount(loan.amount, currency)),
+        line(t('pay.loanLeft'), '', amount(loan.left, currency)),
+      ]
+    : [];
+
+  // One row for each value the overtime number had; a month with none says so.
+  const overtimeRows = (payslip.overtimeRows || []).map((row) =>
+    line(t('pay.overtime'), i18n.lang === 'ar' ? row.reasonAr : row.reasonEn, amount(row.amount, currency)),
   );
 
   const incentiveRows = [
-    overtimeRow,
+    ...(overtimeRows.length ? overtimeRows : [line(t('pay.overtime'), '', amount(0, currency), { muted: true })]),
     ...((payslip.incentives || []).length
       ? (payslip.incentives || []).map((item) =>
           line(t('pay.incentives'), item.reasonAr || '', amount(item.amount, currency)),
@@ -121,7 +135,7 @@ function payslipSheet(payslip, ctx) {
       section(t('pay.sectionEarnings'), earnRows),
       section(t('pay.sectionAttendance'), attendanceRows),
       section(t('pay.sectionIncentives'), incentiveRows),
-      section(t('pay.sectionDeductions'), deductionRows),
+      section(t('pay.sectionDeductions'), deductionRows.length ? deductionRows : [line(t('pay.noDeductions'), '', '', { muted: true })]),
       ...(Number(payslip.writtenOffAmount || 0) > 0
         ? [
             h(
@@ -140,6 +154,7 @@ function payslipSheet(payslip, ctx) {
         h('td', { class: 'ps-detail' }, payslip.formulaConfirmed ? '' : t('pay.notPublishedNote')),
         h('td', { class: 'ps-amount num' }, amount(payslip.netAmount, currency)),
       ),
+      ...(loanRows.length ? section(t('pay.sectionLoan'), loanRows) : []),
     ),
   );
 

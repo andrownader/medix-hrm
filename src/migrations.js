@@ -8,7 +8,8 @@
  * This module talks to the raw node:sqlite handle and imports nothing from
  * db.js, which keeps db.js free to import it without a cycle.
  */
-import { LEAVE_APPROVAL_CHAIN, LEAVE_TYPES, LEAVE_TYPE_KEYS } from './leave-types.js';
+import { DEFAULT_APPROVAL_FLAGS, DEFAULT_CHAINS, LAB_DEPARTMENTS, chainJson } from './defaults.js';
+import { LEAVE_TYPES, LEAVE_TYPE_KEYS } from './leave-types.js';
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS } from './permissions.js';
 import { defaultPagesForRole, pagesForPermissions } from './pages.js';
 import fs from 'node:fs';
@@ -130,7 +131,7 @@ function normalizeLeaveTypes(db) {
 function normalizeLeavePolicy(db) {
   if (!hasTable(db, 'approval_policies')) return 0;
   const companies = db.prepare('SELECT id FROM companies').all();
-  const wanted = JSON.stringify(LEAVE_APPROVAL_CHAIN);
+  const wanted = chainJson(DEFAULT_CHAINS.leave);
   let changed = 0;
   for (const { id: companyId } of companies) {
     const row = db
@@ -141,7 +142,7 @@ function normalizeLeavePolicy(db) {
         "INSERT INTO approval_policies (company_id, request_type, levels_json, is_active) VALUES (?, 'leave', ?, 1)",
       ).run(companyId, wanted);
       changed += 1;
-    } else if (row.levels_json !== wanted) {
+    } else if (row.levels_json !== wanted && !getMeta(db, 'update.2026-12-30')) {
       db.prepare(
         "UPDATE approval_policies SET levels_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?",
       ).run(wanted, row.id);
@@ -849,7 +850,7 @@ function fixCompanyName(db) {
  *
  * The tables are new, `approval_requests` needs its request_type CHECK widened to
  * accept 'loan', payroll lines need a loan column, and accounts need a username
- * so a manager can sign in as "mr.taha" rather than an email address.
+ * so a manager can sign in as "lab.manager" rather than an email address.
  */
 function ensureLoanModule(db) {
   let changed = 0;
@@ -1762,6 +1763,100 @@ export function applyUpdate20261229(db) {
   return changes;
 }
 
+/**
+ * The customer's structure of 30 December 2026: the owner and the administrative
+ * manager as roles of their own, how each department is managed, rules that change
+ * on a screen, and leave days with and without a deduction.
+ */
+export function applyUpdate20261230(db) {
+  const changes = {};
+  if (!hasTable(db, 'departments') || !hasTable(db, 'employees') || !hasTable(db, 'users')) return changes;
+
+  // Several managers for one department: PCR, where each stands in for the others.
+  db.exec(`CREATE TABLE IF NOT EXISTS department_managers (
+    id            INTEGER PRIMARY KEY,
+    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    shift_id      INTEGER REFERENCES shifts(id) ON DELETE CASCADE,
+    employee_id   INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (department_id, shift_id, employee_id)
+  )`);
+  // A rule is never rewritten: a new row counts from its own day.
+  db.exec(`CREATE TABLE IF NOT EXISTS pay_rules (
+    id                 INTEGER PRIMARY KEY,
+    key                TEXT NOT NULL CHECK (key IN ('late','early','overtime','absence')),
+    value              REAL NOT NULL CHECK (value >= 0),
+    effective_from     TEXT NOT NULL,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  // One row for each day of an approved leave: payroll reads the days charged to pay.
+  db.exec(`CREATE TABLE IF NOT EXISTS leave_request_days (
+    id               INTEGER PRIMARY KEY,
+    leave_request_id INTEGER NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+    employee_id      INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    shift_id         INTEGER REFERENCES shifts(id),
+    work_date        TEXT NOT NULL,
+    charge           TEXT NOT NULL CHECK (charge IN ('free','balance','pay')),
+    UNIQUE (leave_request_id, shift_id, work_date)
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leave_days_person ON leave_request_days(employee_id, work_date)');
+
+  changes.isChemists = ensureColumn(db, 'departments', 'is_chemists', 'INTEGER NOT NULL DEFAULT 0');
+  changes.freeLeaveDays = ensureColumn(db, 'employees', 'free_leave_days', 'REAL');
+  // A step signed by the system manager for somebody who was away says so.
+  changes.stepStandIn = ensureColumn(db, 'approval_steps', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+
+  // A month finance has sent to the owner, and who signed in whose place.
+  changes.runSubmitted = ensureColumn(db, 'payroll_runs', 'submitted_at', 'TEXT');
+  changes.runStandIn = ensureColumn(db, 'payroll_runs', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+  changes.deductionStandIn = ensureColumn(db, 'deduction_requests', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+  // The most a penalty may take, kept with the request: it is held to when it is decided.
+  changes.deductionMax = ensureColumn(db, 'deduction_requests', 'max_amount', 'REAL');
+
+  // Roles and permissions this version adds. Grants the owner changed stay as they are.
+  changes.newRoles = ensureRolesAndPermissions(db);
+
+  // Once, on an installation that already has people: who may do what, and which
+  // requests wait for whom, are what the customer signed. The screens decide after that.
+  const people = Number(db.prepare('SELECT COUNT(*) AS c FROM users').get().c);
+  if (people && hasTable(db, 'app_meta') && !getMeta(db, 'update.2026-12-30')) {
+    changes.signedStructure = applySignedStructure(db);
+    setMeta(db, 'update.2026-12-30', new Date().toISOString());
+  }
+  return changes;
+}
+
+function applySignedStructure(db) {
+  const roleId = Object.fromEntries(db.prepare('SELECT id, key FROM roles').all().map((row) => [row.key, row.id]));
+  const permissionId = Object.fromEntries(db.prepare('SELECT id, key FROM permissions').all().map((row) => [row.key, row.id]));
+  const rename = db.prepare('UPDATE permissions SET name_ar = ?, name_en = ? WHERE key = ?');
+  for (const [key, ar, en] of PERMISSIONS) rename.run(ar, en, key);
+  const grant = db.prepare('INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)');
+  db.prepare('DELETE FROM role_permissions').run();
+  for (const [role, keys] of Object.entries(ROLE_PERMISSIONS)) for (const key of keys) grant.run(roleId[role], permissionId[key]);
+  // The role brings its pages again; ticks for one account are set from the accounts page.
+  if (hasTable(db, 'user_pages')) db.prepare('DELETE FROM user_pages').run();
+
+  for (const { id } of db.prepare('SELECT id FROM companies').all()) {
+    for (const [type, roles] of Object.entries(DEFAULT_CHAINS)) {
+      const row = db.prepare('SELECT id FROM approval_policies WHERE company_id = ? AND request_type = ?').get(id, type);
+      if (row) {
+        db.prepare("UPDATE approval_policies SET levels_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?").run(chainJson(roles), row.id);
+      } else {
+        db.prepare('INSERT INTO approval_policies (company_id, request_type, levels_json) VALUES (?, ?, ?)').run(id, type, chainJson(roles));
+      }
+    }
+  }
+  db.prepare("UPDATE settings SET value_json = ? WHERE key = 'attendance.approval_flags'").run(JSON.stringify(DEFAULT_APPROVAL_FLAGS));
+
+  // How each department of a lab is managed. A department the list does not know
+  // keeps what it has.
+  const set = db.prepare('UPDATE departments SET manager_scope = ?, is_chemists = ? WHERE lower(name_en) = ?');
+  for (const [name, scope, chemists] of LAB_DEPARTMENTS) set.run(scope, chemists, name);
+  return 1;
+}
+
 export function applyMigrations(db) {
   const summary = { version: SCHEMA_VERSION, changes: {} };
 
@@ -1859,6 +1954,8 @@ export function applyMigrations(db) {
   summary.changes.userPages = ensureUserPages(db);
   summary.changes.documentContent = ensureDocumentContent(db);
   summary.changes.payrollReadIndexes = ensurePayrollReadIndexes(db);
+
+  Object.assign(summary.changes, applyUpdate20261230(db));
 
   const current = Number(getMeta(db, 'schema_version') || 1);
   if (current < SCHEMA_VERSION) {

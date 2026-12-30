@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, emptyState, toast, input, select, field, icon, printLetterhead, printFootline } from '../ui.js';
+import { h, card, pageHead, emptyState, toast, input, select, field, icon, printLetterhead, printFootline, confirmDialog, employeePicker, pagination } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -12,12 +12,29 @@ function accountName(account) {
   return person || account.username || account.email || `#${account.id}`;
 }
 
+/** A name and a password on a slip, shown once. */
+function passwordSlip(ctx, { title, name, login, password }) {
+  return h(
+    'div',
+    { class: 'print-slip' },
+    printLetterhead({ title, user: ctx.user, company: ctx.meta?.company }),
+    h('div', { class: 'slip-title' }, i18n.pick(ctx.meta?.company || {}, 'name')),
+    name ? h('div', { class: 'slip-name' }, name) : null,
+    h('div', { class: 'slip-row' }, h('span', {}, t('acc.username')), h('b', {}, login || '')),
+    h('div', { class: 'slip-row' }, h('span', {}, t('acc.password')), h('b', { class: 'slip-pin' }, password)),
+    h('div', { class: 'slip-note' }, t('acc.passwordOnce')),
+    printFootline({ user: ctx.user }),
+    h('div', { class: 'btn-row no-print' }, h('button', { class: 'btn ghost sm', type: 'button', onclick: () => window.print() }, t('common.print'))),
+  );
+}
+
 /**
- * Accounts and the pages each one may open.
+ * Accounts: who signs in, as what, and what he opens.
  *
- * One page: create an account at the top, then for each account tick the pages
- * it opens. The ticks are what the server enforces; the role is only a preset
- * that fills them in.
+ * A manager's account comes from his employee file, so this page sends you to
+ * «المنصب» on his card for one. Only an owner or a system manager is made here on
+ * his own. The role brings the pages; ticks saved for one account are an exception,
+ * and are marked as one.
  */
 export async function renderAccounts(ctx) {
   const container = h('div', {});
@@ -25,6 +42,9 @@ export async function renderAccounts(ctx) {
   let catalogue = [];
   let groups = [];
   const openEditors = new Set();
+  const slips = new Map();
+  const state = { search: '', role: '', page: 1 };
+  const PAGE = 12;
 
   function buildGroups() {
     groups = [];
@@ -90,6 +110,7 @@ export async function renderAccounts(ctx) {
       saveButton.disabled = true;
       try {
         await api.updateUserPages(account.id, [...selected]);
+        openEditors.delete(account.id);
         toast(t('acc.saved'), 'success', 2500);
         await load();
       } catch (error) {
@@ -99,17 +120,19 @@ export async function renderAccounts(ctx) {
       }
     };
 
-    const presetButton = h(
-      'button',
-      { class: 'btn ghost sm' },
-      t('acc.applyRole'),
-    );
-    presetButton.onclick = () => {
-      const preset = ((data.roles || []).find((item) => item.key === account.role) || {}).pages || [];
-      selected.clear();
-      for (const key of preset) selected.add(key);
-      editor.replaceChildren(tickGrid(selected), actions());
-      summary.textContent = `${t('acc.pagesCount')}: ${i18n.fmtNumber(selected.size)}`;
+    // One step back to what the role opens; from then on he follows it again.
+    const presetButton = h('button', { class: 'btn ghost sm', type: 'button' }, t('acc.followRole'));
+    presetButton.onclick = async () => {
+      presetButton.disabled = true;
+      try {
+        await api.patch(`/api/users/${account.id}/pages`, { role: true });
+        openEditors.delete(account.id);
+        toast(t('acc.followsRole'), 'success', 2500);
+        await load();
+      } catch (error) {
+        toast(error.message || t('err.generic'), 'error', 5000);
+        presetButton.disabled = false;
+      }
     };
 
     const actions = () =>
@@ -117,7 +140,7 @@ export async function renderAccounts(ctx) {
         'div',
         { class: 'btn-row', style: { marginBlockStart: '10px' } },
         saveButton,
-        presetButton,
+        account.custom ? presetButton : null,
         h(
           'button',
           { class: 'btn ghost sm', onclick: () => { openEditors.delete(account.id); editor.hidden = true; } },
@@ -125,7 +148,7 @@ export async function renderAccounts(ctx) {
         ),
       );
 
-    editor.append(tickGrid(selected, () => {
+    editor.append(h('div', { class: 'people-note' }, icon('shield', { size: 18 }), h('span', {}, t('acc.exceptionHint'))), tickGrid(selected, () => {
       summary.textContent = `${t('acc.pagesCount')}: ${i18n.fmtNumber(selected.size)}`;
     }), actions());
 
@@ -142,6 +165,19 @@ export async function renderAccounts(ctx) {
       else openEditors.delete(account.id);
     };
 
+    const act = async (button, work, done) => {
+      button.disabled = true;
+      try {
+        await work();
+        if (done) toast(done, 'success', 2500);
+        await load();
+      } catch (error) {
+        toast(error.message || t('err.generic'), 'error', 6000);
+        button.disabled = false;
+      }
+    };
+    const actionButton = (label, onclick) => h('button', { class: 'btn ghost sm', type: 'button', onclick: (event) => onclick(event.currentTarget) }, label);
+
     return h(
       'div',
       { class: 'acc-row' },
@@ -152,24 +188,83 @@ export async function renderAccounts(ctx) {
           h('b', {}, accountName(account)),
           h('span', { class: 'muted' }, [account.employeeCode, account.username || account.email].filter(Boolean).join(' · ')),
         ),
-        h('span', { class: 'badge' }, roleLabel(account)),
-        account.isActive ? null : h('span', { class: 'badge muted' }, t('acc.disabled')),
+        h('span', { class: 'badge navy plain' }, roleLabel(account)),
+        account.isActive ? null : h('span', { class: 'badge red' }, t('acc.disabled')),
+        account.custom ? h('span', { class: 'badge orange' }, t('acc.exception')) : null,
+        account.mismatch ? h('span', { class: 'badge red' }, t(`acc.mismatch.${account.mismatch}`)) : null,
         summary,
-        toggle,
       ),
+      h(
+        'div',
+        { class: 'btn-row', style: { marginBlockStart: '10px' } },
+        account.employeeId ? actionButton(t('acc.position'), () => openPosition(account.employeeId)) : null,
+        toggle,
+        // A forgotten password locks a manager out for good. This hands him a
+        // temporary one, shown once, and he changes it at the next sign-in.
+        actionButton(t('set.resetPassword'), async (button) => {
+          const ok = await confirmDialog({ title: t('set.resetPassword'), text: `${accountName(account)} — ${t('set.resetPasswordConfirm')}`, confirmLabel: t('set.resetPassword') });
+          if (!ok) return;
+          await act(button, async () => {
+            const result = await api.resetUserPassword(account.id);
+            slips.set(account.id, passwordSlip(ctx, { title: t('set.resetPassword'), name: accountName(account), login: result.username || result.email, password: result.password }));
+          }, t('set.resetPasswordDone'));
+        }),
+        actionButton(account.isActive ? t('set.disable') : t('set.enable'), async (button) => {
+          if (account.isActive) {
+            const ok = await confirmDialog({ title: t('acc.disableTitle'), text: `${accountName(account)} — ${t('acc.disableText')}`, confirmLabel: t('set.disable'), danger: true });
+            if (!ok) return;
+          }
+          await act(button, () => api.updateUser(account.id, { is_active: !account.isActive }), t('common.saved'));
+        }),
+        account.isActive
+          ? null
+          : actionButton(t('acc.delete'), async (button) => {
+              const ok = await confirmDialog({ title: t('acc.delete'), text: `${accountName(account)} — ${t('acc.deleteText')}`, confirmLabel: t('acc.delete'), danger: true });
+              if (ok) await act(button, () => api.del(`/api/users/${account.id}`), t('acc.deleted'));
+            }),
+      ),
+      slips.get(account.id) || null,
       editor,
     );
+  }
+
+  /** «المنصب» on his card: the one place that makes a manager. */
+  function openPosition(employeeId) {
+    sessionStorage.setItem('hrm.tab.employee', 'position');
+    ctx.navigate(`#/employees/${employeeId}`);
+  }
+
+  function managerCard(people) {
+    const picker = employeePicker({
+      value: '',
+      searchPlaceholder: t('common.searchEmployee'),
+      options: [{ value: '', label: t('common.selectEmployee') }].concat(people.map((person) => ({ value: person.id, label: `${i18n.pick(person, 'name')} · ${person.code}` }))),
+    });
+    return card({
+      title: t('acc.managerTitle'),
+      sub: t('acc.managerSub'),
+      body: h(
+        'div',
+        { class: 'grid', style: { gap: '10px' } },
+        field(t('common.employee'), picker.wrap),
+        h('div', { class: 'btn-row' }, h('button', {
+          class: 'btn primary sm',
+          type: 'button',
+          onclick: () => {
+            if (picker.value()) openPosition(picker.value());
+            else toast(t('common.selectEmployee'), 'error');
+          },
+        }, t('acc.openPosition'))),
+      ),
+    });
   }
 
   function createCard() {
     const username = input({ placeholder: t('acc.username'), autocomplete: 'off' });
     const email = input({ type: 'email', placeholder: t('acc.email'), autocomplete: 'off' });
     const role = select({
-      options: (data.roles || []).map((item) => ({
-        value: item.key,
-        label: i18n.lang === 'ar' ? item.nameAr : item.nameEn,
-      })),
-      value: 'employee',
+      options: (data.roles || []).filter((item) => item.standsAlone).map((item) => ({ value: item.key, label: i18n.pick(item, 'name') })),
+      value: 'owner',
     });
     const slipHolder = h('div', {});
     const button = h('button', { class: 'btn primary sm' }, t('acc.create'));
@@ -184,20 +279,7 @@ export async function renderAccounts(ctx) {
         username.value = '';
         email.value = '';
         if (result.password) {
-          slipHolder.replaceChildren(
-            h(
-              'div',
-              { class: 'print-slip' },
-              printLetterhead({ title: t('acc.newAccount'), user: ctx.user, company: ctx.meta?.company }),
-              h('div', { class: 'slip-title' }, i18n.pick(ctx.meta?.company || {}, 'name')),
-              h('div', { class: 'slip-row' }, h('span', {}, t('acc.username')), h('b', {}, result.user.username || result.user.email || '')),
-              h('div', { class: 'slip-row' }, h('span', {}, t('acc.password')), h('b', { class: 'slip-pin' }, result.password)),
-              h('div', { class: 'slip-note' }, t('acc.passwordOnce')),
-              printFootline({ user: ctx.user }),
-              h('div', { class: 'btn-row no-print' },
-                h('button', { class: 'btn ghost sm', onclick: () => window.print() }, t('common.print'))),
-            ),
-          );
+          slipHolder.replaceChildren(passwordSlip(ctx, { title: t('acc.standAlone'), login: result.user.username || result.user.email, password: result.password }));
         }
         toast(t('acc.created'), 'success', 2500);
         await load();
@@ -209,7 +291,8 @@ export async function renderAccounts(ctx) {
     };
 
     return card({
-      title: t('acc.newAccount'),
+      title: t('acc.standAlone'),
+      sub: t('acc.standAloneSub'),
       body: h(
         'div',
         { class: 'grid', style: { gap: '10px' } },
@@ -217,8 +300,7 @@ export async function renderAccounts(ctx) {
           field(t('acc.username'), username),
           field(t('acc.email'), email),
         ),
-        field(t('acc.role'), role),
-        h('div', { class: 'hint' }, t('acc.rolePresetHint')),
+        field(t('position.title'), role),
         h('div', { class: 'btn-row' }, button),
         slipHolder,
       ),
@@ -291,21 +373,52 @@ export async function renderAccounts(ctx) {
     data = await api.users();
     catalogue = data.catalogue || [];
     buildGroups();
-    const rows = (data.items || []).map(accountRow);
-    container.replaceChildren(
-      card({
-        title: t('acc.list'),
-        body: rows.length ? h('div', { class: 'grid', style: { gap: '10px' } }, rows) : emptyState(t('acc.empty'), '', 'shield'),
-      }),
+    drawList();
+  }
+
+  const pager = h('div', {});
+  const listBox = h('div', { class: 'grid', style: { gap: '10px' } });
+  function drawList() {
+    const wanted = state.search.trim().toLowerCase();
+    const items = (data.items || []).filter(
+      (account) =>
+        (!state.role || account.role === state.role) &&
+        (!wanted || [account.employeeNameAr, account.employeeNameEn, account.employeeCode, account.username, account.email].filter(Boolean).join(' ').toLowerCase().includes(wanted)),
     );
+    state.page = Math.min(state.page, Math.max(1, Math.ceil(items.length / PAGE)));
+    pager.replaceChildren(...(items.length > PAGE ? [pagination({ page: state.page, pageSize: PAGE, total: items.length, onChange: (page) => { state.page = page; drawList(); } })] : []));
+    listBox.replaceChildren(...(items.length ? items.slice((state.page - 1) * PAGE, state.page * PAGE).map(accountRow) : [emptyState(t(data.items.length ? 'common.noMatches' : 'acc.empty'), '', 'shield')]));
   }
 
   await load();
+  const count = (key) => (data.items || []).filter((account) => account.role === key).length;
+  container.append(
+    card({
+      title: `${t('acc.list')} · ${i18n.fmtNumber((data.items || []).length)}`,
+      body: h(
+        'div',
+        { class: 'grid', style: { gap: '14px' } },
+        h(
+          'div',
+          { class: 'toolbar' },
+          h('div', { class: 'search-wrap' }, icon('search'), h('input', { class: 'input', type: 'search', placeholder: t('common.searchEmployee'), 'aria-label': t('common.searchEmployee'), oninput: (event) => { state.search = event.target.value; state.page = 1; drawList(); } })),
+          select({
+            'aria-label': t('position.title'),
+            options: [{ value: '', label: `${t('position.title')}: ${t('common.all')}` }].concat((data.roles || []).map((item) => ({ value: item.key, label: `${i18n.pick(item, 'name')} (${i18n.fmtNumber(count(item.key))})` }))),
+            onChange: (value) => { state.role = value; state.page = 1; drawList(); },
+          }),
+        ),
+        listBox,
+        pager,
+      ),
+    }),
+  );
+  const people = (await api.employees({ pageSize: 200 }).catch(() => ({ items: [] }))).items || [];
 
   return h(
     'div',
     {},
-    pageHead({ title: t('acc.title'), sub: t('acc.sub') }),
-    h('div', { class: 'grid', style: { gap: '16px' } }, createCard(), credentialsCard(), container),
+    pageHead({ title: t('acc.title'), sub: t('acc.pageSub') }),
+    h('div', { class: 'grid', style: { gap: '16px' } }, container, h('div', { class: 'grid cols-2' }, managerCard(people), createCard()), credentialsCard()),
   );
 }

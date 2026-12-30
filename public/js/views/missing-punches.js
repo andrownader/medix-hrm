@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, emptyState, field, input, textarea, modal, toast, statusBadge } from '../ui.js';
+import { h, card, icon, pageHead, table, emptyState, field, input, textarea, modal, toast, statusBadge } from '../ui.js';
+import { openAddDay } from './attendance.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -27,7 +28,7 @@ export async function renderMissingPunches(ctx) {
     const reason = textarea({ placeholder: t('att.reasonRequired') });
     const dialog = modal({
       title: t('att.fixTitle'),
-      sub: `${row.nameAr} · ${i18n.fmtDate(row.workDate)}`,
+      sub: `${i18n.pick(row, 'name')} · ${i18n.fmtDate(row.workDate)}`,
       content: [
         h('div', { class: 'hint' }, row.missing === 'in' ? t('att.missingIn') : t('att.missingOut')),
         h('div', { class: 'field-row' }, field(t('att.checkInTime'), inInput), field(t('att.checkOutTime'), outInput)),
@@ -68,7 +69,7 @@ export async function renderMissingPunches(ctx) {
     const reason = textarea({ placeholder: t('att.cancelWhy') });
     const dialog = modal({
       title: t('att.cancelDay'),
-      sub: `${row.nameAr} · ${i18n.fmtDate(row.workDate)}`,
+      sub: `${i18n.pick(row, 'name')} · ${i18n.fmtDate(row.workDate)}`,
       content: [h('div', { class: 'hint' }, t('att.cancelHint')), field(t('common.reason'), reason)],
       footer: [
         h('button', { class: 'btn ghost', onclick: () => dialog.close() }, t('common.cancel')),
@@ -98,8 +99,13 @@ export async function renderMissingPunches(ctx) {
   }
 
   async function load() {
-    const data = await api.missingPunches({ from: state.from, to: state.to }).catch(() => ({ items: [] }));
-    const rows = data.items || [];
+    let rows;
+    try {
+      rows = (await api.missingPunches({ from: state.from, to: state.to })).items || [];
+    } catch (error) {
+      container.replaceChildren(card({ title: t('att.missingTitle'), body: emptyState(t('err.generic'), error.message, 'alert') }));
+      return;
+    }
     container.replaceChildren(
       card({
         title: t('att.missingTitle'),
@@ -107,7 +113,7 @@ export async function renderMissingPunches(ctx) {
         flush: true,
         body: table({
           columns: [
-            { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${row.nameAr}` },
+            { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${i18n.pick(row, 'name')}` },
             { label: t('common.department'), render: (row) => i18n.pick(row, 'department') },
             { label: t('att.date'), render: (row) => i18n.fmtDate(row.workDate) },
             { label: t('att.missingWhat'), render: (row) => (row.missing === 'in' ? t('att.missingIn') : t('att.missingOut')) },
@@ -155,6 +161,7 @@ export async function renderMissingPunches(ctx) {
     pageHead({
       title: t('att.missingTitle'),
       sub: t('att.missingSub'),
+      actions: h('button', { class: 'btn primary sm', onclick: () => openAddDay(ctx, load) }, icon('plus'), t('dayAdd.open')),
     }),
     h('div', { class: 'toolbar', style: { marginBlockEnd: '14px' } }, fromInput, toInput),
     container,

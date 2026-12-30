@@ -209,14 +209,14 @@ export class PdfFont {
     return tokens;
   }
 
-  /** The base direction of a line: the first letter that has one decides. */
+  /** The base direction of a line: its first letter decides. A number has none, so it only counts where there are no letters. */
   direction(text) {
     for (const character of String(text ?? '')) {
       const code = character.codePointAt(0);
       if (isRtlCode(code)) return 'rtl';
-      if (/[A-Za-z0-9]/.test(character)) return 'ltr';
+      if (/[A-Za-z]/.test(character)) return 'ltr';
     }
-    return 'rtl';
+    return /[0-9]/.test(String(text ?? '')) ? 'ltr' : 'rtl';
   }
 
   /** Width of a whole line, in points. */

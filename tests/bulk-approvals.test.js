@@ -120,7 +120,7 @@ async function main() {
       email: 'admin@smarthrm.local', password: 'Admin@12345',
     })).status === 200);
 
-    // Three permission requests: two levels, department manager then HR.
+    // Three permission requests, one signature each: the department manager's.
     const approvalIds = [];
     for (const day of ['2026-08-03', '2026-08-04', '2026-08-05']) {
       const made = await employee.post('/api/permission-requests', {
@@ -133,28 +133,21 @@ async function main() {
 
     const asManager = await manager.post('/api/approvals/bulk', { ids: approvalIds, decision: 'approve' });
     check('the manager approves the batch at their level', asManager.status === 200 && asManager.body.approved === 3, asManager.body);
-    check('nothing is finished after one level',
-      (asManager.body.results || []).every((item) => item.ok && item.status === 'pending'), asManager.body.results);
+    check('one signature finishes a permit',
+      (asManager.body.results || []).every((item) => item.ok && item.status === 'approved'), asManager.body.results);
 
-    const againAsManager = await manager.post('/api/approvals/bulk', { ids: approvalIds, decision: 'approve' });
-    check('the same batch at the next level is refused, not skipped',
-      againAsManager.body.approved === 0 &&
-        (againAsManager.body.results || []).every((item) => item.reason === 'not_your_level'),
-      againAsManager.body.results);
-
-    const asHr = await hr.post('/api/approvals/bulk', { ids: approvalIds, decision: 'approve' });
-    check('hr finishes the same batch', asHr.body.approved === 3, asHr.body);
-    check('the requests are approved at the end of the chain',
-      (asHr.body.results || []).every((item) => item.status === 'approved'), asHr.body.results);
-
-    const thirdTime = await hr.post('/api/approvals/bulk', { ids: approvalIds, decision: 'approve' });
+    const again = await manager.post('/api/approvals/bulk', { ids: approvalIds, decision: 'approve' });
     check('an already approved request is never approved twice',
-      thirdTime.body.approved === 0 &&
-        (thirdTime.body.results || []).every((item) => item.reason === 'already_decided'),
-      thirdTime.body.results);
+      again.body.approved === 0 &&
+        (again.body.results || []).every((item) => item.reason === 'already_decided'),
+      again.body.results);
 
     // A mixed batch reports what went through and what did not.
-    const mixed = await hr.post('/api/approvals/bulk', { ids: [approvalIds[0], 999999], decision: 'approve' });
+    const notHis = await employee.post('/api/permission-requests', { kind: 'late_arrival', request_date: '2026-09-07', minutes: 30, reason: 'bulk test' });
+    const refused = await hr.post('/api/approvals/bulk', { ids: [notHis.body.approvalRequestId], decision: 'approve' });
+    check('a request that waits on somebody else is refused, not skipped',
+      refused.body.approved === 0 && refused.body.results[0].reason === 'not_your_level', refused.body.results);
+    const mixed = await manager.post('/api/approvals/bulk', { ids: [approvalIds[0], 999999], decision: 'approve' });
     check('a mixed batch reports each request separately',
       mixed.body.approved === 0 && mixed.body.skipped === 2 &&
         mixed.body.results.some((item) => item.reason === 'already_decided') &&
@@ -167,9 +160,9 @@ async function main() {
       .prepare("SELECT actor_user_id, after_json FROM audit_logs WHERE action = 'approval.decide' ORDER BY id")
       .all();
     db.close();
-    check('every approved request has its own audit entry', rows.length === 6, rows.length);
-    check('the audit entries name two different approvers',
-      new Set(rows.map((row) => row.actor_user_id)).size === 2,
+    check('every approved request has its own audit entry', rows.length === 3, rows.length);
+    check('the audit entries name who approved them',
+      rows.every((row) => row.actor_user_id === rows[0].actor_user_id && row.actor_user_id),
       rows.map((row) => row.actor_user_id));
     check('the audit entries carry the level and the request type',
       rows.every((row) => {

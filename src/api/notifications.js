@@ -11,6 +11,7 @@
  */
 import { all, get, getSetting, run } from '../db.js';
 import { badRequest, forbidden } from '../http.js';
+import { tellWaitingSigners } from '../services/approvals.js';
 
 /** Channels we can deliver on. In-app is the only one that needs no account. */
 export const CHANNELS = ['in_app', 'email', 'whatsapp'];
@@ -119,30 +120,10 @@ export async function runNotificationRules(db, { now = new Date() } = {}) {
   const today = todayInCairo();
   const results = { approvalWaiting: 0, missingPunch: 0, monthEnd: 0 };
 
-  // 1. An approval waiting on someone.
-  const pendingSteps = all(
-    db,
-    `SELECT st.id AS step_id, st.approver_user_id, ar.id AS request_id, ar.request_type,
-            ar.title_ar AS request_title, e.first_name_ar, e.last_name_ar
-     FROM approval_steps st
-     JOIN approval_requests ar ON ar.id = st.approval_request_id
-     LEFT JOIN employees e ON e.id = ar.requester_employee_id
-     WHERE st.status = 'pending' AND st.approver_user_id IS NOT NULL AND ar.status = 'pending'`,
-  );
-  for (const step of pendingSteps) {
-    const who = `${step.first_name_ar || ''} ${step.last_name_ar || ''}`.trim() || 'موظف';
-    const queued = queueNotification(db, {
-      kind: 'approval_waiting',
-      titleAr: `موافقة مستنية منك: ${who}`,
-      titleEn: 'Approval waiting for you',
-      bodyAr: `${step.request_title || step.request_type || 'طلب'} لسه محتاج قرارك.`,
-      link: '#/approvals',
-      userId: step.approver_user_id,
-      channel: 'in_app',
-      dedupeKey: `approval:${step.step_id}:${today}`,
-    });
-    if (!queued.skipped) results.approvalWaiting += 1;
-  }
+  // 1. An approval waiting on someone. Whoever must sign was told when it reached
+  // him; this tells the ones it reached since, because a manager went on leave or
+  // came back, or a seat changed hands.
+  results.approvalWaiting = tellWaitingSigners(db);
 
   // 2. A punch missing from yesterday: in without out, or the other way round.
   const yesterday = new Intl.DateTimeFormat('en-CA', {
@@ -165,7 +146,7 @@ export async function runNotificationRules(db, { now = new Date() } = {}) {
       titleAr: gap.check_in_at ? 'ناقص انصراف أمس' : 'ناقص حضور أمس',
       titleEn: 'Missing punch yesterday',
       bodyAr: `يوم ${gap.work_date}: ${gap.check_in_at ? 'فيه حضور من غير انصراف' : 'فيه انصراف من غير حضور'}. اطلب تصحيح من المدير.`,
-      link: '#/attendance',
+      link: '#/attendance/me',
       userId: gap.user_id,
       channel: 'in_app',
       dedupeKey: `missing:${gap.id}:${today}`,

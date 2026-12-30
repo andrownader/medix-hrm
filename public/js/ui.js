@@ -189,18 +189,15 @@ export function themedBrand({ size = 42 } = {}) {
 
 /* ---------------------------- print letterhead --------------------------- */
 /**
- * Who is printing, in the words the audit log uses: the person's name and the
- * login that produced the page, or «النظام» when there is no session (an export
- * or a scheduled job).
+ * Who is printing: the person's name, or the role of an account with no employee
+ * behind it. «النظام» when there is no session (an export or a scheduled job).
  */
 export function printActor(user) {
   if (!user) return t('print.system', 'النظام');
   const name = user.employee
     ? [user.employee.firstNameAr, user.employee.lastNameAr].filter(Boolean).join(' ')
     : '';
-  const login = user.login || user.email || '';
-  if (name && login) return `${name} (${login})`;
-  return name || login || t('print.system', 'النظام');
+  return name || (user.role ? t(`role.${user.role}`) : '') || t('print.system', 'النظام');
 }
 
 /**

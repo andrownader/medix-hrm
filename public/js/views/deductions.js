@@ -1,219 +1,254 @@
 /**
- * Deductions a manager raises and the owner approves.
+ * Deductions a manager asks for and the owner decides.
  *
- * The manager sees only what they raised, and only against people under them.
- * The owner sees everything waiting, and approving it puts the amount on that
- * month's payroll and on the employee's payslip.
+ * The manager asks for «شفت» or «نص شفت» and never reads its price, before or after.
+ * HR reads who, what kind and why. The amounts are on the screen only for whoever the
+ * server sends them to: the owner, the system manager and finance.
  */
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, field, input, select, toast, emptyState, employeePicker } from '../ui.js';
+import { h, card, pageHead, table, field, input, select, textarea, toast, emptyState, employeePicker, statusBadge, modal, confirmDialog } from '../ui.js';
+
 const t = (key, fallback) => i18n.t(key, fallback);
+const KIND_WORDS = { shift: 'ded.shift', half_shift: 'ded.half', fixed: 'ded.fixed' };
 
-export async function renderDeductions(ctx) {
+// The month on the screen, kept while the site is open: a decision reloads the list
+// and must not throw the person back to this month.
+let shown = null;
+
+/** The last twelve months and the next one, newest first. */
+function monthOptions() {
   const now = new Date();
-  let year = now.getFullYear();
-  let month = now.getMonth() + 1;
+  return Array.from({ length: 13 }, (_, index) => {
+    const date = new Date(now.getFullYear(), now.getMonth() + 1 - index, 1);
+    const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    return { value, label: new Intl.DateTimeFormat(i18n.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { month: 'long', year: 'numeric' }).format(date) };
+  });
+}
 
-  // Only someone who may raise a deduction sees the form; a decider who is not a
-  // manager (رامي) sees the queue and the approve buttons, nothing to fill in.
-  const canRaise = (ctx.user?.permissions || []).includes('employees.view_department');
-  const penalties = (await api.penalties().catch(() => ({ items: [] }))).items || [];
-  const data = await api.deductions(year, month);
-  const employees = (await api.employees({ limit: 200, pageSize: 200 })).items || [];
-
-  // Fifty people in a dropdown is a scroll; the search box narrows it by name
-  // or code, the same way the employee directory does.
-  const employeePickerBox = employeePicker({
+function requestForm(ctx, { people, penalties, months, value }) {
+  const byId = new Map(people.map((person) => [String(person.id), person]));
+  const picker = employeePicker({
     options: [
-      { value: '', label: t('ded.pickEmployee', 'اختار الموظف') },
-      ...employees.map((row) => ({ value: String(row.id), label: `${row.code} · ${i18n.pick(row, 'name')}` })),
+      { value: '', label: t('ded.pickEmployee') },
+      ...people.map((person) => ({ value: String(person.id), label: `${person.code} · ${i18n.pick(person, 'name')}` })),
     ],
     value: '',
     searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
   });
-  const employeeSelect = employeePickerBox;
-  const amount = input({ type: 'number', min: 1, step: '1', placeholder: '200' });
-  // A penalty from the catalogue names the kind and the amount; the server
-  // still enforces its ceiling, so the browser is only a convenience here.
-  const penaltySelect = select({
-    options: [
-      { value: '', label: t('ded.pickPenalty', 'من قائمة الجزاءات (اختياري)') },
-      ...penalties.map((item) => ({ value: String(item.id), label: i18n.pick({ nameAr: item.nameAr, nameEn: item.nameEn }, 'name') })),
-    ],
+  const penalty = select({
+    options: [{ value: '', label: t('ded.noPenalty') }, ...penalties.map((item) => ({ value: String(item.id), label: i18n.pick(item, 'name') }))],
     value: '',
-    onChange: (value) => {
-      const chosen = penalties.find((item) => String(item.id) === String(value));
-      if (!chosen) return;
-      kind.value = chosen.kind;
-      paintKind();
-      if (chosen.kind === 'fixed' && chosen.amount) amount.value = String(chosen.amount);
-      if (!reason.value) reason.value = chosen.nameAr;
-    },
   });
-  // Three ways to state a deduction: a fixed amount, one shift, or half a shift.
-  // A shift is priced from THIS employee's own price for that shift.
-  const kind = select({
-    options: [
-      { value: 'fixed', label: t('ded.kindFixed', 'مبلغ ثابت بالجنيه') },
-      { value: 'shift', label: t('ded.kindShift', 'شفت كامل') },
-      { value: 'half_shift', label: t('ded.kindHalf', 'نصف شفت') },
-    ],
-    value: 'fixed',
-    onChange: () => paintKind(),
-  });
-  const kindHint = h('div', { class: 'hint' }, '');
-  function paintKind() {
+  const kind = select({ options: Object.entries(KIND_WORDS).map(([key, word]) => ({ value: key, label: t(word) })), value: 'shift' });
+  const amount = input({ type: 'number', min: 1, step: '1', inputmode: 'decimal' });
+  const month = select({ options: months, value });
+  const reason = input({ placeholder: t('ded.reasonPlaceholder') });
+  const amountField = field(t('ded.amount'), amount, t('ded.kindFixedHint'));
+  const kindField = field(t('ded.pickKind'), kind, t('ded.shiftHint'));
+  const shiftBox = h('div', {});
+  let shift = null;
+
+  const chosen = () => penalties.find((item) => String(item.id) === penalty.value);
+  function paint() {
     const fixed = kind.value === 'fixed';
-    amount.disabled = !fixed;
-    amount.style.opacity = fixed ? '1' : '0.55';
-    kindHint.textContent = fixed
-      ? t('ded.kindFixedHint', 'اكتب المبلغ بالجنيه.')
-      : t('ded.kindShiftHint', 'المبلغ بيتحسب من سعر شفت الموظف نفسه في كارت الموظف، ويتأكد وقت الاعتماد.');
+    kind.disabled = Boolean(chosen());
+    kindField.querySelector('.hint').hidden = fixed;
+    amountField.hidden = !fixed;
+    amount.disabled = Boolean(chosen()?.amount);
+    // Somebody with several shifts: each has its own price, so the shift is chosen.
+    const shifts = byId.get(picker.value())?.shifts || [];
+    shift = !fixed && shifts.length > 1 ? select({ options: shifts.map((item) => ({ value: String(item.id), label: i18n.pick(item, 'name') })), value: String(shifts[0].id) }) : null;
+    shiftBox.replaceChildren(...(shift ? [field(t('ded.whichShift'), shift)] : []));
   }
-  paintKind();
-  const reason = input({ placeholder: t('ded.reasonPlaceholder', 'سبب الخصم') });
+  penalty.addEventListener('change', () => {
+    const item = chosen();
+    if (item) {
+      kind.value = item.kind;
+      amount.value = item.amount ? String(item.amount) : '';
+      if (!reason.value) reason.value = item.nameAr;
+    }
+    paint();
+  });
+  kind.addEventListener('change', paint);
+  picker.select.addEventListener('change', paint);
+  picker.search.addEventListener('input', paint);
+  paint();
 
   const submit = h(
     'button',
     {
       class: 'btn primary',
+      type: 'button',
       onclick: async () => {
+        const problem = !picker.value() ? 'ded.needEmployee' : reason.value.trim().length < 5 ? 'ded.needReason' : null;
+        if (problem) {
+          toast(t(problem), 'error', 5000);
+          (problem === 'ded.needEmployee' ? picker.select : reason).focus();
+          return;
+        }
+        const [year, monthNumber] = month.value.split('-').map(Number);
         submit.disabled = true;
         try {
           await api.createDeduction({
-            penalty_id: penaltySelect.value ? Number(penaltySelect.value) : undefined,
-            employee_id: Number(employeeSelect.value()),
+            penalty_id: penalty.value ? Number(penalty.value) : undefined,
+            employee_id: Number(picker.value()),
             kind: kind.value,
-            amount: kind.value === 'fixed' ? Number(amount.value) : 0,
-            reason_ar: reason.value,
+            shift_id: shift ? Number(shift.value) : undefined,
+            amount: kind.value === 'fixed' && amount.value ? Number(amount.value) : undefined,
+            reason_ar: reason.value.trim(),
             year,
-            month,
+            month: monthNumber,
           });
-          toast(t('ded.sent', 'الخصم راح لصاحب العمل للاعتماد'), 'success');
+          toast(t('ded.sentOk'), 'success');
+          shown = month.value;
           ctx.refresh();
         } catch (error) {
-          toast(error.message, 'error', 5000);
-        } finally {
+          toast(error.message || t('err.generic'), 'error', 5000);
           submit.disabled = false;
         }
       },
     },
-    t('ded.send', 'ارسل للاعتماد'),
+    t('ded.send'),
   );
 
-  const form = card({
-    title: t('ded.new', 'خصم جديد'),
-    sub: t('ded.newSub', 'الخصم بيتحسب بعد اعتماد صاحب العمل، ويظهر في شيت القبض'),
-    body: h(
-      'div',
-      { class: 'grid', style: { gap: '10px' } },
-      field(t('ded.employee', 'الموظف'), employeePickerBox.wrap),
-      field(t('ded.kind', 'نوع الخصم'), kind, kindHint),
-      h('div', { class: 'field-row' }, field(t('ded.amount', 'المبلغ'), amount), field(t('ded.reason', 'السبب'), reason)),
-      h('div', { class: 'toolbar' }, submit),
-    ),
+  return card({
+    title: t('ded.newTitle'),
+    sub: t('ded.newSub'),
+    body: [
+      h('div', { class: 'field-row' }, field(t('ded.employee'), picker.wrap), field(t('ded.penalty'), penalty)),
+      h('div', { class: 'field-row' }, kindField, field(t('ded.monthOf'), month)),
+      amountField,
+      shiftBox,
+      field(t('ded.reason'), reason),
+      h('div', { class: 'btn-row' }, submit),
+    ],
   });
+}
 
-  const rows = data.items || [];
-  const pending = rows.filter((row) => row.status === 'pending');
-  const banner = data.canApprove && pending.length
+function decisionButtons(ctx, row) {
+  const act = async (work, done) => {
+    try {
+      await work();
+      toast(t(done), 'success');
+      ctx.refresh();
+    } catch (error) {
+      toast(error.message || t('err.generic'), 'error', 5000);
+    }
+  };
+  const approve = async () => {
+    const what = `${i18n.pick(row, 'name')} · ${t(KIND_WORDS[row.kind])}${row.amount ? ` · ${i18n.fmtNumber(row.amount)} ${t('common.egp')}` : ''}. ${t('ded.approveText')}`;
+    const ok = await confirmDialog({ title: t('ded.approveAsk'), text: what, confirmLabel: t('common.approve'), cancelLabel: t('common.back') });
+    if (ok) await act(() => api.approveDeduction(row.id), 'ded.approved');
+  };
+  const reject = () => {
+    const note = textarea({ rows: 3 });
+    const dialog = modal({
+      title: t('ded.rejectAsk'),
+      sub: `${i18n.pick(row, 'name')} · ${row.reasonAr}`,
+      content: field(t('ded.rejectWhy'), note),
+      footer: [
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, t('common.back')),
+        h('button', {
+          class: 'btn danger', type: 'button',
+          onclick: () => {
+            if (!note.value.trim()) {
+              toast(t('ded.needNote'), 'error', 5000);
+              note.focus();
+              return;
+            }
+            dialog.close();
+            act(() => api.rejectDeduction(row.id, note.value.trim()), 'ded.rejected');
+          },
+        }, t('common.reject', 'رفض')),
+      ],
+    });
+  };
+  return h(
+    'div',
+    { class: 'btn-row' },
+    h('button', { class: 'btn sm primary', type: 'button', onclick: approve }, t('common.approve')),
+    h('button', { class: 'btn sm ghost', type: 'button', onclick: reject }, t('common.reject', 'رفض')),
+  );
+}
+
+export async function renderDeductions(ctx) {
+  const months = monthOptions();
+  const value = months.some((item) => item.value === shown) ? shown : months[1].value;
+  const [year, month] = value.split('-').map(Number);
+  const [data, penalties] = await Promise.all([
+    api.deductions(year, month),
+    api.penalties().then((answer) => answer.items || []).catch(() => []),
+  ]);
+  const onlyTold = !data.canRequest && !data.canApprove && !data.showsMoney;
+  const waiting = data.items.filter((row) => row.canDecide);
+
+  const banner = waiting.length
     ? h(
         'div',
-        { class: 'card card-pad', style: { marginBlockEnd: '16px', borderInlineStart: '4px solid var(--warn, #b54708)' } },
-        h('div', { style: { fontWeight: '700' } }, `${t('ded.waiting', 'مستني اعتمادك')}: ${pending.length}`),
-        h('div', { class: 'hint' }, t('ded.waitingHint', 'لما توافق، المبلغ بيتخصم من مرتب الشهر ده ويظهر سطر في شيت القبض.')),
+        { class: 'card card-pad turn-note mine', role: 'status' },
+        h('div', {}, h('b', {}, `${t('ded.waiting')}: ${i18n.fmtNumber(waiting.length)}`), h('span', { class: 'hint' }, t('ded.waitingHint'))),
       )
     : null;
 
-  const list = table({
-    columns: [
-      { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${row.nameAr}` },
-      {
-        label: t('ded.amount', 'المبلغ'),
-        align: 'end',
-        render: (row) =>
-          h(
-            'div',
-            {},
-            h('div', { class: 'num' }, i18n.fmtNumber(row.amount)),
-            h(
-              'div',
-              { class: 'hint' },
-              row.kind === 'shift'
-                ? t('ded.kindShift', 'شفت كامل')
-                : row.kind === 'half_shift'
-                  ? t('ded.kindHalf', 'نصف شفت')
-                  : t('ded.kindFixed', 'مبلغ ثابت بالجنيه'),
-            ),
-          ),
+  const list = card({
+    title: t('ded.title'),
+    flush: true,
+    actions: select({
+      options: months,
+      value,
+      'aria-label': t('ded.month'),
+      style: { width: 'auto', minWidth: '170px' },
+      onChange: (next) => {
+        shown = next;
+        ctx.refresh();
       },
-      { label: t('ded.reason', 'السبب'), render: (row) => row.reasonAr },
-      { label: t('ded.period', 'الشهر'), render: (row) => `${row.periodYear}-${String(row.periodMonth).padStart(2, '0')}` },
-      { label: t('ded.requestedBy', 'طلبه'), render: (row) => row.requestedByAr || '—' },
-      {
-        label: t('common.status'),
-        render: (row) =>
-          h(
-            'span',
-            { class: `pill ${row.status === 'approved' ? 'ok' : row.status === 'rejected' ? 'danger' : ''}` },
-            t(`ded.status.${row.status}`, row.status),
-          ),
-      },
-      {
-        label: t('common.actions'),
-        render: (row) =>
-          data.canApprove && row.status === 'pending'
-            ? h(
-                'div',
-                { class: 'btn-row' },
-                h(
-                  'button',
-                  {
-                    class: 'btn sm primary',
-                    onclick: async () => {
-                      try {
-                        await api.approveDeduction(row.id);
-                        toast(t('ded.approved', 'الخصم اتعتمد وهيتخصم في المرتب'), 'success');
-                        ctx.refresh();
-                      } catch (error) {
-                        toast(error.message, 'error', 5000);
-                      }
-                    },
-                  },
-                  t('common.approve'),
-                ),
-                h(
-                  'button',
-                  {
-                    class: 'btn sm ghost',
-                    onclick: async () => {
-                      try {
-                        await api.rejectDeduction(row.id, '');
-                        toast(t('ded.rejected', 'الخصم اترفض'), 'success');
-                        ctx.refresh();
-                      } catch (error) {
-                        toast(error.message, 'error', 5000);
-                      }
-                    },
-                  },
-                  t('common.reject', 'رفض'),
-                ),
-              )
-            : '',
-      },
-    ],
-    rows,
-    empty: emptyState(t('ded.empty', 'مفيش خصومات'), t('ded.emptyHint', 'الخصومات اللي المديرين يعملوها هتظهر هنا')),
-      search: t('common.searchByName')
-    });
+    }),
+    body: table({
+      columns: [
+        { label: t('common.employee'), strong: true, render: (row) => `${row.employeeCode} · ${i18n.pick(row, 'name')}` },
+        {
+          label: t('ded.pickKind'),
+          render: (row) => h('div', {}, t(KIND_WORDS[row.kind]), row.shiftAr ? h('div', { class: 'hint' }, i18n.pick(row, 'shift')) : null),
+        },
+        // Whoever may not see a price has no column for it; the amount a manager
+        // typed himself is his own words and stays on his row.
+        ...(data.showsMoney || data.items.some((row) => row.amount != null)
+          ? [{ label: t('ded.amount'), align: 'end', render: (row) => (row.amount == null ? '—' : i18n.fmtNumber(row.amount, Number.isInteger(row.amount) ? 0 : 2)) }]
+          : []),
+        { label: t('ded.reason'), render: (row) => row.reasonAr },
+        { label: t('ded.requestedBy'), render: (row) => i18n.pick(row, 'requestedBy') || '—' },
+        { label: t('common.status'), render: (row) => statusBadge(row.status) },
+        {
+          label: t('ded.decision'),
+          render: (row) =>
+            row.canDecide
+              ? decisionButtons(ctx, row)
+              : row.status === 'pending'
+                ? '—'
+                : h('div', {}, i18n.pick(row, 'decidedBy') || '—',
+                    h('div', { class: 'hint' }, [i18n.fmtDate(row.decidedAt), row.standIn && t('ded.standIn'), row.decisionNote].filter(Boolean).join(' · '))),
+        },
+      ],
+      rows: data.items,
+      empty: emptyState(t(data.canRequest && !data.canApprove ? 'ded.emptyMine' : 'ded.emptyAll'), t('ded.emptyHint')),
+      search: t('common.searchByName'),
+    }),
+  });
+
+  const holdsRequest = (ctx.user?.permissions || []).includes('deductions.request');
+  const form = data.canRequest
+    ? requestForm(ctx, { people: data.people, penalties, months, value })
+    : holdsRequest && !data.canApprove
+      ? emptyState(t('ded.noTeam'), '', 'users')
+      : null;
 
   return h(
     'div',
     {},
-    pageHead({ title: t('ded.title', 'الخصومات'), sub: t('ded.sub', 'المدير يعمل خصم لموظفينه، وصاحب العمل يعتمده، ويتخصم في المرتب') }),
+    pageHead({ title: t('ded.title'), sub: t(onlyTold ? 'ded.subHr' : 'ded.subNew') }),
     banner,
-    canRaise ? form : '',
-    h('div', { style: { marginBlockStart: '16px' } }, list),
+    form,
+    h('div', { style: { marginBlockStart: form ? '16px' : '0' } }, list),
   );
 }

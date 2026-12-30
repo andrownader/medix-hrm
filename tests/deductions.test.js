@@ -1,276 +1,123 @@
 /**
- * Manager-issued deductions: a manager raises one against someone under them,
- * the owner approves, payroll applies it as its own line, and it shows on the
- * payslip. Three kinds: fixed EGP, one shift, half a shift, with the shift
- * priced from THAT employee's own price.
+ * A deduction: asked for by whoever manages the person, decided by the owner or the
+ * system manager in his place, taken in that month's payroll, and read by each person
+ * with what he may see. Whoever asks for a shift never learns its price.
  *
  * Run with: node tests/deductions.test.js
  */
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { check, finish, startApp } from './helpers/app.js';
+import { signInRoles } from './helpers/roles.js';
+import { setShiftRate } from '../src/payroll.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.join(__dirname, '..');
-const PORT = Number(process.env.TEST_PORT_DEDUCTIONS || 4207);
-const BASE = `http://127.0.0.1:${PORT}`;
-const DB_FILE = process.env.TEST_DB_DEDUCTIONS || path.join(ROOT, 'data', 'test-deductions.sqlite');
+const app = await startApp();
+const { db } = app;
 const YEAR = 2027;
 const MONTH = 3;
 
-let passed = 0;
-let failed = 0;
-function check(name, condition, detail) {
-  if (condition) {
-    passed += 1;
-    console.log(`  \x1b[32m✓\x1b[0m ${name}`);
-  } else {
-    failed += 1;
-    console.log(`  \x1b[31m✗\x1b[0m ${name}${detail ? ` — ${JSON.stringify(detail).slice(0, 500)}` : ''}`);
+try {
+  const roles = await signInRoles(app);
+  const { owner, super_admin: system, admin_manager: admin, hr_manager: hr, finance_manager: finance, accountant, department_manager: manager, employee } = roles;
+  const target = employee.employeeId;
+  const shift = db.prepare('SELECT shift_id FROM employee_shifts WHERE employee_id = ? ORDER BY is_primary DESC LIMIT 1').get(target).shift_id;
+  setShiftRate(db, target, shift, 700);
+  db.prepare("UPDATE employees SET pay_basis = 'per_shift' WHERE id = ?").run(target);
+  db.prepare('UPDATE employees SET bank_account = 152007000001 WHERE id = ?').run(target);
+  const ask = (who, extra) => who.post('/api/deductions', { employee_id: target, kind: 'shift', reason_ar: 'غياب من غير إذن', year: YEAR, month: MONTH, ...extra });
+  const list = async (who, query = `?year=${YEAR}&month=${MONTH}`) => (await who.get(`/api/deductions${query}`)).body;
+  const stored = (id) => db.prepare('SELECT * FROM deduction_requests WHERE id = ?').get(id);
+
+  console.log('\nAsking');
+  const page = await list(manager);
+  check('a manager picks from his own people', page.canRequest && page.people.some((person) => person.id === target) && page.people.every((person) => person.id !== manager.employeeId));
+  const full = await ask(manager);
+  check('he asks for a shift', full.status === 200, full.body);
+  check('and is not told what it is worth', full.body.deduction.amount === null && !JSON.stringify(full.body).includes('700'), full.body);
+  const half = await ask(manager, { kind: 'half_shift' });
+  check('the system keeps the price: the employee\'s own', stored(full.body.deduction.id).amount === 700 && stored(half.body.deduction.id).amount === 350);
+  const fixed = await ask(manager, { kind: 'fixed', amount: 120, reason_ar: 'تلف عهدة' });
+  check('a fixed amount he typed is his to read', fixed.body.deduction.amount === 120, fixed.body);
+  check('somebody he does not manage is refused', (await ask(manager, { employee_id: finance.employeeId })).status === 403);
+  check('and so is he himself', (await ask(manager, { employee_id: manager.employeeId })).status === 403);
+  for (const [name, who] of Object.entries({ owner, hr, finance, accountant, employee })) check(`${name} does not ask for one`, (await ask(who)).status === 403);
+  check('the administrative manager asks for a manager', (await ask(admin, { employee_id: manager.employeeId })).status === 200);
+  check('and not for the manager\'s team', (await ask(admin)).status === 403);
+  check('a reason is needed', (await ask(manager, { reason_ar: 'لا' })).status === 400);
+
+  console.log('\nWho reads what');
+  const his = await list(manager);
+  check('the manager reads what he asked for, without the money of a shift', his.items.length === 3 && his.items.map((row) => row.amount).join() === '120,,', his.items.map((row) => row.amount));
+  check('and decides nothing', his.canApprove === false && his.items.every((row) => !row.canDecide));
+  const hrList = await list(hr);
+  check('HR reads every one, with the reason and the kind', hrList.items.length === 4 && hrList.items.every((row) => row.reasonAr && row.kind));
+  check('and no money at all, a fixed amount included', hrList.items.every((row) => row.amount === null) && hrList.showsMoney === false, hrList.items);
+  check('the owner reads the amounts', (await list(owner)).items.filter((row) => row.amount > 0).length === 4);
+  check('finance reads them and decides nothing', (await list(finance)).items.some((row) => row.amount === 700) && (await list(finance)).canApprove === false);
+  check('an employee has no list', (await employee.get('/api/deductions')).status === 403);
+  check('nor the accountant', (await accountant.get('/api/deductions')).status === 403);
+  const words = [...hr.told(), ...owner.told()].filter((row) => row.type === 'deduction');
+  check('HR and the owner are told of each', hr.told().filter((row) => row.type === 'deduction').length === 4 && owner.told().filter((row) => row.type === 'deduction').length === 4);
+  check('with the kind and the reason, never the amount', words.every((row) => row.body_ar.includes('السبب')) && !JSON.stringify(words).match(/700|350|120/), words[0]);
+
+  console.log('\nDeciding');
+  for (const [name, who] of Object.entries({ manager, admin, hr, finance, accountant, employee })) {
+    check(`${name} cannot approve`, (await who.post(`/api/deductions/${full.body.deduction.id}/approve`)).status === 403);
   }
-}
-const near = (a, b) => Math.abs(Number(a || 0) - Number(b || 0)) < 0.011;
+  setShiftRate(db, target, shift, 800);
+  check('the owner approves', (await owner.post(`/api/deductions/${full.body.deduction.id}/approve`)).status === 200);
+  check('at the price of that day', stored(full.body.deduction.id).amount === 800);
+  check('the system manager approves in his place', (await system.post(`/api/deductions/${half.body.deduction.id}/approve`)).status === 200);
+  const seen = await list(owner);
+  const rowOf = (id) => seen.items.find((row) => row.id === id);
+  check('and each says who decided', rowOf(full.body.deduction.id).standIn === false && rowOf(half.body.deduction.id).standIn === true && Boolean(rowOf(half.body.deduction.id).decidedByAr));
+  check('a decided one is not decided again', (await owner.post(`/api/deductions/${full.body.deduction.id}/reject`)).status === 409);
+  check('refusing needs a reason', (await owner.post(`/api/deductions/${fixed.body.deduction.id}/reject`)).status === 400 && stored(fixed.body.deduction.id).status === 'pending');
+  await owner.post(`/api/deductions/${fixed.body.deduction.id}/reject`, { note: 'العهدة اتصلحت' });
+  check('a refusal keeps its reason', stored(fixed.body.deduction.id).decision_note === 'العهدة اتصلحت');
+  const answers = manager.told().filter((row) => row.type === 'deduction');
+  check('the manager is told each decision, still without the price', answers.length === 3 && answers[2].body_ar.includes('العهدة اتصلحت') && !JSON.stringify(answers).match(/800|400/), answers);
+  check('and that the system manager stood in', answers[1].body_ar.includes('مدير النظام بدل صاحب العمل'), answers[1]);
+  check('the employee is told of what was approved only', employee.told().filter((row) => row.type === 'deduction').length === 2);
+  const own = await system.post('/api/deductions', { employee_id: system.employeeId, kind: 'fixed', amount: 5, reason_ar: 'تجربة على نفسه', year: YEAR, month: MONTH });
+  check('nobody asks for one on himself', own.status === 403);
+  const heardBefore = hr.told().length;
+  const onHr = await ask(admin, { employee_id: hr.employeeId, kind: 'fixed', amount: 60 });
+  check('one asked for on the HR manager himself is not announced to him before it is decided', onHr.status === 200 && hr.told().length === heardBefore);
 
-async function waitForServer(timeoutMs = 20000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    try {
-      const response = await fetch(`${BASE}/api/health`);
-      if (response.ok) return true;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  return false;
-}
+  console.log('\nIn the month');
+  const run = (await finance.post('/api/payroll/runs', { year: YEAR, month: MONTH })).body.run;
+  const lineOf = async (id) => (await finance.get(`/api/payroll/runs/${id}`)).body.lines.find((row) => row.employeeId === target);
+  check('the two approved ones are on the line', (await lineOf(run.id)).deductionAmount === 1200, (await lineOf(run.id)).deductionAmount);
+  const late = await ask(manager, { kind: 'fixed', amount: 90, reason_ar: 'بعد تجهيز الكشف' });
+  await finance.post(`/api/payroll/runs/${run.id}/submit`);
+  const refreshed = await owner.post(`/api/deductions/${late.body.deduction.id}/approve`);
+  check('one approved while the month is a draft lands on it at once', refreshed.body.refreshedDraftRun === true && (await lineOf(run.id)).deductionAmount === 1290);
+  check('and the month the owner is reading stays with him', (await owner.get(`/api/payroll/runs/${run.id}`)).body.run.turn === 'owner');
+  await owner.post(`/api/payroll/runs/${run.id}/approve`);
+  check('an approved month takes no more', (await ask(manager)).status === 409);
+  const slip = (await employee.get('/api/payroll/my-payslips')).body.items.find((row) => row.periodYear === YEAR);
+  const lines = slip.deductions.filter((row) => row.key.startsWith('deduction-'));
+  check('the employee reads every amount and reason on his own payslip', lines.map((row) => row.amount).sort((a, b) => a - b).join() === '90,400,800' && lines.every((row) => row.reasonAr), lines);
 
-class Client {
-  constructor() {
-    this.cookie = null;
-  }
-
-  async request(method, url, body) {
-    const headers = { 'x-requested-with': 'fetch' };
-    if (this.cookie) headers.cookie = this.cookie;
-    if (body !== undefined) headers['content-type'] = 'application/json';
-    const response = await fetch(`${BASE}${url}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    for (const cookie of response.headers.getSetCookie?.() || []) {
-      const pair = cookie.split(';')[0];
-      if (pair.startsWith('hrm_session=')) this.cookie = pair;
-    }
-    const text = await response.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = { raw: text };
-    }
-    return { status: response.status, body: json };
-  }
-
-  get(url) {
-    return this.request('GET', url);
-  }
-
-  post(url, body = {}) {
-    return this.request('POST', url, body);
-  }
-
-  patch(url, body = {}) {
-    return this.request('PATCH', url, body);
-  }
-}
-
-async function main() {
-  for (const suffix of ['', '-wal', '-shm']) {
-    const file = `${DB_FILE}${suffix}`;
-    if (fs.existsSync(file)) fs.rmSync(file);
-  }
-  const server = spawn(process.execPath, ['server.js'], {
-    cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), HRM_DB: DB_FILE },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let serverLog = '';
-  server.stdout.on('data', (chunk) => (serverLog += chunk.toString()));
-  server.stderr.on('data', (chunk) => (serverLog += chunk.toString()));
-  if (!(await waitForServer())) {
-    console.error('Server did not start:\n', serverLog);
-    server.kill();
-    process.exit(1);
-  }
-
-  try {
-    console.log('\n\x1b[1mManager deductions\x1b[0m');
-    const admin = new Client();
-    check('owner signs in', (await admin.post('/api/auth/login', {
-      email: 'admin@smarthrm.local',
-      password: 'Admin@12345',
-    })).status === 200);
-
-    const shift = (await admin.get('/api/shifts')).body.items[0];
-    const otherShift = (await admin.get('/api/shifts')).body.items[1];
-    const department = (await admin.get('/api/departments')).body.items[0];
-
-    async function createEmployee(nameAr, email, extra = {}) {
-      const created = await admin.post('/api/employees', {
-        first_name_ar: nameAr, last_name_ar: 'اختبار', first_name_en: 'Test', last_name_en: 'Test',
-        email, department_id: department.id, branch_id: 1, hire_date: `${YEAR}-03-01`,
-        shift_id: shift.id, ...extra,
-      });
-      if (created.status !== 200) throw new Error(`could not create ${nameAr}: ${JSON.stringify(created.body)}`);
-      return created.body;
-    }
-
-    const manager = await createEmployee('مدير', 'ded.manager@smarthrm.local', { shift_rate: 800 });
-    const target = await createEmployee('موظف', 'ded.target@smarthrm.local', { shift_rate: 700 });
-    const otherDepartment = (await admin.post('/api/departments', {
-      name_ar: 'قسم تاني', name_en: 'Other', branch_id: 1,
-    })).body;
-    const outsider = await createEmployee('بره القسم', 'ded.outsider@smarthrm.local', {
-      shift_rate: 500, department_id: otherDepartment.id ?? otherDepartment.department?.id,
-    });
-    check('three employees created', Boolean(manager.id && target.id && outsider.id));
-
-    // The manager gets an account and manages this department's first shift.
-    // Employee accounts are created with the record: no username, a forced PIN change.
-    // Set a PIN, sign in with the employee code, then clear the forced change.
-    async function accountFor(employee, role, pin, nextPin) {
-      const users = await admin.get('/api/users');
-      const row = users.body.items.find((item) => Number(item.employeeId ?? item.employee_id) === Number(employee.id));
-      if (!row) throw new Error(`no account for ${employee.first_name_ar}`);
-      const patched = await admin.patch(`/api/users/${row.id}`, { role });
-      const issued = await admin.post(`/api/employees/${employee.id}/account/pin`, { pin });
-      const client = new Client();
-      const login = await client.post('/api/auth/login', {
-        employee_code: row.employeeCode || row.employee_code,
-        pin,
-      });
-      const changed = await client.post('/api/auth/pin', { current_pin: pin, new_pin: nextPin });
-      return { row, patched, issued, login, changed, client };
-    }
-
-    const managerAccount = await accountFor(manager, 'department_manager', '482913', '739164');
-    check('the manager account takes the manager role', managerAccount.patched.status === 200, managerAccount.patched.body);
-    check('a PIN is issued', managerAccount.issued.status === 200, managerAccount.issued.body);
-    check('the manager can sign in', managerAccount.login.status === 200, managerAccount.login.body);
-    check('the forced PIN change is cleared', managerAccount.changed.status === 200, managerAccount.changed.body);
-    const asManager = managerAccount.client;
-
-    const assigned = await admin.patch(`/api/departments/${department.id}`, {
-      shifts: [{ shift_id: shift.id, manager_employee_id: manager.id }],
-    });
-    check('the manager is set on that shift in that department', assigned.status === 200, assigned.body);
-
-    // A full shift, priced from the target's own 700, not the manager's 800.
-    const fullShift = await asManager.post('/api/deductions', {
-      employee_id: target.id, kind: 'shift', reason_ar: 'غياب بدون إذن يوم السبت', year: YEAR, month: MONTH,
-    });
-    check('the manager can raise a deduction', fullShift.status === 200, fullShift.body);
-    check('a full shift is priced from the employee\'s own price', near(fullShift.body?.deduction?.amount, 700), fullShift.body?.deduction);
-
-    const halfShift = await asManager.post('/api/deductions', {
-      employee_id: target.id, kind: 'half_shift', reason_ar: 'انصراف مبكر نصف شفت', year: YEAR, month: MONTH,
-    });
-    check('half a shift is half of that price', near(halfShift.body?.deduction?.amount, 350), halfShift.body?.deduction);
-
-    const fixed = await asManager.post('/api/deductions', {
-      employee_id: target.id, kind: 'fixed', amount: 120, reason_ar: 'تلف عهدة', year: YEAR, month: MONTH,
-    });
-    check('a fixed amount is the number typed', near(fixed.body?.deduction?.amount, 120), fixed.body?.deduction);
-
-    const refusedOutsider = await asManager.post('/api/deductions', {
-      employee_id: outsider.id, kind: 'fixed', amount: 100, reason_ar: 'بره نطاقه', year: YEAR, month: MONTH,
-    });
-    check('a manager cannot deduct for someone outside their scope', refusedOutsider.status === 403, refusedOutsider.body);
-
-    const managerList = await asManager.get(`/api/deductions?year=${YEAR}&month=${MONTH}`);
-    check('the manager sees only what they raised', managerList.body.items.length === 3, managerList.body.items?.length);
-    check('and cannot approve', managerList.body.canApprove === false);
-
-    // The owner approves all three.
-    const ownerList = await admin.get(`/api/deductions?year=${YEAR}&month=${MONTH}`);
-    check('the owner sees them waiting', ownerList.body.pendingCount === 3, ownerList.body.pendingCount);
-    for (const item of ownerList.body.items) {
-      const approved = await admin.post(`/api/deductions/${item.id}/approve`, {});
-      if (approved.status !== 200) throw new Error(`approve failed: ${JSON.stringify(approved.body)}`);
-    }
-    const afterApproval = await admin.get(`/api/deductions?year=${YEAR}&month=${MONTH}`);
-    check('all three are approved', afterApproval.body.items.every((item) => item.status === 'approved'));
-
-    // Payroll for that month carries the total as its own line.
-    const run = await admin.post('/api/payroll/runs', { year: YEAR, month: MONTH });
-    check('a run is prepared', run.status === 200, run.body);
-    const detail = await admin.get(`/api/payroll/runs/${run.body.run.id}`);
-    const line = detail.body.lines.find((row) => row.employeeId === target.id);
-    check('the deduction total is 1,170 on the line', near(line?.deductionAmount, 1170), line?.deductionAmount);
-    check('the line carries the three reasons', (line?.deductionItems || []).length === 3, line?.deductionItems);
-    check('the breakdown carries the same deduction', near(line?.breakdown?.deductionAmount, 1170), line?.breakdown?.deductionAmount);
-
-    // The payslip shows it as its own line.
-    const targetAccount = await accountFor(target, 'employee', '615204', '928461');
-    check('the employee can sign in too', targetAccount.login.status === 200, targetAccount.login.body);
-    const asTarget = targetAccount.client;
-    const approvedRun = await admin.post(`/api/payroll/runs/${run.body.run.id}/approve`, {});
-    check('the run is approved', approvedRun.status === 200, approvedRun.body);
-    const mySlips = await asTarget.get('/api/payroll/my-payslips');
-    check('the employee sees their payslip', mySlips.status === 200 && mySlips.body.items.length === 1, mySlips.body);
-    const slipId = mySlips.body.items[0].id;
-    const ownSlip = await asTarget.get(`/api/payroll/my-payslips/${slipId}`);
-    check('the employee reads it', ownSlip.status === 200, ownSlip.body);
-    const ownLines = (ownSlip.body?.payslip?.deductions || []).filter((item) => item.key?.startsWith('deduction-'));
-    check('it has three manager deduction lines of its own', ownLines.length === 3, ownLines);
-    check('their total is 1,170', near(ownLines.reduce((sum, item) => sum + Number(item.amount || 0), 0), 1170), ownLines);
-    const shiftLine = ownLines.find((item) => item.amount === 700);
-    const halfLine = ownLines.find((item) => item.amount === 350);
-    check('a full shift resolved to 700 with its reason', Boolean(shiftLine) && shiftLine.reasonAr.includes('غياب'), shiftLine);
-    check('half a shift resolved to 350', Boolean(halfLine), ownLines);
-    check('the fixed one stayed 120', ownLines.some((item) => item.amount === 120), ownLines);
-    // A deduction approved while the month's run is still a draft must land on
-    // that run without anyone re-preparing it.
-    const laterYear = YEAR;
-    const laterMonth = 5;
-    const draftRun = await admin.post('/api/payroll/runs', { year: laterYear, month: laterMonth });
-    check('a draft run exists for a later month', draftRun.status === 200 && draftRun.body.run.status === 'draft', draftRun.body);
-    const laterDeduction = await asManager.post('/api/deductions', {
-      employee_id: target.id, kind: 'fixed', amount: 90, reason_ar: 'خصم بعد تجهيز الكشف',
-      year: laterYear, month: laterMonth,
-    });
-    // A department manager may raise a deduction but never decide one.
-    const managerCannotDecide = await asManager.post(`/api/deductions/${laterDeduction.body.deduction.id}/approve`, {});
-    check('a department manager cannot approve it', managerCannotDecide.status === 403, managerCannotDecide.body);
-    // Nor does a finance role get it by itself: the owner named رامي's account,
-    // not every finance seat, so طه (finance_manager) is refused here.
-    await admin.patch(`/api/users/${managerAccount.row.id}`, { role: 'finance_manager' });
-    const financeCannotDecide = await asManager.post(`/api/deductions/${laterDeduction.body.deduction.id}/approve`, {});
-    check('a finance manager who is not the pinned owner is refused', financeCannotDecide.status === 403, financeCannotDecide.body);
-    // The account the owner step is pinned to decides, and it applies on its own.
-    const pin = await admin.request('PATCH', '/api/settings', {
-      settings: { 'approvals.owner_employee_id': manager.id },
-    });
-    check('the owner step can be pinned to an employee', pin.status === 200, pin.body);
-    const approvedLater = await asManager.post(`/api/deductions/${laterDeduction.body.deduction.id}/approve`, {});
-    check('the pinned owner account approves it', approvedLater.status === 200, approvedLater.body);
-    check('approving it refreshes the draft run', approvedLater.body?.refreshedDraftRun === true, approvedLater.body);
-    const refreshed = await admin.get(`/api/payroll/runs/${draftRun.body.run.id}`);
-    const refreshedLine = refreshed.body.lines.find((row) => row.employeeId === target.id);
-    check('the draft run now carries it', near(refreshedLine?.deductionAmount, 90), refreshedLine?.deductionAmount);
-
-  } finally {
-    server.kill();
-  }
-
-  console.log(`\nResult: ${passed} passed, ${failed} failed`);
-  process.exit(failed ? 1 : 0);
+  console.log('\nThe price of a shift');
+  const april = { month: 4 };
+  const price = async (extra = {}) => stored((await ask(manager, { ...april, ...extra })).body.deduction.id).amount;
+  const second = db.prepare('SELECT id FROM shifts WHERE id NOT IN (SELECT shift_id FROM employee_shifts WHERE employee_id = ?) LIMIT 1').get(target).id;
+  check('a shift he does not work is refused', (await ask(manager, { ...april, shift_id: second })).status === 400);
+  db.prepare('INSERT INTO employee_shifts (employee_id, shift_id, is_primary) VALUES (?, ?, 0)').run(target, second);
+  setShiftRate(db, target, second, 950);
+  check('with several shifts, the one chosen is the one priced', (await price({ shift_id: second })) === 950 && (await price({ shift_id: shift })) === 800);
+  check('and the list offers his shifts by name, without prices', (await list(manager)).people.find((person) => person.id === target).shifts.length === 2 && !JSON.stringify((await list(manager)).people).includes('950'));
+  db.prepare('DELETE FROM employee_shift_rates WHERE employee_id = ?').run(target);
+  db.prepare("UPDATE employees SET shift_rate = NULL, pay_basis = 'monthly', monthly_salary = 9000 WHERE id = ?").run(target);
+  check('somebody on a salary loses a day of it', (await price()) === 300);
+  db.prepare("UPDATE employees SET pay_basis = 'hourly', hourly_rate = 50, shift_id = ? WHERE id = ?").run(shift, target);
+  db.prepare("UPDATE shifts SET start_time = '09:00', end_time = '16:00' WHERE id = ?").run(shift);
+  check('somebody paid by the hour loses the hours of his shift', (await price()) === 350);
+  db.prepare("UPDATE employees SET pay_basis = 'per_shift' WHERE id = ?").run(target);
+  const unpriced = await ask(manager, april);
+  check('nobody with no price at all is deducted by the shift', unpriced.status === 400 && !/\d{3}/.test(unpriced.body.error.message), unpriced.body);
+} finally {
+  app.close();
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+finish();

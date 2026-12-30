@@ -56,7 +56,7 @@ export async function renderShifts(ctx) {
         { class: 'grid', style: { gap: '12px' } },
         h(
           'div',
-          { class: 'grid split-2-1', style: { gap: '12px' } },
+          { class: 'grid cols-2', style: { gap: '12px' } },
           field(t('shifts.nameAr'), nameAr),
           field(t('shifts.nameEn'), nameEn),
         ),
@@ -67,6 +67,13 @@ export async function renderShifts(ctx) {
           field(t('shifts.end'), end),
           field(t('shifts.grace'), grace, t('shifts.graceHint')),
           field(t('shifts.break'), brk, t('shifts.breakHint')),
+        ),
+        // Shown, not chosen, here: the departments page is where he is named.
+        h(
+          'div',
+          { class: 'kv' },
+          h('span', { class: 'k' }, t('dept.chemistManager')),
+          h('span', { class: 'v' }, shift.manager ? i18n.pick(shift.manager, 'name') : t('dept.noManager'), ' ', h('a', { class: 'link', href: '#/departments' }, t('shifts.managerWhere'))),
         ),
         h('div', { class: 'btn-row', style: { justifyContent: 'flex-end' } }, save),
       ),

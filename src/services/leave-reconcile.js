@@ -3,7 +3,7 @@ import { all, get } from '../db.js';
 /**
  * Does a leave balance agree with the leaves that were approved against it?
  *
- * A balance is a running number: approving a leave adds its days, cancelling it
+ * A balance is a running number: approving a leave adds the days charged to it, cancelling it
  * takes them back. If any path ever forgets one of the two, the balance keeps
  * giving away days nobody granted and no screen shows it. This recomputes the
  * used days from the approved requests themselves and reports every row where
@@ -22,7 +22,12 @@ export function approvedLeaveUsage(db, companyId) {
             lr.leave_type_id AS leave_type_id,
             lrs.shift_id AS shift_id,
             CAST(substr(lr.start_date, 1, 4) AS INTEGER) AS year,
-            SUM(COALESCE(lrs.days, lr.days)) AS days
+            SUM(CASE
+              WHEN EXISTS (SELECT 1 FROM leave_request_days d WHERE d.leave_request_id = lr.id)
+              THEN (SELECT COUNT(*) FROM leave_request_days d
+                    WHERE d.leave_request_id = lr.id AND d.charge = 'balance' AND d.shift_id IS lrs.shift_id)
+              ELSE COALESCE(lrs.days, lr.days)
+            END) AS days
      FROM leave_requests lr
      JOIN employees e ON e.id = lr.employee_id
      LEFT JOIN leave_request_shifts lrs ON lrs.leave_request_id = lr.id

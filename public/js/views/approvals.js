@@ -15,6 +15,10 @@ import {
   clear,
   confirmDialog,
 } from '../ui.js';
+import { canOpenPage } from '../app.js';
+import { chargesText, daysText } from '../leave-days.js';
+import { askRefusal, requestSteps, seatText, turnText } from '../request-steps.js';
+import { kindLabel, windowText } from './permits.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -37,6 +41,22 @@ export async function renderApprovals(ctx) {
   const counts = { inbox: mine.length, progress: inProgress.length, done: decided.length };
   const state = { tab: 'inbox' };
   const selected = new Set();
+
+  // An employee named as a substitute has this list but not the approvals page, so
+  // a request opens in its place instead of at an address he may not visit.
+  const view = h('div', {});
+  async function open(id) {
+    if (canOpenPage('approvals')) {
+      ctx.navigate(`#/approvals/${id}`);
+      return;
+    }
+    try {
+      view.replaceChildren(await renderApprovalDetail({ ...ctx, params: [id], back: () => ctx.refresh() }));
+      window.scrollTo(0, 0);
+    } catch (error) {
+      toast(error.message, 'error', 5000);
+    }
+  }
 
   const countLabel = h('span', { class: 'bulk-count' }, '');
   const bulkBar = h(
@@ -173,13 +193,10 @@ export async function renderApprovals(ctx) {
         { class: 'body' },
         h('div', { class: 'title' }, i18n.pick(item, 'title')),
         h('div', { class: 'meta' }, meta),
+        item.turn ? h('div', { class: 'meta turn' }, turnText(item.turn)) : null,
       ),
       badge,
-      h(
-        'button',
-        { class: 'btn sm primary', onclick: () => ctx.navigate(`#/approvals/${item.id}`) },
-        t('common.view'),
-      ),
+      h('button', { class: 'btn sm primary', onclick: () => open(item.id) }, t('common.view')),
     );
   }
 
@@ -213,7 +230,7 @@ export async function renderApprovals(ctx) {
       // One quick action per type, counted from what is actually waiting.
       const typeCounts = {};
       for (const item of mine) typeCounts[item.requestType] = (typeCounts[item.requestType] || 0) + 1;
-      const quickActions = ['permission', 'leave', 'loan']
+      const quickActions = ['permission', 'leave', 'attendance', 'loan']
         .filter((type) => typeCounts[type])
         .map((type) =>
           h(
@@ -226,7 +243,7 @@ export async function renderApprovals(ctx) {
                   t(`appr.type.${type}`),
                 ),
             },
-            `${t(`appr.bulk.allOf.${type}`)} (${i18n.fmtNumber(typeCounts[type])})`,
+            `${t(type === 'attendance' ? 'appr.allOf.attendance' : `appr.bulk.allOf.${type}`)} (${i18n.fmtNumber(typeCounts[type])})`,
           ),
         );
       selectAll = mine.length
@@ -275,7 +292,7 @@ export async function renderApprovals(ctx) {
           flush: true,
           body: inProgress.length
             ? inProgress.map((item) =>
-                row(item, { badge: h('span', { class: 'badge blue' }, t('appr.inProgress')) }),
+                row(item, { badge: h('span', { class: 'badge blue' }, t(item.signsForOther ? 'appr.canStandIn' : 'appr.inProgress')) }),
               )
             : emptyState(t('appr.noProgress'), t('appr.noProgressHint'), 'inbox'),
         }),
@@ -297,9 +314,7 @@ export async function renderApprovals(ctx) {
 
   draw();
 
-  return h(
-    'div',
-    {},
+  view.append(
     pageHead({
       title: t('appr.title'),
       sub: t('appr.sub'),
@@ -308,6 +323,7 @@ export async function renderApprovals(ctx) {
     tabs,
     listBox,
   );
+  return view;
 }
 
 export async function renderApprovalDetail(ctx) {
@@ -316,38 +332,8 @@ export async function renderApprovalDetail(ctx) {
   const approval = data.approval;
   const requester = data.requester;
 
-  const chain = h(
-    'div',
-    { class: 'timeline' },
-    approval.steps.map((step) =>
-      h(
-        'div',
-        {
-          class: `timeline-item ${step.status === 'approved' ? 'ok' : step.status === 'rejected' ? 'warn' : ''}`,
-        },
-        h(
-          'div',
-          { class: 't' },
-          `${t('common.level')} ${step.level} · ${roleLabel(step.approverRole)}${
-            step.shift ? ` · ${i18n.pick(step.shift, 'name')}` : ''
-          }${
-            step.approverAccounts?.length
-              ? ` · ${step.approverAccounts.join(' / ')}`
-              : step.approver
-                ? ` · ${i18n.pick(step.approver, 'name')}`
-                : ''
-          }`,
-        ),
-        h(
-          'div',
-          { class: 'd' },
-          step.status === 'pending'
-            ? t('common.pending')
-            : `${t(`status.${step.status}`)} · ${i18n.fmtDateTime(step.decidedAt)}${step.comment ? ` · ${step.comment}` : ''}`,
-        ),
-      ),
-    ),
-  );
+  const back = ctx.back || (() => ctx.navigate('#/approvals'));
+  const turn = approval.steps.find((step) => step.state === 'now');
 
   const detailRows = [];
   if (data.detail?.kind === 'leave') {
@@ -355,7 +341,8 @@ export async function renderApprovalDetail(ctx) {
       [t('leave.type'), i18n.lang === 'ar' ? data.detail.leaveTypeAr : data.detail.leaveTypeEn],
       [t('leave.start'), i18n.fmtDate(data.detail.startDate)],
       [t('leave.end'), i18n.fmtDate(data.detail.endDate)],
-      [t('leave.days'), `${i18n.fmtNumber(data.detail.days)} ${t('common.days')}`],
+      [t('leave.days'), daysText(data.detail.days)],
+      ...(chargesText(data.detail.charges) ? [[t('leaveDays.cost'), chargesText(data.detail.charges)]] : []),
       [t('leave.substitute'), data.detail.substitute ? i18n.pick(data.detail.substitute, 'name') : '—'],
       [
         t('leave.shifts'),
@@ -391,6 +378,15 @@ export async function renderApprovalDetail(ctx) {
       const last = loan.corrections?.[loan.corrections.length - 1];
       if (last) detailRows.push([t('loan.adjustedBy'), `${last.by || '—'} · ${String(last.at || '').slice(0, 10)}`]);
     }
+  } else if (data.detail?.kind === 'permission') {
+    const permit = data.detail;
+    detailRows.push(
+      [t('prm.kind'), kindLabel(permit.permitKind)],
+      [t('prm.date'), i18n.fmtDate(permit.date)],
+      [t('prm.shift'), permit.shift ? i18n.pick(permit.shift, 'name') : '—'],
+      [t('prm.window'), windowText(permit)],
+      [t('common.reason'), permit.reason || '—'],
+    );
   } else if (data.detail?.kind === 'attendance') {
     const record = data.detail.record;
     detailRows.push(
@@ -461,6 +457,12 @@ export async function renderApprovalDetail(ctx) {
   const comment = textarea({ placeholder: t('appr.commentOptional'), rows: 2 });
 
   async function decide(decision) {
+    // Whoever asked reads why, so a refusal is never sent without it.
+    if (decision === 'reject' && !comment.value.trim()) {
+      const why = await askRefusal(i18n.pick(approval, 'title'));
+      if (!why) return;
+      comment.value = why;
+    }
     try {
       const result = await api.decide(id, { decision, comment: comment.value.trim() || null });
       toast(
@@ -471,7 +473,7 @@ export async function renderApprovalDetail(ctx) {
           : t('common.rejected'),
         decision === 'approve' ? 'success' : 'info',
       );
-      ctx.navigate('#/approvals');
+      back();
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -481,55 +483,20 @@ export async function renderApprovalDetail(ctx) {
     ? h(
         'div',
         { style: { marginBlockStart: '16px' } },
+        data.signsForOther ? h('div', { class: 'stand-in-note' }, `${t('appr.standInNote')} ${seatText(turn)}.`) : null,
         field(t('appr.commentOptional'), comment),
         h(
           'div',
           { class: 'btn-row' },
-          h('button', { class: 'btn success', onclick: () => decide('approve') }, t('common.approve')),
-          h('button', { class: 'btn danger', onclick: () => decide('reject') }, t('common.reject')),
-          h('button', { class: 'btn ghost', onclick: () => ctx.navigate('#/approvals') }, t('common.back')),
+          h('button', { class: 'btn success', onclick: () => decide('approve') }, t(data.signsForOther ? 'appr.approveFor' : 'common.approve')),
+          h('button', { class: 'btn danger', onclick: () => decide('reject') }, t(data.signsForOther ? 'appr.rejectFor' : 'common.reject')),
+          h('button', { class: 'btn ghost', onclick: back }, t('common.back')),
         ),
       )
     : h(
         'div',
-        { style: { marginBlockStart: '14px' } },
-        h(
-          'div',
-          { class: 'hint' },
-          approval.status === 'pending' ? t('appr.notYours') : t(`status.${approval.status}`),
-        ),
-        // A step whose person has no login can never be signed by anyone. The
-        // owner gets the one action that unsticks it.
-        data.canMoveStep
-          ? h(
-              'div',
-              { style: { marginBlockStart: '10px' } },
-              h('div', { class: 'hint' }, t('appr.stuckHint')),
-              h(
-                'button',
-                {
-                  class: 'btn primary sm',
-                  onclick: async () => {
-                    const ok = await confirmDialog({
-                      title: t('appr.moveStep'),
-                      text: t('appr.moveStepConfirm'),
-                      confirmLabel: t('appr.moveStep'),
-                      cancelLabel: t('common.back'),
-                    });
-                    if (!ok) return;
-                    try {
-                      await api.moveApprovalStep(id);
-                      toast(t('common.saved'), 'success');
-                      ctx.refresh();
-                    } catch (error) {
-                      toast(error.message, 'error', 5000);
-                    }
-                  },
-                },
-                t('appr.moveStep'),
-              ),
-            )
-          : null,
+        { class: 'hint', style: { marginBlockStart: '14px' } },
+        turn ? turnText(turn) : t(`status.${approval.status}`),
       );
 
   return h(
@@ -538,7 +505,7 @@ export async function renderApprovalDetail(ctx) {
     pageHead({
       title: i18n.pick(approval, 'title'),
       sub: `${i18n.pick(requester, 'name')} · ${i18n.pick(requester, 'department')} · ${i18n.fmtDateTime(approval.createdAt)}`,
-      actions: h('button', { class: 'btn ghost sm', onclick: () => ctx.navigate('#/approvals') }, t('common.back')),
+      actions: h('button', { class: 'btn ghost sm', onclick: back }, t('common.back')),
     }),
     h(
       'div',
@@ -556,8 +523,9 @@ export async function renderApprovalDetail(ctx) {
         ],
       }),
       card({
-        title: t('appr.chain'),
-        body: [chain, h('div', { style: { marginBlockStart: '12px' } }, statusBadge(approval.status))],
+        title: t('appr.road'),
+        actions: statusBadge(approval.status),
+        body: requestSteps(approval.steps, approval),
       }),
     ),
   );
@@ -574,21 +542,6 @@ function monthLabel(value) {
     year: 'numeric',
     timeZone: 'UTC',
   }).format(date);
-}
-
-function roleLabel(roleKey) {
-  // The leave chain reads: the substitute, then the direct manager, then the
-  // owner of the factory (صاحب المعمل).
-  const map = {
-    substitute: t('appr.role.substitute'),
-    department_manager: t('appr.role.department_manager'),
-    owner: t('appr.role.owner'),
-    hr_manager: t('appr.role.hr_manager'),
-    finance_manager: t('appr.role.finance_manager'),
-    accountant: t('appr.role.accountant'),
-    super_admin: t('appr.role.super_admin'),
-  };
-  return map[roleKey] || roleKey;
 }
 
 export { modal, clear };

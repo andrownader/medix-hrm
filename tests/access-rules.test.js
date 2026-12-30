@@ -150,14 +150,19 @@ try {
   check('HR gets 403 on the owner active route', active.status === 403, { status: active.status });
   check('HR gets 403 on the owner archive route', archive.status === 403, { status: archive.status });
 
+  // An account of a manager belongs to an employee's file.
+  const accounts = (await owner.get('/api/users')).body.items.map((row) => Number(row.employeeId));
+  const spare = (await owner.get('/api/employees?pageSize=200')).body.items.filter((row) => !accounts.includes(Number(row.id)));
   const taha = await owner.post('/api/users', {
-    username: 'mr.taha',
-    password: 'Taha@12345',
+    employee_id: spare[0].id,
+    username: 'lab.finance',
+    password: 'Lab1@12345',
     role: 'finance_manager',
   });
   const ramy = await owner.post('/api/users', {
-    username: 'dr.ramy',
-    password: 'Ramy@12345',
+    employee_id: spare[1].id,
+    username: 'lab.owner',
+    password: 'Lab2@12345',
     role: 'finance_manager',
   });
   const namedOwner = await owner.post('/api/users', {
@@ -179,14 +184,14 @@ try {
   const detail = runId ? await owner.get(`/api/payroll/runs/${runId}`) : { body: {} };
   const lineId = (detail.body.lines || [])[0]?.id;
 
-  const tahaClient = new Client();
-  const ramyClient = new Client();
+  const financeClient = new Client();
+  const ownerClient = new Client();
   const namedOwnerClient = new Client();
-  await tahaClient.login('mr.taha', 'Taha@12345');
-  await ramyClient.login('dr.ramy', 'Ramy@12345');
+  await financeClient.login('lab.finance', 'Lab1@12345');
+  await ownerClient.login('lab.owner', 'Lab2@12345');
   await namedOwnerClient.login('andrownader@gmail.com', 'Owner@12345');
-  const tahaPrint = lineId ? await tahaClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
-  const ramyPrint = lineId ? await ramyClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
+  const tahaPrint = lineId ? await financeClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
+  const ramyPrint = lineId ? await ownerClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
   const ownerPrint = lineId ? await namedOwnerClient.file(`/api/payslips/${lineId}/pdf`) : { status: 0 };
   check('the three named accounts still print', tahaPrint.status === 200 && ramyPrint.status === 200 && ownerPrint.status === 200, {
     taha: tahaPrint.status,
@@ -203,7 +208,7 @@ try {
     department_id: department.id,
     branch_id: 1,
     hire_date: '2026-12-01',
-    email: 'dr.ramy',
+    email: 'lab.owner',
     pin: '482916',
   });
   const bareEmail = await hr.post('/api/employees', {
@@ -306,6 +311,7 @@ try {
   );
 
   const resetPerson = await owner.post('/api/users', {
+    employee_id: spare[2].id,
     email: 'session.reset@smarthrm.local',
     password: 'Reset@12345',
     role: 'hr_manager',

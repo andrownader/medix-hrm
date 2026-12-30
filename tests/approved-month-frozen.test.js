@@ -123,10 +123,6 @@ async function main() {
     // No public holiday in the two months, so the price of the days is the whole story.
     db.exec("DELETE FROM holidays WHERE holiday_date BETWEEN '2026-10-01' AND '2026-11-30'");
     db.exec("UPDATE employees SET pay_basis = 'per_shift', shift_rate = 1000, bank_name = 'Alex Bank' WHERE archived_at IS NULL");
-    // The owner account may print a payslip: it is one of the named printers.
-    db.prepare(
-      "INSERT INTO settings (key, value_json) VALUES ('payroll.payslip_printers', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-    ).run(JSON.stringify('admin@smarthrm.local'));
     db.exec("UPDATE employees SET bank_account = '152007' || printf('%06d', id) WHERE archived_at IS NULL");
     db.exec(`INSERT INTO employee_shift_rates (employee_id, shift_id, rate)
              SELECT e.id, e.shift_id, 1000 FROM employees e
@@ -270,7 +266,7 @@ async function main() {
     /* ---- every change names the account that made it ---- */
     const audit = await owner.get('/api/audit?limit=20');
     const items = audit.body?.items || [];
-    const priceChange = items.find((row) => row.action === 'employee.update');
+    const priceChange = items.find((row) => row.action === 'employee.pay');
     check('the price change is in the log', Boolean(priceChange), items.slice(0, 3).map((row) => row.action));
     check(
       'and the log names the account, not "the system"',

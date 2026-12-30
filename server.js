@@ -25,7 +25,7 @@ ensureReferenceData(db);
 let setupRequired = needsSetup(db);
 
 if (config.demo && setupRequired) {
-  const result = fillDemo(db);
+  const result = fillDemo(db, { lab: process.argv.includes('--lab') });
   if (result.seeded) {
     console.log(`[hrm] demo data installed: ${result.employees} employees`);
     setupRequired = needsSetup(db);

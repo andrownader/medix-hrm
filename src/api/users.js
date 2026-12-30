@@ -1,38 +1,30 @@
-import crypto from 'node:crypto';
-import { all, get, run } from '../db.js';
+import { all, get, run, transaction } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
-import { hashPassword, revokeSessions } from '../auth.js';
-import { PAGES, PAGE_KEYS, defaultPagesForRole, pagesForPermissions } from '../pages.js';
+import { can, hashPassword, revokeSessions, temporaryPassword } from '../auth.js';
+import { PAGES, PAGE_KEYS, defaultPagesForRole } from '../pages.js';
 import { employeeEmailProblem } from '../payslip-access.js';
+import { leaveAllSeats, managesAnything } from '../services/managers.js';
+import { ROLES_WITHOUT_A_PERSON, ROLES_WITH_SEATS, assertMayLeaveRole, otherSystemManagers, setAccountRole, settleAccount } from '../services/positions.js';
 
 /**
  * Accounts.
  *
- * Two kinds of login exist: an employee signs in with their code and a PIN, and a
- * manager signs in with a username (or an email) and a password. This surface
- * creates the second kind, which is how the lab owner, the finance manager and the
- * accounts manager get in without being payroll employees.
+ * An employee signs in with his code and a PIN; everybody else with a name and a
+ * password. The owner and the system manager run this page.
  *
- * Only the owner may create or change an account.
+ * A manager's account is made from his employee file («المنصب» on his card), so
+ * nobody manages people without being somebody. Only the owner's and the system
+ * manager's accounts may stand alone, and those are created here.
+ *
+ * The role brings its pages. Ticks saved for one account are an exception to it,
+ * marked as one, and taken back with one button.
  */
-function requireOwner(user) {
-  if (user.role !== 'super_admin') throw forbidden('Only the owner can manage accounts');
+function requireAccounts(user) {
+  if (!can(user, 'users.manage')) throw forbidden('الأكونتات لصاحب العمل ومدير النظام');
 }
 
+const NEEDS_SEAT = 'حدد الأول هو مدير إيه من «المنصب» في كارته، والحساب بياخد المنصب معاه.';
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/;
-
-/**
- * A temporary password the owner reads out or prints once.
- *
- * Letters and digits only, no look-alikes (no O/0, l/1/I), so it survives being
- * read down a phone line. It is never stored in clear text and never shown again.
- */
-function generateTemporaryPassword(length = 10) {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let value = '';
-  for (let index = 0; index < length; index += 1) value += alphabet[crypto.randomInt(0, alphabet.length)];
-  return value;
-}
 
 function shapeUser(row) {
   return {
@@ -60,59 +52,64 @@ const USER_SELECT = `SELECT u.*, r.key AS role_key, r.name_ar AS role_ar, r.name
                      JOIN roles r ON r.id = u.role_id
                      LEFT JOIN employees e ON e.id = u.employee_id`;
 
+/** Ticks for one account. The empty key marks them as his own, so nothing ticked stays nothing. */
+function savePages(db, userId, keys) {
+  run(db, 'DELETE FROM user_pages WHERE user_id = ?', [userId]);
+  for (const key of ['', ...new Set(keys.filter((item) => PAGE_KEYS.includes(item)))]) {
+    run(db, 'INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, ?)', [userId, key]);
+  }
+}
+
+function mismatchOf(roleKey, manages) {
+  if (roleKey === 'department_manager' && !manages) return 'manages_nothing';
+  return roleKey === 'employee' && manages ? 'no_role' : null;
+}
+
+/** What a role opens by itself. */
+function rolePagesFor(db, roleKey) {
+  return defaultPagesForRole(
+    roleKey,
+    all(
+      db,
+      `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
+       WHERE rp.role_id = (SELECT id FROM roles WHERE key = ?)`,
+      [roleKey],
+    ).map((item) => item.key),
+  );
+}
+
+/**
+ * The pages in force for an account, and whether they are its own exception. The
+ * empty key says somebody saved ticks for it, even when nothing was left ticked.
+ */
+function pagesOf(db, userId, roleKey) {
+  const stored = all(db, 'SELECT page_key FROM user_pages WHERE user_id = ?', [userId]).map((item) => item.page_key);
+  const role = rolePagesFor(db, roleKey);
+  const pages = stored.length ? stored.filter(Boolean) : role;
+  const custom = stored.length > 0 && (pages.length !== role.length || pages.some((key) => !role.includes(key)));
+  return { pages, custom };
+}
+
 export function registerUserRoutes(router) {
   router.get('/api/users', (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const rows = all(ctx.db, `${USER_SELECT} ORDER BY r.rank DESC, u.id`);
     const roles = all(ctx.db, 'SELECT key, name_ar, name_en FROM roles ORDER BY rank DESC');
-    const pageRows = all(ctx.db, 'SELECT user_id, page_key FROM user_pages');
-    const pagesByUser = new Map();
-    for (const row of pageRows) {
-      if (!pagesByUser.has(row.user_id)) pagesByUser.set(row.user_id, []);
-      pagesByUser.get(row.user_id).push(row.page_key);
-    }
-    // What each role's permissions would tick. An account with no rows at all has
-    // never been configured, so its role's pages are the ones in force; the empty
-    // sentinel means the owner set it and may have ticked nothing.
-    const rolePages = new Map();
-    for (const role of roles) {
-      rolePages.set(
-        role.key,
-        defaultPagesForRole(
-          role.key,
-          all(
-            ctx.db,
-            `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-             WHERE rp.role_id = (SELECT id FROM roles WHERE key = ?)`,
-            [role.key],
-          ).map((item) => item.key),
-        ),
-      );
-    }
-    const effectivePages = (row) => {
-      const stored = pagesByUser.get(row.id) || [];
-      const keys = stored.filter(Boolean);
-      if (stored.includes('')) return keys;
-      if (keys.length) return keys;
-      return rolePages.get(row.role_key) || [];
-    };
     return {
-      items: rows.map((row) => ({ ...shapeUser(row), pages: effectivePages(row) })),
+      items: rows.map((row) => ({
+        ...shapeUser(row),
+        ...pagesOf(ctx.db, row.id, row.role_key),
+        // His seat and his role disagree, which only old records can do: the screen
+        // says so, and saving his position puts it right.
+        mismatch: mismatchOf(row.role_key, managesAnything(ctx.db, row.employee_id)),
+      })),
       roles: roles.map((row) => ({
         key: row.key,
         nameAr: row.name_ar,
         nameEn: row.name_en,
-        // The preset: what this role's permissions would tick, for the button
-        // that fills the boxes in. The ticks themselves stay the record.
-        pages: defaultPagesForRole(
-          row.key,
-          all(
-            ctx.db,
-            `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-             WHERE rp.role_id = (SELECT id FROM roles WHERE key = ?)`,
-            [row.key],
-          ).map((item) => item.key),
-        ),
+        pages: rolePagesFor(ctx.db, row.key),
+        // Whether this page may create one with no employee behind it.
+        standsAlone: ROLES_WITHOUT_A_PERSON.includes(row.key),
       })),
       // The catalogue travels with the list so the page ticks what the server
       // enforces, and the two can never drift apart.
@@ -126,7 +123,7 @@ export function registerUserRoutes(router) {
   });
 
   router.post('/api/users', async (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const body = await ctx.body();
     const username = String(body.username || '').trim();
     const email = String(body.email || '').trim().toLowerCase();
@@ -134,11 +131,17 @@ export function registerUserRoutes(router) {
     // makes a temporary one, returns it once, and forces a change at first entry.
     const given = String(body.password || '');
     const temporary = !given;
-    const password = given || generateTemporaryPassword();
+    const password = given || temporaryPassword();
     const forceChange = Boolean(body.force_change) || temporary;
     const roleKey = String(body.role || '').trim();
     const employeeId = body.employee_id ? Number(body.employee_id) : null;
+    const role = get(ctx.db, 'SELECT * FROM roles WHERE key = ?', [roleKey]);
+    if (!role) throw badRequest('الدور غير معروف', { field: 'role' });
 
+    if (!ROLES_WITHOUT_A_PERSON.includes(roleKey) && !employeeId) {
+      throw badRequest('الحساب ده لازم يكون لموظف: افتح كارته، ومن «المنصب» اختار هو إيه، والحساب بيتعمل معاه.', { field: 'employee_id' });
+    }
+    if (roleKey === 'department_manager' && !managesAnything(ctx.db, employeeId)) throw badRequest(NEEDS_SEAT, { field: 'role' });
     if (!username && !email) throw badRequest('اسم الدخول أو الإيميل مطلوب', { field: 'username' });
     if (username && !USERNAME_RE.test(username)) {
       throw badRequest('اسم الدخول حروف إنجليزي وأرقام ونقطة وشرطة، من ٣ لـ ٣٢ حرف', { field: 'username' });
@@ -150,11 +153,13 @@ export function registerUserRoutes(router) {
         { field: 'password' },
       );
     }
-    const role = get(ctx.db, 'SELECT * FROM roles WHERE key = ?', [roleKey]);
-    if (!role) throw badRequest('الدور غير معروف', { field: 'role' });
     if (username) {
       const taken = get(ctx.db, 'SELECT id FROM users WHERE username = ? COLLATE NOCASE', [username]);
       if (taken) throw conflict('اسم الدخول مستخدم بالفعل', { field: 'username' });
+      // The sign-in page looks for an employee code first.
+      if (get(ctx.db, 'SELECT id FROM employees WHERE employee_code = ? COLLATE NOCASE', [username])) {
+        throw conflict('اسم الدخول ده كود موظف. اختار اسم تاني.', { field: 'username' });
+      }
     }
     if (email) {
       const taken = get(ctx.db, 'SELECT id FROM users WHERE lower(email) = ?', [email]);
@@ -193,26 +198,12 @@ export function registerUserRoutes(router) {
       [ctx.user.companyId, ctx.user.id, String(id), JSON.stringify({ username, email, role: roleKey }), ctx.ip || null],
     );
 
-    // A new account starts from its role's preset ticks unless the owner chose
-    // the pages himself, which is what the accounts page sends.
-    const chosen = Array.isArray(body.pages) ? body.pages.filter((key) => PAGE_KEYS.includes(key)) : null;
-    const preset = chosen
-      ? chosen
-      : defaultPagesForRole(
-          roleKey,
-          all(
-            ctx.db,
-            `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-             WHERE rp.role_id = ?`,
-            [role.id],
-          ).map((row) => row.key),
-        );
-    for (const key of preset) {
-      run(ctx.db, 'INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, ?)', [id, key]);
-    }
+    if (employeeId && roleKey === 'employee') settleAccount(ctx.db, employeeId);
+    // The role brings the pages. Only pages chosen by hand are written down.
+    if (Array.isArray(body.pages)) savePages(ctx.db, id, body.pages);
 
     return {
-      user: { ...shapeUser(get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id])), pages: preset },
+      user: { ...shapeUser(get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id])), ...pagesOf(ctx.db, id, roleKey) },
       // Shown once, on the slip, only when the server made the password itself.
       ...(temporary ? { password } : {}),
     };
@@ -226,57 +217,27 @@ export function registerUserRoutes(router) {
    * that owns the system, or leaving nobody at all holding it.
    */
   router.patch('/api/users/:id/pages', async (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const id = Number(ctx.params.id);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id]);
     if (!row) throw notFound('Account not found');
     const body = await ctx.body();
-    if (!Array.isArray(body.pages)) throw badRequest('pages must be a list');
-    const wanted = [...new Set(body.pages.filter((key) => PAGE_KEYS.includes(key)))];
-
-    const stored = all(ctx.db, 'SELECT page_key FROM user_pages WHERE user_id = ?', [id]).map(
-      (item) => item.page_key,
-    );
-    // The pages actually in force: the stored ones, or the role's pages for an
-    // account that has never been configured. The guard has to see the same set
-    // the server enforces, or it would let an account shut itself out.
-    const configured = stored.includes('');
-    const storedKeys = stored.filter(Boolean);
-    const current = configured
-      ? storedKeys
-      : storedKeys.length
-        ? storedKeys
-        : defaultPagesForRole(
-            row.role_key,
-            all(
-              ctx.db,
-              `SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-               WHERE rp.role_id = ?`,
-              [row.role_id],
-            ).map((item) => item.key),
-          );
-    const losingAccountsPage = current.includes('accounts') && !wanted.includes('accounts');
-    if (losingAccountsPage) {
+    // `role: true` takes the exception back: the account follows its role again.
+    const followRole = body.role === true;
+    if (!followRole && !Array.isArray(body.pages)) throw badRequest('pages must be a list');
+    const wanted = followRole ? rolePagesFor(ctx.db, row.role_key) : [...new Set(body.pages.filter((key) => PAGE_KEYS.includes(key)))];
+    const current = pagesOf(ctx.db, id, row.role_key).pages;
+    if (current.includes('accounts') && !wanted.includes('accounts')) {
       if (row.id === ctx.user.id) throw badRequest('لا يمكنك إغلاق صفحة الأكونتات عن حسابك أنت');
       if (row.role_key === 'super_admin') throw badRequest('حساب مدير النظام لازم يفضل فاتح صفحة الأكونتات');
-      const holders = get(
-        ctx.db,
-        "SELECT COUNT(*) AS c FROM user_pages WHERE page_key = 'accounts' AND user_id <> ?",
-        [id],
+      const others = all(ctx.db, `${USER_SELECT} WHERE u.is_active = 1 AND u.id <> ?`, [id]).some((other) =>
+        pagesOf(ctx.db, other.id, other.role_key).pages.includes('accounts'),
       );
-      if (Number(holders?.c || 0) === 0) {
-        throw badRequest('لازم يفضل حساب واحد على الأقل فاتح صفحة الأكونتات');
-      }
+      if (!others) throw badRequest('لازم يفضل حساب واحد على الأقل فاتح صفحة الأكونتات');
     }
 
-    run(ctx.db, 'DELETE FROM user_pages WHERE user_id = ?', [id]);
-    // The empty key marks the account as configured, so an account the owner
-    // leaves with nothing ticked stays that way instead of falling back to its
-    // role's pages at the next sign-in.
-    run(ctx.db, 'INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, ?)', [id, '']);
-    for (const key of wanted) {
-      run(ctx.db, 'INSERT OR IGNORE INTO user_pages (user_id, page_key) VALUES (?, ?)', [id, key]);
-    }
+    if (followRole) run(ctx.db, 'DELETE FROM user_pages WHERE user_id = ?', [id]);
+    else savePages(ctx.db, id, wanted);
     run(
       ctx.db,
       `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
@@ -291,7 +252,7 @@ export function registerUserRoutes(router) {
       ],
     );
 
-    return { user: { ...shapeUser(get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id])), pages: wanted } };
+    return { user: { ...shapeUser(get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id])), ...pagesOf(ctx.db, id, row.role_key) } };
   });
 
   /**
@@ -302,10 +263,10 @@ export function registerUserRoutes(router) {
    * the temporary one cannot become the permanent one by neglect.
    */
   router.post('/api/users/:id/reset-password', async (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [Number(ctx.params.id)]);
     if (!row) throw notFound('Account not found');
-    const password = generateTemporaryPassword();
+    const password = temporaryPassword();
     run(
       ctx.db,
       `UPDATE users SET password_hash = ?, must_change_password = 1, failed_attempts = 0,
@@ -345,10 +306,10 @@ export function registerUserRoutes(router) {
    * Pressing it again makes a fresh set, which is what keeps a sheet that was
    * left on a desk from working after it has been replaced.
    *
-   * Owner only, like every other account surface.
+   * For whoever runs the accounts, like every other account surface.
    */
   router.post('/api/users/credential-sheet', async (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const rows = all(
       ctx.db,
       `${USER_SELECT}
@@ -363,7 +324,7 @@ export function registerUserRoutes(router) {
     if (!rows.length) return { items: [], generatedAt: new Date().toISOString() };
     const out = [];
     for (const row of rows) {
-      const password = generateTemporaryPassword();
+      const password = temporaryPassword();
       run(
         ctx.db,
         `UPDATE users SET password_hash = ?, must_change_password = 1, failed_attempts = 0,
@@ -401,7 +362,7 @@ export function registerUserRoutes(router) {
    * the audit log has to keep naming who did what.
    */
   router.delete('/api/users/:id', (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const id = Number(ctx.params.id);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id]);
     if (!row) throw notFound('الحساب غير موجود');
@@ -434,66 +395,75 @@ export function registerUserRoutes(router) {
   });
 
   router.patch('/api/users/:id', async (ctx) => {
-    requireOwner(ctx.user);
+    requireAccounts(ctx.user);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [Number(ctx.params.id)]);
     if (!row) throw notFound('Account not found');
     const body = await ctx.body();
     const changes = {};
 
-    if (body.is_active != null) {
-      const active = body.is_active ? 1 : 0;
-      if (!active && row.role_key === 'super_admin') {
-        const others = get(
-          ctx.db,
-          `SELECT COUNT(*) AS c FROM users u JOIN roles r ON r.id = u.role_id
-           WHERE r.key = 'super_admin' AND u.is_active = 1 AND u.id <> ?`,
-          [row.id],
-        );
-        if (Number(others?.c || 0) === 0) throw conflict('ما ينفعش تقفل آخر حساب أدمن');
-      }
-      if (!active && Number(ctx.user.id) === Number(row.id)) throw conflict('ما ينفعش تقفل حسابك أنت');
-      run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [active, row.id]);
-      if (!active) revokeSessions(ctx.db, row.id);
-      changes.is_active = Boolean(active);
+    /* ---------- everything is checked before anything is written ---------- */
+    const active = body.is_active == null ? null : body.is_active ? 1 : 0;
+    if (active === 0 && row.role_key === 'super_admin' && otherSystemManagers(ctx.db, row.id) === 0) {
+      throw conflict('ما ينفعش تقفل آخر حساب مدير نظام');
     }
+    if (active === 0 && Number(ctx.user.id) === Number(row.id)) throw conflict('ما ينفعش تقفل حسابك أنت');
 
-    if (body.role) {
-      const role = get(ctx.db, 'SELECT * FROM roles WHERE key = ?', [String(body.role)]);
-      if (!role) throw badRequest('الدور غير معروف', { field: 'role' });
+    const role = body.role ? get(ctx.db, 'SELECT * FROM roles WHERE key = ?', [String(body.role)]) : null;
+    if (body.role && !role) throw badRequest('الدور غير معروف', { field: 'role' });
+    const nextRole = role?.key || row.role_key;
+    // Linking an account to an employee record is what gives it a payslip, an
+    // attendance record and a place in payroll. The employee must exist and must
+    // not already belong to another account.
+    const linkedTo = body.employee_id === undefined ? Number(row.employee_id) || null : Number(body.employee_id) || null;
+    if (body.employee_id !== undefined && linkedTo) {
+      if (!get(ctx.db, 'SELECT id FROM employees WHERE id = ?', [linkedTo])) throw notFound('الموظف غير موجود');
+      if (get(ctx.db, 'SELECT id FROM users WHERE employee_id = ? AND id <> ?', [linkedTo, row.id])) {
+        throw conflict('الموظف ده مربوط بحساب تاني', { field: 'employee_id' });
+      }
+    }
+    if ((role || body.employee_id !== undefined) && !linkedTo && !ROLES_WITHOUT_A_PERSON.includes(nextRole)) {
+      throw badRequest('الحساب ده لازم يفضل مربوط بموظف. صاحب العمل ومدير النظام بس اللي ينفع يكونوا من غير موظف.', { field: 'employee_id' });
+    }
+    if (role) {
+      assertMayLeaveRole(ctx, { id: row.id, role: row.role_key, is_active: row.is_active }, role.key);
+      if (role.key === 'department_manager' && !managesAnything(ctx.db, linkedTo)) throw badRequest(NEEDS_SEAT, { field: 'role' });
       if (role.key === 'employee' && row.email) {
         const problem = employeeEmailProblem(ctx.db, row.email);
         if (problem) throw badRequest(problem, { field: 'email' });
       }
-      run(ctx.db, 'UPDATE users SET role_id = ? WHERE id = ?', [role.id, row.id]);
-      changes.role = role.key;
     }
+    const password = body.password ? String(body.password) : null;
+    if (password && password.length < 8) throw badRequest('كلمة السر لازم ٨ حروف على الأقل', { field: 'password' });
 
-    if (body.employee_id !== undefined) {
-      // Linking an account to an employee record is what gives it a payslip, an
-      // attendance record and a place in payroll. The employee must exist and must
-      // not already belong to another account.
-      const employeeId = body.employee_id === null ? null : Number(body.employee_id);
-      if (employeeId) {
-        const employee = get(ctx.db, 'SELECT id FROM employees WHERE id = ?', [employeeId]);
-        if (!employee) throw notFound('الموظف غير موجود');
-        const taken = get(ctx.db, 'SELECT id FROM users WHERE employee_id = ? AND id <> ?', [employeeId, row.id]);
-        if (taken) throw conflict('الموظف ده مربوط بحساب تاني', { field: 'employee_id' });
+    /* ------------------------------- writing ------------------------------- */
+    transaction(ctx.db, () => {
+      if (active !== null) {
+        run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [active, row.id]);
+        if (!active) revokeSessions(ctx.db, row.id);
+        changes.is_active = Boolean(active);
       }
-      run(ctx.db, 'UPDATE users SET employee_id = ? WHERE id = ?', [employeeId, row.id]);
-      changes.employee_id = employeeId;
-    }
-
-    if (body.password) {
-      const password = String(body.password);
-      if (password.length < 8) throw badRequest('كلمة السر لازم ٨ حروف على الأقل', { field: 'password' });
-      run(
-        ctx.db,
-        'UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?',
-        [hashPassword(password), row.id],
-      );
-      revokeSessions(ctx.db, row.id);
-      changes.password = 'changed';
-    }
+      if (role) {
+        if (role.key !== row.role_key) {
+          // Whoever stops being a manager leaves his seats with the role, so no
+          // request keeps going to somebody who can no longer open it.
+          if (row.employee_id && !ROLES_WITH_SEATS.includes(role.key)) leaveAllSeats(ctx.db, row.employee_id);
+          setAccountRole(ctx.db, row.id, role.key);
+          revokeSessions(ctx.db, row.id);
+        }
+        changes.role = role.key;
+      }
+      if (body.employee_id !== undefined) {
+        run(ctx.db, 'UPDATE users SET employee_id = ? WHERE id = ?', [linkedTo, row.id]);
+        // The role follows the person the account now belongs to.
+        if (linkedTo && linkedTo !== Number(row.employee_id)) settleAccount(ctx.db, linkedTo);
+        changes.employee_id = linkedTo;
+      }
+      if (password) {
+        run(ctx.db, 'UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?', [hashPassword(password), row.id]);
+        revokeSessions(ctx.db, row.id);
+        changes.password = 'changed';
+      }
+    });
 
     if (!Object.keys(changes).length) throw badRequest('لا يوجد تغيير');
     run(

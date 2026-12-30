@@ -51,9 +51,15 @@ export async function renderPayrollReadiness(ctx) {
     );
   }
 
+  /** Pay is finance's to fill, the rest of the file HR's: each sees only his own boxes. */
+  const PAY_ISSUES = new Set(['no_basis', 'no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_bank']);
+  const FILE_ISSUES = new Set(['no_shift', 'no_primary_shift', 'no_department', 'placeholder_department', 'no_hire_date']);
+  const canFix = (code) => (PAY_ISSUES.has(code) && state.data.canFixPay) || (FILE_ISSUES.has(code) && state.data.canFixFile);
+
   /** The fields this employee needs, and nothing else. */
   function editor(item) {
-    const codes = new Set(item.issues.map((row) => row.code));
+    const { canFixPay, canFixFile } = state.data;
+    const codes = new Set(item.issues.filter((row) => canFix(row.code)).map((row) => row.code));
     const payload = {};
     const rows = [];
 
@@ -62,10 +68,10 @@ export async function renderPayrollReadiness(ctx) {
       box.addEventListener('input', () => {
         payload[key] = box.value === '' ? '' : Number(box.value);
       });
-      rows.push(field({ label, control: box }));
+      rows.push(field(label, box));
     };
 
-    if (codes.has('no_shift_price') || codes.has('no_primary_shift') || codes.has('no_shift')) {
+    if (canFixPay && codes.has('no_shift_price')) {
       for (const shift of item.shifts) {
         const box = input({
           type: 'number',
@@ -77,10 +83,10 @@ export async function renderPayrollReadiness(ctx) {
           payload.shift_rates = payload.shift_rates || {};
           payload.shift_rates[shift.id] = box.value === '' ? '' : Number(box.value);
         });
-        rows.push(field({ label: `${t('payroll.price', 'سعر الشفت')} · ${i18n.pick(shift, 'name')}`, control: box }));
+        rows.push(field(`${t('payroll.price', 'سعر الشفت')} · ${i18n.pick(shift, 'name')}`, box));
       }
     }
-    if (codes.has('no_shift') || codes.has('no_primary_shift')) {
+    if (canFixFile && (codes.has('no_shift') || codes.has('no_primary_shift'))) {
       const options = (ctx.meta?.shifts || []).map((shift) => ({
         value: String(shift.id),
         label: i18n.pick(shift, 'name'),
@@ -89,7 +95,7 @@ export async function renderPayrollReadiness(ctx) {
       pick.addEventListener('change', () => {
         payload.shift_id = pick.value ? Number(pick.value) : '';
       });
-      rows.push(field({ label: t('common.shift', 'الشفت'), control: pick }));
+      rows.push(field(t('common.shift', 'الشفت'), pick));
     }
     if (codes.has('no_monthly')) {
       numberBox('monthly_salary', t('payroll.monthlySalary', 'الراتب الشهري'), item.monthlySalary, '0.01');
@@ -106,14 +112,14 @@ export async function renderPayrollReadiness(ctx) {
       pick.addEventListener('change', () => {
         payload.department_id = pick.value ? Number(pick.value) : '';
       });
-      rows.push(field({ label: t('common.department', 'القسم'), control: pick }));
+      rows.push(field(t('common.department', 'القسم'), pick));
     }
     if (codes.has('no_hire_date')) {
       const box = input({ type: 'date', value: item.hireDate || '' });
       box.addEventListener('change', () => {
         payload.hire_date = box.value;
       });
-      rows.push(field({ label: t('emp.hireDate', 'تاريخ التعيين'), control: box }));
+      rows.push(field(t('emp.hireDate', 'تاريخ التعيين'), box));
     }
     if (codes.has('no_bank')) {
       const name = input({ value: item.bankName || '', placeholder: 'Alex Bank' });
@@ -124,8 +130,8 @@ export async function renderPayrollReadiness(ctx) {
       account.addEventListener('input', () => {
         payload.bank_account = account.value;
       });
-      rows.push(field({ label: t('emp.bankName', 'البنك'), control: name }));
-      rows.push(field({ label: t('emp.bankAccount', 'رقم الحساب'), control: account }));
+      rows.push(field(t('emp.bankName', 'البنك'), name));
+      rows.push(field(t('emp.bankAccount', 'رقم الحساب'), account));
     }
 
     const save = h(
@@ -178,6 +184,12 @@ export async function renderPayrollReadiness(ctx) {
     });
   }
 
+  /** Entered or missing, for whoever may not read the price itself. */
+  function priceState(item) {
+    const missing = item.issues.some((row) => ['no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_basis'].includes(row.code));
+    return toneBadge(t(missing ? 'payroll.notPriced' : 'payroll.priced'), missing ? 'red' : 'green');
+  }
+
   function priceText(item) {
     if (item.payBasis === 'monthly') return item.monthlySalary != null ? i18n.fmtNumber(item.monthlySalary) : '—';
     if (item.payBasis === 'hourly') return item.hourlyRate != null ? i18n.fmtNumber(item.hourlyRate) : '—';
@@ -208,7 +220,7 @@ export async function renderPayrollReadiness(ctx) {
     container.replaceChildren(
       pageHead({
         title: t('payroll.readinessTitle', 'جاهزية المرتبات'),
-        sub: t('payroll.readinessSub', 'اللي ناقص في بيانات الموظفين عشان مسير الشهر يطلع صح'),
+        sub: data.seesPay ? t('payroll.readinessSub', 'اللي ناقص في بيانات الموظفين عشان مسير الشهر يطلع صح') : t('payroll.subHr'),
         actions: h('button', { class: 'btn ghost sm', onclick: () => load() }, t('common.refresh', 'تحديث')),
       }),
       h(
@@ -284,9 +296,11 @@ export async function renderPayrollReadiness(ctx) {
             },
             { label: t('common.department', 'القسم'), render: (row) => row.departmentAr || row.departmentEn || '—' },
             { label: t('common.shift', 'الشفت'), render: (row) => row.shiftAr || row.shiftEn || '—' },
-            { label: t('payroll.basis', 'الأساس'), render: (row) => (i18n.lang === 'ar' ? row.payBasisAr : row.payBasisEn) },
-            { label: t('payroll.price', 'السعر'), align: 'end', render: (row) => priceText(row) },
-            { label: t('emp.bankAccount', 'رقم الحساب'), render: (row) => row.bankAccount || '—' },
+            ...(data.seesPay ? [{ label: t('payroll.basis', 'الأساس'), render: (row) => (i18n.lang === 'ar' ? row.payBasisAr : row.payBasisEn) }] : []),
+            data.seesPay
+              ? { label: t('payroll.price', 'السعر'), align: 'end', render: (row) => priceText(row) }
+              : { label: t('payroll.price', 'السعر'), render: (row) => priceState(row) },
+            ...(data.seesPay ? [{ label: t('emp.bankAccount', 'رقم الحساب'), render: (row) => row.bankAccount || '—' }] : []),
             {
               label: t('payroll.missing', 'اللي ناقص'),
               render: (row) =>
@@ -303,7 +317,7 @@ export async function renderPayrollReadiness(ctx) {
             {
               label: '',
               render: (row) =>
-                row.issues.length && data.canFix
+                row.issues.some((issue) => canFix(issue.code))
                   ? h(
                       'button',
                       {
@@ -311,6 +325,8 @@ export async function renderPayrollReadiness(ctx) {
                         onclick: () => {
                           state.openId = state.openId === row.employeeId ? null : row.employeeId;
                           draw();
+                          // The boxes open under the list, which can be a screen away.
+                          if (state.openId) container.lastElementChild.scrollIntoView({ block: 'center' });
                         },
                       },
                       state.openId === row.employeeId ? t('common.close', 'قفل') : t('common.fix', 'صلّح'),
@@ -322,7 +338,7 @@ export async function renderPayrollReadiness(ctx) {
           empty: emptyState(t('common.noData'), ''),
         }),
       }),
-      openItem ? h('div', { style: { marginBlockStart: '14px' } }, editor(openItem)) : null,
+      openItem ? h('div', { style: { marginBlockStart: '14px' } }, editor(openItem)) : '',
     );
   }
 

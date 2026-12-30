@@ -7,7 +7,8 @@
 import { get, openDatabase, run } from '../src/db.js';
 import { seedDatabase } from '../src/seed.js';
 import { createApi } from '../src/app.js';
-import { canDecide, inboxFor } from '../src/services/approvals.js';
+import { canDecide, getApproval, inboxFor } from '../src/services/approvals.js';
+import { loadUser } from '../src/auth.js';
 import { employeeEmailProblem } from '../src/payslip-access.js';
 import { runNodeHandler } from '../cloudflare/node-bridge.js';
 import { handleCloudRoutes } from '../cloudflare/routes.js';
@@ -28,42 +29,33 @@ const db = openDatabase(':memory:');
 seedDatabase(db);
 const people = db.prepare('SELECT id FROM employees ORDER BY id LIMIT 6').all().map((row) => row.id);
 
-/** One pending request whose only step has this role and this named person. */
-function requestFor(role, namedEmployeeId) {
+/** A pending request whose only step belongs to this seat. */
+function requestFor(seat) {
   const id = run(
     db,
     `INSERT INTO approval_requests (company_id, request_type, request_id, requester_employee_id, status, current_level, total_levels)
      VALUES (1, 'leave', 1, ?, 'pending', 1, 1)`,
     [people[5]],
   ).lastInsertRowid;
-  run(
-    db,
-    "INSERT INTO approval_steps (approval_request_id, level, approver_role, approver_employee_id, status) VALUES (?, 1, ?, ?, 'pending')",
-    [id, role, namedEmployeeId],
-  );
-  return {
-    id,
-    status: 'pending',
-    current_level: 1,
-    company_id: 1,
-    requester_employee_id: people[5],
-    steps: [{ level: 1, status: 'pending', approver_role: role, approver_employee_id: namedEmployeeId }],
-  };
+  run(db, "INSERT INTO approval_steps (approval_request_id, level, approver_role, status) VALUES (?, 1, ?, 'pending')", [id, seat]);
+  return id;
 }
-const sees = (user, request) => inboxFor(db, user).some((item) => Number(item.id) === Number(request.id));
+const free = db.prepare('SELECT e.id FROM employees e LEFT JOIN users u ON u.employee_id = e.id WHERE u.id IS NULL ORDER BY e.id').all().map((row) => row.id);
+const account = (name, role, employeeId = null) =>
+  loadUser(db, run(db, "INSERT INTO users (company_id, email, username, password_hash, role_id, employee_id) VALUES (1, ?, ?, 'x', (SELECT id FROM roles WHERE key = ?), ?)", [
+    `${name}@example.test`, name, role, employeeId,
+  ]).lastInsertRowid);
+const sees = (user, id) => inboxFor(db, user).some((item) => Number(item.id) === Number(id));
+const signs = (user, id) => canDecide(db, user, getApproval(db, id));
 
-for (const [seat, role] of [['owner', 'super_admin'], ['finance_manager', 'finance_manager'], ['accountant', 'accountant'], ['hr_manager', 'hr_manager']]) {
-  const request = requestFor(seat, people[0]);
-  const second = { id: 900, role, employeeId: people[1] };
-  const unlinked = { id: 901, role, employeeId: null };
-  check(`another ${role} may sign the ${seat} step`, canDecide(db, second, request) && canDecide(db, unlinked, request));
-  check(`and finds it in the inbox (${seat})`, sees(second, request) && sees(unlinked, request));
-}
-for (const seat of ['department_manager', 'shift_manager']) {
-  const request = requestFor(seat, people[0]);
-  const other = { id: 902, role: 'department_manager', employeeId: people[1] };
-  check(`a ${seat} step stays with the manager it names`, !canDecide(db, other, request) && !sees(other, request));
-  check(`the named manager signs it (${seat})`, canDecide(db, { ...other, employeeId: people[0] }, request));
+for (const role of ['owner', 'finance_manager', 'accountant', 'hr_manager', 'admin_manager']) {
+  const request = requestFor(role);
+  const linked = account(`${role}-1`, role, free.shift());
+  const unlinked = account(`${role}-2`, role);
+  check(`every ${role} account may sign the seat's step, with a file or without`, signs(linked, request) && signs(unlinked, request));
+  check(`and finds it in the list (${role})`, sees(linked, request) && sees(unlinked, request));
+  const other = account(`${role}-3`, role === 'accountant' ? 'finance_manager' : 'accountant');
+  check(`another role does neither (${role})`, !signs(other, request) && !sees(other, request));
 }
 
 const api = createApi(db);

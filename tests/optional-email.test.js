@@ -130,8 +130,13 @@ async function main() {
     const accountOf = await owner.get(`/api/employees/${employeeId}/account`);
     check('his account exists with no email on it', accountOf.body?.account && accountOf.body.account.email === null, accountOf.body?.account);
 
-    // A username-and-password account, no address, no employee behind it.
+    // A username-and-password account with no address, for a file with none.
+    const file = await owner.post('/api/employees', {
+      first_name_ar: 'بلا', last_name_ar: 'عنوان', first_name_en: 'Without', last_name_en: 'Address',
+      department_id: 1, branch_id: 1, hire_date: '2026-12-01', create_user: false,
+    });
     const account = await owner.post('/api/users', {
+      employee_id: file.body.id,
       username: 'no.mail.user',
       role: 'employee',
       password: 'Temp@12345',

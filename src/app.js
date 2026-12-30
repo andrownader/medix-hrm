@@ -1,4 +1,4 @@
-import { DEMO_LOGINS } from './demo.js';
+import { demoLogins } from './demo.js';
 import { config, secureCookieFor } from './config.js';
 import { needsSetup } from './install.js';
 import { ApiError, sendJson, readJsonBody, parseCookies } from './http.js';
@@ -110,7 +110,7 @@ export function createApi(db, { setupAllowed = true } = {}) {
         required: false,
         demoInstall: false,
         demoEnabled: config.demo,
-        ...(config.demo ? { demoAccounts: DEMO_LOGINS } : {}),
+        ...(config.demo ? { demoAccounts: demoLogins(db) } : {}),
         env: config.env,
         company: null,
       });

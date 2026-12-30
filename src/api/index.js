@@ -23,6 +23,8 @@ import { registerUserRoutes } from './users.js';
 import { registerImportRoutes } from './imports.js';
 import { registerAnnouncementRoutes } from './announcements.js';
 import { registerBranchRoutes } from './branches.js';
+import { registerPayRuleRoutes } from './pay-rules.js';
+import { registerLeaveRuleRoutes } from './leave-rules.js';
 
 export function buildRoutes() {
   const router = createRouter();
@@ -49,6 +51,8 @@ export function buildRoutes() {
   registerUserRoutes(router);
   registerApprovalRoutes(router);
   registerLeaveRoutes(router);
+  registerPayRuleRoutes(router);
+  registerLeaveRuleRoutes(router);
   registerReportRoutes(router);
   return router;
 }

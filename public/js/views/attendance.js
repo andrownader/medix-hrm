@@ -18,7 +18,10 @@ import {
   icon,
   clear,
   foldFilters,
+  employeePicker,
 } from '../ui.js';
+import { can } from '../app.js';
+import { stepsButton } from '../request-steps.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -291,7 +294,7 @@ export async function renderMyAttendance(ctx) {
                 'div',
                 { class: 'timeline-item warn' },
                 h('div', { class: 't' }, t('att.approvalPending')),
-                h('div', { class: 'd' }, t('appr.chain')),
+                h('div', { class: 'd' }, stepsButton(record.approvalRequestId)),
               )
             : null,
         )
@@ -311,7 +314,10 @@ export async function renderMyAttendance(ctx) {
         { label: t('att.worked'), align: 'end', render: (r) => i18n.fmtDuration(r.workedMinutes) },
         { label: t('att.late'), align: 'end', render: (r) => `${i18n.fmtNumber(r.lateMinutes)}` },
         { label: t('common.status'), render: (r) => statusBadge(r.isCancelled ? 'cancelled' : r.status) },
-        { label: t('att.approvalStatus'), render: (r) => statusBadge(r.approvalStatus) },
+        {
+          label: t('att.approvalStatus'),
+          render: (r) => h('div', { class: 'btn-row nowrap-row' }, statusBadge(r.approvalStatus), stepsButton(r.approvalRequestId)),
+        },
       ],
       rows: history.rows,
       pageSize: 10,
@@ -342,7 +348,7 @@ export async function renderAttendanceRecords(ctx) {
     page: 1,
   };
   const container = h('div', {});
-  const canCorrect = ctx.user.role === 'super_admin' || ctx.user.role === 'hr_manager';
+  const canCorrect = can('attendance.manage');
   // Public holidays in the loaded range: the correction form offers the
   // substitute-day flag only on a day that really is a holiday.
   let holidaySet = new Set();
@@ -568,6 +574,11 @@ export async function renderAttendanceRecords(ctx) {
       })),
     });
 
+    // An absence that is given its time is no absence any more.
+    inInput.addEventListener('change', () => {
+      if (inInput.value && statusSelect.value === 'absent') statusSelect.value = 'present';
+    });
+
     // A public holiday is a paid day by law (Labour Law 14/2025 art. 129).
     // Working it doubles the day unless a substitute day off is filed instead,
     // so on a holiday the correction form asks which of the two it is.
@@ -646,12 +657,81 @@ export async function renderAttendanceRecords(ctx) {
     actions: h(
       'div',
       { class: 'btn-row' },
+      canCorrect ? h('button', { class: 'btn primary sm', onclick: () => openAddDay(ctx, load) }, icon('plus'), t('dayAdd.open')) : null,
       h('button', { class: 'btn ghost sm', onclick: () => load() }, t('common.refresh')),
     ),
   });
 
   await load();
   return h('div', {}, head, container);
+}
+
+/* ------------------------------ a missing day ---------------------------- */
+
+/** HR writes a day that has no record at all: somebody forgot to punch. */
+export async function openAddDay(ctx, onSaved) {
+  const people = (await api.employees({ pageSize: '500', status: 'active' }).catch(() => ({ items: [] }))).items || [];
+  const shift = select({ options: ctx.meta.shifts.map((item) => ({ value: item.id, label: `${i18n.pick(item, 'name')} · ${item.startTime}–${item.endTime}` })) });
+  // His own shift is offered first; HR may still choose another he covered.
+  const followShift = (id) => {
+    const his = people.find((person) => String(person.id) === String(id))?.shiftId;
+    if (his && ctx.meta.shifts.some((item) => item.id === his)) shift.value = String(his);
+  };
+  const picker = employeePicker({
+    value: '',
+    options: [{ value: '', label: '—' }, ...people.map((person) => ({ value: String(person.id), label: `${person.code} · ${i18n.pick(person, 'name')}` }))],
+    searchPlaceholder: t('att.searchEmployee'),
+    onChange: followShift,
+  });
+  const date = input({ type: 'date', max: todayString() });
+  const inInput = input({ type: 'time' });
+  const outInput = input({ type: 'time' });
+  const reason = textarea({ placeholder: t('att.reasonRequired'), rows: 2 });
+  const dialog = modal({
+    title: t('dayAdd.title'),
+    sub: t('dayAdd.sub'),
+    content: [
+      field(t('common.employee'), picker.wrap),
+      h('div', { class: 'field-row' }, field(t('common.date'), date), field(t('common.shift'), shift)),
+      h('div', { class: 'field-row' }, field(t('att.checkInTime'), inInput), field(t('att.checkOutTime'), outInput)),
+      field(t('dayAdd.why'), reason, t('att.correctSub')),
+    ],
+    footer: [
+      h('button', { class: 'btn ghost', onclick: () => dialog.close() }, t('common.cancel')),
+      h(
+        'button',
+        {
+          class: 'btn primary',
+          onclick: async () => {
+            if (!picker.value() || !date.value || !inInput.value) {
+              toast(t('dayAdd.need'), 'error', 5000);
+              return;
+            }
+            if (reason.value.trim().length < 5) {
+              toast(t('att.reasonRequired'), 'error', 5000);
+              return;
+            }
+            try {
+              await api.post('/api/attendance/records', {
+                employee_id: Number(picker.value()),
+                work_date: date.value,
+                shift_id: Number(shift.value),
+                check_in_time: inInput.value,
+                check_out_time: outInput.value || null,
+                reason: reason.value.trim(),
+              });
+              toast(t('dayAdd.saved'), 'success');
+              dialog.close();
+              onSaved();
+            } catch (error) {
+              toast(error.message, 'error', 5000);
+            }
+          },
+        },
+        t('common.save'),
+      ),
+    ],
+  });
 }
 
 /* -------------------------------- helpers -------------------------------- */

@@ -41,7 +41,7 @@ CREATE TABLE approval_steps (
                        CHECK (status IN ('pending','approved','rejected','skipped')),
   comment              TEXT,
   decided_at           TEXT
-);
+, stand_in INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE attendance_corrections (
   id                    INTEGER PRIMARY KEY,
@@ -183,7 +183,16 @@ CREATE TABLE deduction_requests (
   decision_note            TEXT,
   adjustment_id            INTEGER,
   created_at               TEXT NOT NULL DEFAULT (datetime('now'))
-);
+, stand_in INTEGER NOT NULL DEFAULT 0, max_amount REAL);
+
+CREATE TABLE department_managers (
+    id            INTEGER PRIMARY KEY,
+    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    shift_id      INTEGER REFERENCES shifts(id) ON DELETE CASCADE,
+    employee_id   INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (department_id, shift_id, employee_id)
+  );
 
 CREATE TABLE department_shifts (
   id                  INTEGER PRIMARY KEY,
@@ -207,7 +216,7 @@ CREATE TABLE departments (
   cost_center TEXT,
   is_active  INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-, manager_employee_id INTEGER REFERENCES employees(id), manager_scope TEXT NOT NULL DEFAULT 'shift');
+, manager_employee_id INTEGER REFERENCES employees(id), manager_scope TEXT NOT NULL DEFAULT 'shift', is_chemists INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE employee_documents (
   id           INTEGER PRIMARY KEY,
@@ -301,7 +310,7 @@ CREATE TABLE employees (
   archived_at             TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
-, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT, bank_order INTEGER);
+, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT, bank_order INTEGER, free_leave_days REAL);
 
 CREATE TABLE holidays (
   id          INTEGER PRIMARY KEY,
@@ -349,6 +358,16 @@ CREATE TABLE leave_balances (
   carried_over   REAL NOT NULL DEFAULT 0,
   UNIQUE (employee_id, leave_type_id, shift_id, year)
 );
+
+CREATE TABLE leave_request_days (
+    id               INTEGER PRIMARY KEY,
+    leave_request_id INTEGER NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+    employee_id      INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    shift_id         INTEGER REFERENCES shifts(id),
+    work_date        TEXT NOT NULL,
+    charge           TEXT NOT NULL CHECK (charge IN ('free','balance','pay')),
+    UNIQUE (leave_request_id, shift_id, work_date)
+  );
 
 CREATE TABLE leave_request_shifts (
   id                INTEGER PRIMARY KEY,
@@ -458,6 +477,15 @@ CREATE TABLE notifications (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE pay_rules (
+    id                 INTEGER PRIMARY KEY,
+    key                TEXT NOT NULL CHECK (key IN ('late','early','overtime','absence')),
+    value              REAL NOT NULL CHECK (value >= 0),
+    effective_from     TEXT NOT NULL,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
 CREATE TABLE payroll_adjustments (
     id                 INTEGER PRIMARY KEY,
     company_id         INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -529,7 +557,7 @@ CREATE TABLE payroll_runs (
   created_by_user_id  INTEGER REFERENCES users(id),
   approved_by_user_id INTEGER REFERENCES users(id),
   approved_at         TEXT,
-  created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at          TEXT NOT NULL DEFAULT (datetime('now')), submitted_at TEXT, stand_in INTEGER NOT NULL DEFAULT 0,
   UNIQUE (company_id, period_year, period_month)
 );
 
@@ -715,6 +743,8 @@ CREATE INDEX idx_employees_manager ON employees(manager_id);
 CREATE INDEX idx_events_employee ON attendance_events(employee_id, occurred_at);
 
 CREATE INDEX idx_leave_adjustments_person ON leave_adjustments(employee_id, year);
+
+CREATE INDEX idx_leave_days_person ON leave_request_days(employee_id, work_date);
 
 CREATE INDEX idx_leave_employee ON leave_requests(employee_id, start_date);
 

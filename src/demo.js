@@ -1,34 +1,45 @@
 import { all, get, run } from './db.js';
+import { hashPassword } from './auth.js';
 import { DEMO_ACCOUNTS, seedDatabase } from './seed.js';
+import { LAB_LOGINS, buildLab, isLab } from './demo-lab.js';
 
-/** The two roles the demo seed has no account for. They share the demo employee's password. */
+const PASSWORDS = Object.fromEntries(DEMO_ACCOUNTS.map((account) => [account.email, account.password]));
+/** One made-up password for everybody in the lab. It is in the open here, and a real install refuses it. */
+const STAFF = PASSWORDS['employee@smarthrm.local'];
+
+/** One account for each kind of person in the lab, for the sign-in page of a copy to try. Never sent by a real install. */
+export const DEMO_LOGINS = LAB_LOGINS.map(({ labelAr, labelEn, email, name, role, employeeCode }) => ({ labelAr, labelEn, email, username: name, employeeCode, role, password: STAFF }));
+
+/** The two roles the plain seed has no account for. */
 const EXTRA = [
   ['fin@smarthrm.local', 'finance_manager'],
   ['acc@smarthrm.local', 'accountant'],
 ];
-
-const PASSWORDS = Object.fromEntries(DEMO_ACCOUNTS.map((account) => [account.email, account.password]));
-
-/** One account per role, for the sign-in page of a copy with made-up people. Never sent by a real install. */
-export const DEMO_LOGINS = [
-  ['مدير النظام', 'Super Admin', 'admin@smarthrm.local'],
+const PLAIN_LOGINS = [
+  ['مدير النظام', 'System manager', 'admin@smarthrm.local'],
   ['مدير الموارد البشرية', 'HR Manager', 'hr@smarthrm.local'],
   ['مدير قسم', 'Department Manager', 'manager@smarthrm.local'],
   ['المدير المالي', 'Finance Manager', 'fin@smarthrm.local'],
   ['مدير الحسابات', 'Accounts Manager', 'acc@smarthrm.local'],
   ['موظف', 'Employee', 'employee@smarthrm.local'],
-].map(([labelAr, labelEn, email]) => ({
-  labelAr,
-  labelEn,
-  email,
-  password: PASSWORDS[email] || PASSWORDS['employee@smarthrm.local'],
-}));
+].map(([labelAr, labelEn, email]) => ({ labelAr, labelEn, email, password: PASSWORDS[email] || STAFF }));
+
+/** The sign-ins that work on this database: the lab's, or the plain seed's. */
+export const demoLogins = (db) => (isLab(db) ? DEMO_LOGINS : PLAIN_LOGINS);
 
 /**
- * Made-up people, and an account for each of the six roles, in an empty
- * database. Does nothing where anybody already exists.
+ * Made-up people in an empty database; nothing where anybody already exists. A
+ * copy to try gets the lab. The automated tests count on the plain people of
+ * `seed.js`, so a local server starts with those unless it is asked for the lab
+ * (`npm run demo`).
  */
-export function fillDemo(db) {
+export function fillDemo(db, { lab = true } = {}) {
+  if (!lab) return fillPlain(db);
+  if (Number(get(db, 'SELECT COUNT(*) AS c FROM users').c) > 0) return { seeded: false, reason: 'database already contains users' };
+  return buildLab(db, hashPassword(STAFF));
+}
+
+function fillPlain(db) {
   const result = seedDatabase(db);
   // A test about an empty finance seat asks for one.
   if (!result.seeded || process.env.HRM_DEMO_FINANCE === '0') return result;

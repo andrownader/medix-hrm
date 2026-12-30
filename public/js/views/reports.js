@@ -32,6 +32,9 @@ export async function renderReports(ctx) {
     employeeName: '',
   };
 
+  // The payroll sheets are on the page only for whoever may read them.
+  const seesPayroll = (ctx.user?.permissions || []).includes('payroll.view') || ctx.user?.role === 'super_admin';
+  const types = TYPES.filter((type) => seesPayroll || !type.startsWith('payroll'));
   const container = h('div', {});
 
   // The printed footline's total is a live node: each tab has its own numbers,
@@ -282,7 +285,7 @@ export async function renderReports(ctx) {
   const tabs = h(
     'div',
     { class: 'tabs', style: { marginBlockEnd: '14px' } },
-    TYPES.map((type) =>
+    types.map((type) =>
       h(
         'button',
         {

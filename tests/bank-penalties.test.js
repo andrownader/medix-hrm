@@ -164,20 +164,21 @@ async function main() {
     check('a deduction can be raised from the catalogue', fromCatalogue.status === 200, fromCatalogue.body);
     check('and it takes the catalogue amount', Number(fromCatalogue.body?.deduction?.amount) === 300, fromCatalogue.body?.deduction);
 
-    // The ceiling bites: a shift penalty priced above its own max is refused.
+    // The ceiling bites: a shift worth more than it is held to it, and whoever asks is
+    // not told, because that would tell him what the shift is worth.
+    const ceilingDb = new DatabaseSync(DB_FILE);
+    ceilingDb.prepare('UPDATE employees SET shift_rate = 900 WHERE id = ?').run(employee.id);
+    ceilingDb.prepare('UPDATE employee_shift_rates SET rate = 900 WHERE employee_id = ?').run(employee.id);
     const overCeiling = await asOwner.post('/api/deductions', {
       employee_id: employee.id,
       penalty_id: shiftPenalty.body.penalty.id,
-      reason_ar: 'غياب',
+      reason_ar: 'غياب من غير إذن',
       year: 2026,
       month: 12,
     });
-    const employeeRate = Number(employee.shiftRate || 0);
-    if (employeeRate > 400) {
-      check('a penalty above its ceiling is refused', overCeiling.status === 400, overCeiling.body);
-    } else {
-      check('a penalty inside its ceiling is accepted', overCeiling.status === 200, overCeiling.body);
-    }
+    const held = ceilingDb.prepare('SELECT amount, max_amount FROM deduction_requests ORDER BY id DESC LIMIT 1').get();
+    ceilingDb.close();
+    check('a penalty above its ceiling is held to it', overCeiling.status === 200 && held.amount === 400 && held.max_amount === 400, { status: overCeiling.status, held });
 
     // --- the bank file ---
     const run = await owner.post('/api/payroll/runs', { year: 2026, month: 12 });
@@ -199,7 +200,6 @@ async function main() {
       .prepare("UPDATE employees SET bank_name = 'بنك مصر', bank_account = '3800190005' || printf('%010d', id) WHERE archived_at IS NULL")
       .run();
     accountsDb.close();
-    const all = { body: { items: new Array(Number(employeesWithAccounts.c)).fill({}) } };
     check('the accounts are on the employee cards', Number(employeesWithAccounts.c) > 0, employeesWithAccounts);
 
     const anyEmployee = (await owner.get('/api/employees?limit=1')).body.items[0];
@@ -215,9 +215,10 @@ async function main() {
     check('it is a CSV download', String(fileResponse.headers.get('content-disposition') || '').includes('.csv'));
     check('with the UTF-8 BOM so Excel keeps the Arabic', fileBytes[0] === 0xef && fileBytes[1] === 0xbb && fileBytes[2] === 0xbf);
     check('the columns are code, name, bank, account, net', fileText.includes('كود الموظف') && fileText.includes('رقم الحساب') && fileText.includes('الصافي'), fileText.split('\r\n')[0]);
-    check('every employee is a line', fileText.trimEnd().split('\r\n').length === all.body.items.length + 2, {
+    const paid = (await owner.get('/api/reports/payroll?year=2026&month=12')).body.rows.filter((row) => row.payableAmount > 0);
+    check('everybody with money to receive is a line', fileText.trimEnd().split('\r\n').length === paid.length + 2, {
       lines: fileText.trimEnd().split('\r\n').length,
-      employees: all.body.items.length,
+      paid: paid.length,
     });
     check('and it ends with the total the treasury pays', fileText.trimEnd().split('\r\n').pop().includes('الإجمالي'), fileText.trimEnd().split('\r\n').pop()?.slice(0, 90));
     check('the format is stated on the file itself', String(fileResponse.headers.get('x-bank-file-format') || '').includes('code,name,bank,account,net'));

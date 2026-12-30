@@ -17,7 +17,10 @@ db.prepare("UPDATE shifts SET start_time = '09:00', end_time = '16:00', grace_mi
 const evening = one('SELECT * FROM shifts WHERE id <> ? ORDER BY id LIMIT 1', morning.id);
 db.prepare("UPDATE shifts SET start_time = '16:00', end_time = '23:00' WHERE id = ?").run(evening.id);
 db.prepare('UPDATE department_shifts SET is_open = 1').run();
-const people = db.prepare("SELECT * FROM employees WHERE archived_at IS NULL ORDER BY id LIMIT 3 OFFSET 2").all();
+// Two people other than the one signed in: nobody corrects his own day.
+const people = db
+  .prepare("SELECT * FROM employees WHERE archived_at IS NULL AND id <> (SELECT employee_id FROM users WHERE email = 'admin@smarthrm.local') ORDER BY id LIMIT 3 OFFSET 2")
+  .all();
 const [his, other] = people;
 db.prepare('DELETE FROM attendance_records WHERE employee_id IN (?, ?)').run(his.id, other.id);
 db.prepare('DELETE FROM holidays').run();
@@ -60,11 +63,11 @@ check('leaving at his own end is no overtime', hisDay.overtime_minutes === 0, hi
 check('the day keeps the hours it was judged by', hisDay.shift_start === '10:00' && hisDay.shift_end === '18:00');
 
 const priced = () => dayPricing(db, one('SELECT * FROM employees WHERE id = ?', his.id), date, date).shiftBreakdown[0];
-// 700 over his eight hours is 87.5 an hour; 20 minutes late, doubled.
-check('his hour is priced over his own hours', Math.abs(priced().latenessDeduction - 58.33) < 0.01, priced());
+// 700 over his eight hours is 87.5 an hour; 20 minutes late, three times over.
+check('his hour is priced over his own hours', Math.abs(priced().latenessDeduction - 87.5) < 0.01, priced());
 
 check('his hours can be switched off', (await set(null)).status === 200 && !stored());
-check('the day already worked is not priced again', Math.abs(priced().latenessDeduction - 58.33) < 0.01, priced());
+check('the day already worked is not priced again', Math.abs(priced().latenessDeduction - 87.5) < 0.01, priced());
 check('correcting that day keeps its hours', (await day(his, date)).late_minutes === 20);
 check('unless HR asks for the current ones', (await day(his, date, { use_current_times: true })).late_minutes === 80);
 

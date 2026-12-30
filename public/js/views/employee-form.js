@@ -2,6 +2,8 @@ import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, field, input, select, toast, icon, printLetterhead, printFootline } from '../ui.js';
 
+import { shiftWithHours } from './employee-pay-card.js';
+
 const t = (key, fallback) => i18n.t(key, fallback);
 
 /**
@@ -9,9 +11,9 @@ const t = (key, fallback) => i18n.t(key, fallback);
  * Excel import: name, phone, email, department, branch, job title, hire date and
  * contract.
  *
- * Pay, shift prices, bank details and the PIN live on the employee card, which
- * already validates them; this screen only sends the identity fields the server
- * accepts on the same endpoints (POST /api/employees, PATCH /api/employees/:id).
+ * Pay is the finance manager's: somebody who may not write it finds no field for it
+ * here, only a line saying finance is told once the file is saved. Whoever may
+ * write it can fill it in on the way, or leave it to finance.
  */
 
 const GENDERS = ['male', 'female'];
@@ -41,10 +43,15 @@ export async function renderEmployeeForm(ctx) {
     );
   }
 
+  const writesPay = permissions.includes('employees.pay_manage');
   let employee = null;
+  // National ID and the like are only sent back by somebody who was shown them.
+  let seesPersonal = true;
   if (!isNew) {
     try {
-      employee = (await api.employee(id)).employee;
+      const data = await api.employee(id);
+      employee = data.employee;
+      seesPersonal = data.parts.personal;
     } catch (error) {
       return h(
         'div',
@@ -62,7 +69,6 @@ export async function renderEmployeeForm(ctx) {
   const departments = ctx.meta?.departments || [];
   const branches = ctx.meta?.branches || [];
   const shifts = ctx.meta?.shifts || [];
-  const colleagues = (await api.employees({ pageSize: '500', status: 'active' }).catch(() => ({ items: [] }))).items || [];
 
   /* ------------------------------- fields -------------------------------- */
 
@@ -103,104 +109,53 @@ export async function renderEmployeeForm(ctx) {
   });
   const jobTitleAr = input({ value: v.jobTitleAr || '' });
   const jobTitleEn = input({ value: v.jobTitleEn || '' });
-  const manager = select({
-    options: [
-      { value: '', label: t('emp.managerNone', 'بدون مدير مباشر') },
-      ...colleagues
-        .filter((row) => Number(row.id) !== Number(id || 0))
-        .map((row) => ({ value: String(row.id), label: `${row.code} · ${i18n.pick(row, 'name')}` })),
-    ],
-    value: v.managerId ? String(v.managerId) : '',
-  });
   const hireDate = input({ type: 'date', value: v.hireDate || '' });
   const contract = select({ options: optionsFor(CONTRACTS, 'emp.contract'), value: v.contractType || 'full_time' });
   const status = select({ options: optionsFor(STATUSES, 'emp.employmentStatus'), value: v.employmentStatus || 'active' });
 
-  // Shifts and pay only exist on the way in: after that the card owns them, with
-  // the price-per-shift rules it already enforces.
-  const basis = select({
-    options: [
-      { value: 'per_shift', label: t('pay.basis.per_shift') },
-      { value: 'monthly', label: t('pay.basis.monthly') },
-    ],
-    value: 'per_shift',
-  });
-  // How the treasury pays this person. Bank opens the account field; manual
-  // means cash, and keeps him out of the transfer file.
-  const payMethod = select({
-    options: [
-      { value: 'bank', label: t('emp.payMethod.bank', 'بنك') },
-      { value: 'manual', label: t('emp.payMethod.manual', 'مانيوال (كاش)') },
-    ],
-    value: v.payMethod === 'manual' ? 'manual' : 'bank',
-  });
-  // The account number only: the owner asked for no bank name and no branch.
-  const bankAccount = input({
-    value: v.bankAccount || '',
-    inputmode: 'numeric',
-    placeholder: t('emp.bankAccount', 'رقم الحساب / IBAN'),
-  });
-  const bankFields = h(
-    'div',
-    { class: 'grid', style: { gap: '12px' } },
-    field(t('emp.bankAccount', 'رقم الحساب / IBAN'), bankAccount),
-  );
-  const syncPayMethod = () => {
-    bankFields.style.display = payMethod.value === 'bank' ? '' : 'none';
-  };
-  payMethod.addEventListener('change', syncPayMethod);
-  syncPayMethod();
-  const monthlySalary = input({ type: 'number', min: 0, step: '0.01' });
-  const monthlyWrap = field(t('emp.monthlySalary'), monthlySalary, t('emp.monthlySalaryHint'));
+  // The shifts he works are chosen on the way in; after that the card owns them.
   const shiftRows = shifts.map((shift) => {
-    const box = h('input', { type: 'checkbox' });
-    const price = input({ type: 'number', min: 0, step: '0.01', placeholder: t('emp.shiftRate') });
-    // The department this shift is worked in. A person can work shift A in one
-    // department and shift B in another, so it is chosen per shift; leaving it
-    // empty means his own department, which is what every screen already reads.
-    const department = select({
-      options: [
-        { value: '', label: t('emp.deptSame', 'قسم الموظف') },
-        ...(ctx.meta?.departments || []).map((row) => ({ value: String(row.id), label: i18n.pick(row, 'name') })),
-      ],
-      value: '',
-    });
-    price.disabled = true;
-    department.disabled = true;
-    const sync = () => {
-      const open = box.checked && basis.value !== 'monthly';
-      price.disabled = !open;
-      department.disabled = !open;
-    };
-    box.addEventListener('change', sync);
+    const box = h('input', { type: 'checkbox', onchange: () => paintPay() });
+    const price = input({ type: 'number', min: 0, step: '0.01', inputmode: 'decimal' });
+    const priceField = field(i18n.pick(shift, 'name'), price, t('payPart.perShiftUnit'));
     return {
       shift,
       box,
       price,
-      department,
-      sync,
-      wrap: h(
-        'div',
-        { class: 'grid rate-row' },
-        h(
-          'label',
-          { style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' } },
-          box,
-          h('span', {}, `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`),
-        ),
-        price,
-        department,
-      ),
+      priceField,
+      wrap: h('label', { class: 'type-chip' }, box, shiftWithHours(shift)),
     };
   });
 
+  // Pay, for whoever writes it. All of it may be left empty: finance is told.
+  const basis = select({ options: ['per_shift', 'monthly', 'hourly'].map((value) => ({ value, label: t(`pay.basis.${value}`) })), value: 'per_shift', onChange: () => paintPay() });
+  const payMethod = select({ options: ['bank', 'manual'].map((value) => ({ value, label: t(`emp.payMethod.${value}`) })), value: 'bank', onChange: () => paintPay() });
+  const bankAccount = input({ inputmode: 'numeric', dir: 'ltr' });
+  const bankField = field(t('emp.bankAccount'), bankAccount);
+  const monthlySalary = input({ type: 'number', min: 0, step: '0.01', inputmode: 'decimal' });
+  const monthlyField = field(t('emp.monthlySalary'), monthlySalary);
+  const hourlyRate = input({ type: 'number', min: 0, step: '0.01', inputmode: 'decimal' });
+  const hourlyField = field(t('emp.hourlyRate'), hourlyRate);
+  const noShiftHint = h('div', { class: 'hint' }, t('payPart.pickShiftFirst'));
   function paintPay() {
-    const monthly = basis.value === 'monthly';
-    monthlyWrap.hidden = !monthly;
-    for (const row of shiftRows) row.sync();
+    for (const row of shiftRows) row.priceField.hidden = basis.value !== 'per_shift' || !row.box.checked;
+    noShiftHint.hidden = basis.value !== 'per_shift' || shiftRows.some((row) => row.box.checked);
+    monthlyField.hidden = basis.value !== 'monthly';
+    hourlyField.hidden = basis.value !== 'hourly';
+    bankField.hidden = payMethod.value !== 'bank';
   }
-  basis.addEventListener('change', paintPay);
   paintPay();
+  const payPayload = () => {
+    const prices = Object.fromEntries(shiftRows.filter((row) => row.box.checked && row.price.value !== '').map((row) => [Number(row.shift.id), Number(row.price.value)]));
+    return {
+      pay_basis: basis.value,
+      pay_method: payMethod.value,
+      ...(payMethod.value === 'bank' ? { bank_account: bankAccount.value.trim() } : {}),
+      ...(basis.value === 'per_shift' ? { shift_rates: prices } : {}),
+      ...(basis.value === 'monthly' && monthlySalary.value !== '' ? { monthly_salary: Number(monthlySalary.value) } : {}),
+      ...(basis.value === 'hourly' && hourlyRate.value !== '' ? { hourly_rate: Number(hourlyRate.value) } : {}),
+    };
+  };
 
   /* ------------------------------- saving -------------------------------- */
 
@@ -219,21 +174,16 @@ export async function renderEmployeeForm(ctx) {
         last_name_en: lastEn.value.trim(),
         email: email.value.trim(),
         phone: phone.value.trim(),
-        national_id: nationalId.value.trim(),
-        birth_date: birthDate.value,
         gender: gender.value,
-        religion: religion.value || null,
-        pay_method: payMethod.value,
-        // Cash hides the account and leaves it as it was: an approved month may still need it.
-        ...(payMethod.value === 'bank' ? { bank_account: bankAccount.value.trim() } : {}),
-        address: address.value.trim(),
+        ...(seesPersonal
+          ? { national_id: nationalId.value.trim(), birth_date: birthDate.value, religion: religion.value || null, address: address.value.trim() }
+          : {}),
         emergency_contact_name: emergencyName.value.trim(),
         emergency_contact_phone: emergencyPhone.value.trim(),
         department_id: department.value ? Number(department.value) : null,
         branch_id: branch.value ? Number(branch.value) : null,
         job_title_ar: jobTitleAr.value.trim(),
         job_title_en: jobTitleEn.value.trim(),
-        manager_id: manager.value ? Number(manager.value) : null,
         hire_date: hireDate.value,
         contract_type: contract.value,
         employment_status: status.value,
@@ -260,37 +210,11 @@ export async function renderEmployeeForm(ctx) {
       }
 
       const ticked = shiftRows.filter((row) => row.box.checked).map((row) => Number(row.shift.id));
-      const created = await api.createEmployee({
-        ...payload,
-        shift_ids: ticked,
-        pay_basis: basis.value,
-        ...(basis.value === 'monthly' && monthlySalary.value !== ''
-          ? { monthly_salary: Number(monthlySalary.value) }
-          : {}),
-      });
-
-      // Prices need the shift memberships to exist first, so they go in one
-      // follow-up call through the same validated path the card uses.
-      const rates = {};
-      const shiftDepartments = {};
-      if (basis.value !== 'monthly') {
-        for (const row of shiftRows) {
-          if (!row.box.checked) continue;
-          if (row.price.value !== '') rates[Number(row.shift.id)] = Number(row.price.value);
-          if (row.department.value !== '') shiftDepartments[Number(row.shift.id)] = Number(row.department.value);
-        }
+      if (!ticked.length) {
+        toast(t('emp.needShift'), 'error', 5000);
+        return;
       }
-      if (Object.keys(rates).length || Object.keys(shiftDepartments).length) {
-        try {
-          await api.updateEmployee(created.id, {
-            shift_ids: ticked,
-            ...(Object.keys(rates).length ? { shift_rates: rates } : {}),
-            ...(Object.keys(shiftDepartments).length ? { shift_departments: shiftDepartments } : {}),
-          });
-        } catch (error) {
-          toast(error.message, 'error', 6000);
-        }
-      }
+      const created = await api.createEmployee({ ...payload, shift_ids: ticked, ...(writesPay ? payPayload() : {}) });
 
       toast(`${t('emp.created', 'اتضاف الموظف')}: ${created.code}`, 'success', 4000);
       if (created.account?.pin) {
@@ -304,6 +228,7 @@ export async function renderEmployeeForm(ctx) {
           h('div', { class: 'slip-row' }, h('span', {}, t('login.pin')), h('b', { class: 'slip-pin' }, created.account.pin)),
           h('div', { class: 'slip-note' }, t('emp.account.once')),
           h('div', { class: 'slip-note' }, t('pin.rules')),
+          created.payPending && created.financeTold ? h('div', { class: 'people-note no-print' }, icon('check', { size: 18 }), h('span', {}, t('payPart.financeTold'))) : null,
           printFootline({ user: ctx.user }),
           h('div', { class: 'btn-row no-print' }, [
             h('button', { class: 'btn ghost sm', onclick: () => window.print() }, t('emp.account.print')),
@@ -338,11 +263,11 @@ export async function renderEmployeeForm(ctx) {
         field(`${t('emp.lastEn', 'اسم العائلة (إنجليزي)')} *`, lastEn),
         field(`${t('common.email')} (${t('common.optional', 'اختياري')})`, email),
         field(t('common.phone'), phone),
-        field(t('emp.nationalId'), nationalId),
-        field(t('emp.birthDate'), birthDate),
         field(t('emp.gender'), gender),
-        field(t('emp.religion'), religion),
-        field(t('emp.address'), address),
+        seesPersonal && field(t('emp.nationalId'), nationalId),
+        seesPersonal && field(t('emp.birthDate'), birthDate),
+        seesPersonal && field(t('emp.religion'), religion),
+        seesPersonal && field(t('emp.address'), address),
       ),
       h(
         'div',
@@ -357,15 +282,16 @@ export async function renderEmployeeForm(ctx) {
     title: t('emp.employment'),
     body: h(
       'div',
-      { class: 'grid cols-2', style: { gap: '12px' } },
+      { class: 'grid', style: { gap: '14px' } },
+      h('div', { class: 'grid cols-2', style: { gap: '12px' } },
       field(`${t('common.department')} *`, department),
       field(`${t('common.branch')} *`, branch),
       field(t('emp.jobTitle', 'المسمى الوظيفي'), jobTitleAr),
       field(t('emp.jobTitleEn', 'المسمى الوظيفي (إنجليزي)'), jobTitleEn),
       field(`${t('emp.hireDate')} *`, hireDate),
       field(t('emp.contract'), contract),
-      field(t('common.status'), status),
-      field(t('emp.manager'), manager),
+      field(t('common.status'), status)),
+      isNew ? field(`${t('emp.worksShifts')} *`, h('div', { class: 'type-chips' }, shiftRows.map((row) => row.wrap)), t('emp.worksShiftsHint')) : null,
     ),
   });
 
@@ -412,43 +338,27 @@ export async function renderEmployeeForm(ctx) {
         ),
       });
 
-  const payCard = isNew
-    ? card({
-        title: t('emp.pay'),
-        sub: t('emp.formSub', 'الأجر والبنك والرقم السري من كارت الموظف بعد الحفظ.'),
-        body: h(
-          'div',
-          { class: 'grid', style: { gap: '10px' } },
-          h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(t('pay.basis'), basis), monthlyWrap),
-          h('div', { class: 'hint' }, t('emp.shiftHint')),
-          h('div', { class: 'grid', style: { gap: '6px' } }, shiftRows.map((row) => row.wrap)),
-          h('div', { class: 'hint' }, t('emp.rateHint', 'سعر الشفت مطلوب عشان المرتب يتحسب')),
-          h('div', { class: 'grid cols-2', style: { gap: '12px' } },
-            field(t('emp.payMethod', 'طريقة القبض'), payMethod)),
-          h('div', { class: 'hint' }, t('emp.payMethodHint', '')),
-          bankFields,
-        ),
-      })
-    : card({
-        title: t('emp.pay'),
-        sub: t('emp.formSub', 'الأجر والبنك والرقم السري من كارت الموظف بعد الحفظ.'),
-        body: h(
-          'div',
-          { class: 'btn-row' },
-          h(
-            'button',
-            { class: 'btn ghost sm', onclick: () => ctx.navigate(`#/employees/${id}`) },
-            t('emp.goToCard', 'افتح كارت الموظف'),
+  const payCard = !isNew
+    ? null
+    : writesPay
+      ? card({
+          title: t('payPart.title'),
+          sub: t('payPart.optional'),
+          body: h(
+            'div',
+            { class: 'grid', style: { gap: '12px' } },
+            h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(t('pay.basis'), basis), field(t('emp.payMethod'), payMethod), monthlyField, hourlyField, shiftRows.map((row) => row.priceField), bankField),
+            noShiftHint,
           ),
-        ),
-      });
+        })
+      : h('div', { class: 'people-note' }, icon('wallet', { size: 18 }), h('span', {}, t('payPart.formNote')));
 
   return h(
     'div',
     {},
     pageHead({
-      title: isNew ? t('emp.newTitle', 'موظف جديد') : t('emp.editTitle'),
-      sub: isNew ? t('emp.newSub', 'اكتب البيانات الأساسية، والباقي على كارت الموظف.') : `${i18n.pick(v, 'name')} · ${v.code || ''}`,
+      title: isNew ? t('emp.newTitle') : t('emp.editTitle'),
+      sub: isNew ? t('emp.newSub') : `${i18n.pick(v, 'name')} · ${v.code || ''}`,
       actions: h(
         'div',
         { class: 'btn-row' },

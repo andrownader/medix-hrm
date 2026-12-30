@@ -199,7 +199,7 @@ async function main() {
       uiSource.includes("src: '/assets/logo-print.png'") && uiSource.includes('plh-medix'),
     );
     check('the letterhead names who printed it', uiSource.includes('printActor(user)') && uiSource.includes("print.printedBy"));
-    const printViews = ['reports.js', 'payslips.js', 'employees.js', 'employee-form.js', 'settings.js', 'payroll.js'];
+    const printViews = ['reports.js', 'payslips.js', 'employees.js', 'employee-form.js', 'employee-position.js', 'accounts.js', 'payroll.js'];
     const missing = printViews.filter((file) => {
       const source = fs.readFileSync(path.join(ROOT, 'public', 'js', 'views', file), 'utf8');
       return !(source.includes('printLetterhead(') && source.includes('printFootline('));

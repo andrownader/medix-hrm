@@ -138,12 +138,12 @@ async function main() {
 
     const changed = await tahaClient.post('/api/auth/change-password', {
       currentPassword: temp,
-      newPassword: 'Taha@2026new',
+      newPassword: 'Lab1@2026new',
     });
     check('he sets his own password', changed.status === 200, changed.body);
     const afterChange = await new Client().post('/api/auth/login', {
       email: 'finance.manager@smarthrm.local',
-      password: 'Taha@2026new',
+      password: 'Lab1@2026new',
     });
     check('the new password signs in', afterChange.status === 200, afterChange.body);
     check('and the flag is cleared', afterChange.body?.user?.mustChangePassword === false, afterChange.body?.user);
@@ -182,13 +182,13 @@ async function main() {
     );
 
     console.log('\n\x1b[1mThe screen offers it\x1b[0m');
-    const settings = fs.readFileSync(path.join(ROOT, 'public', 'js', 'views', 'settings.js'), 'utf8');
+    const accounts = fs.readFileSync(path.join(ROOT, 'public', 'js', 'views', 'accounts.js'), 'utf8');
     const api = fs.readFileSync(path.join(ROOT, 'public', 'js', 'api.js'), 'utf8');
-    check('the users table has a reset button', settings.includes("t('set.resetPassword')"), 'no button');
-    check('it calls the reset endpoint', settings.includes('api.resetUserPassword('), 'no call');
+    check('the users table has a reset button', accounts.includes("t('set.resetPassword')"), 'no button');
+    check('it calls the reset endpoint', accounts.includes('api.resetUserPassword('), 'no call');
     check('the client method exists', api.includes('resetUserPassword:'), 'missing client method');
-    check('the temporary password is shown once in a printable slip', settings.includes('showPasswordSlip'), 'no slip');
-    check('it asks before resetting', settings.includes('confirmDialog({'), 'no confirm');
+    check('the temporary password is shown once in a printable slip', accounts.includes('passwordSlip('), 'no slip');
+    check('it asks before resetting', accounts.includes('confirmDialog({'), 'no confirm');
   } finally {
     server.kill();
   }

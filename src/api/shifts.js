@@ -1,13 +1,23 @@
-import { all, get, run, getSetting } from '../db.js';
-import { badRequest, conflict, notFound } from '../http.js';
+import { all, get, run, getSetting, transaction } from '../db.js';
+import { badRequest, conflict, forbidden, notFound } from '../http.js';
 import { requirePerm } from './core.js';
+import { can } from '../auth.js';
 import { LEAVE_TYPES } from '../leave-types.js';
+import { nameSeat } from '../services/positions.js';
 
 /**
- * Shifts: the working periods the lab runs. Each shift has its own general
- * manager, who is the approver for everyone working that shift, and units sit
- * inside a shift.
+ * Shifts: the working periods the lab runs. Each shift has the manager of its
+ * chemists: one name, kept on the shift, for every department managed by shift.
  */
+/** The chemists' manager of a shift, written through the one place every screen reads. */
+function requireManagerChoice(ctx) {
+  if (!can(ctx.user, 'positions.manage')) throw forbidden('مين يبقى مدير بيحدده صاحب العمل أو مدير النظام');
+}
+function nameShiftManager(ctx, shiftId, employeeId) {
+  requireManagerChoice(ctx);
+  nameSeat(ctx, { scope: 'shift', departmentId: null, shiftId }, employeeId || null);
+}
+
 export function registerShiftRoutes(router) {
   router.get('/api/shifts', (ctx) => {
     const includeInactive = ctx.query.get('include_inactive') === '1';
@@ -17,7 +27,10 @@ export function registerShiftRoutes(router) {
               m.employee_code AS manager_code,
               m.first_name_ar AS manager_first_ar, m.last_name_ar AS manager_last_ar,
               m.first_name_en AS manager_first_en, m.last_name_en AS manager_last_en,
-              (SELECT COUNT(*) FROM departments d WHERE d.shift_id = s.id AND d.is_active = 1) AS unit_count,
+              (SELECT COUNT(DISTINCT e.id) FROM employee_shifts es
+                JOIN employees e ON e.id = es.employee_id JOIN departments d ON d.id = e.department_id
+                WHERE es.shift_id = s.id AND d.manager_scope = 'shift' AND e.archived_at IS NULL
+                  AND e.employment_status <> 'terminated') AS chemist_count,
               (SELECT COUNT(DISTINCT e.id) FROM employee_shifts es
                 JOIN employees e ON e.id = es.employee_id
                 WHERE es.shift_id = s.id AND e.archived_at IS NULL
@@ -38,7 +51,7 @@ export function registerShiftRoutes(router) {
         breakMinutes: row.break_minutes,
         graceMinutes: row.grace_minutes,
         isActive: Boolean(row.is_active),
-        unitCount: Number(row.unit_count || 0),
+        chemistCount: Number(row.chemist_count || 0),
         employeeCount: Number(row.employee_count || 0),
         managerEmployeeId: row.manager_employee_id,
         manager: row.manager_employee_id
@@ -66,15 +79,14 @@ export function registerShiftRoutes(router) {
     if (get(ctx.db, 'SELECT id FROM shifts WHERE code = ?', [code])) {
       throw conflict('كود الشيفت مستخدم بالفعل', { field: 'code' });
     }
-    const managerId = body.manager_employee_id ? Number(body.manager_employee_id) : null;
-    if (managerId && !get(ctx.db, 'SELECT id FROM employees WHERE id = ?', [managerId])) {
-      throw badRequest('المدير غير موجود', { field: 'manager_employee_id' });
-    }
+    const managerId = body.manager_employee_id || null;
+    if (managerId) requireManagerChoice(ctx);
+    return transaction(ctx.db, () => {
     const inserted = run(
       ctx.db,
       `INSERT INTO shifts (company_id, code, name_ar, name_en, start_time, end_time, break_minutes,
-                           grace_minutes, manager_employee_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           grace_minutes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         ctx.user.companyId,
         code,
@@ -84,10 +96,10 @@ export function registerShiftRoutes(router) {
         String(body.end_time),
         Number(body.break_minutes ?? 60),
         Number(body.grace_minutes ?? 10),
-        managerId,
       ],
     );
-    audit(ctx, 'shift.create', inserted.lastInsertRowid, { code, nameAr, managerId });
+    audit(ctx, 'shift.create', inserted.lastInsertRowid, { code, nameAr });
+    if (managerId) nameShiftManager(ctx, inserted.lastInsertRowid, managerId);
     // A brand new shift starts with the company's entitlement, written down so
     // the settings screen can show and change it before anyone is assigned.
     const year = new Date().getFullYear();
@@ -105,14 +117,16 @@ export function registerShiftRoutes(router) {
       );
     }
     return { id: inserted.lastInsertRowid, code };
+    });
   });
 
   router.patch('/api/shifts/:id', async (ctx) => {
-    requirePerm(ctx.user, 'shifts.manage');
     const id = Number(ctx.params.id);
     const shift = get(ctx.db, 'SELECT * FROM shifts WHERE id = ?', [id]);
     if (!shift) throw notFound('الشيفت غير موجود');
     const body = await ctx.body();
+    const { manager_employee_id: managerId, ...rest } = body;
+    if (managerId === undefined || Object.keys(rest).length) requirePerm(ctx.user, 'shifts.manage');
     const changes = {};
     if (body.name_ar != null) {
       const nameAr = String(body.name_ar).trim();
@@ -138,25 +152,25 @@ export function registerShiftRoutes(router) {
       }
       changes[field] = value;
     }
-    if (body.manager_employee_id !== undefined) {
-      const managerId = body.manager_employee_id ? Number(body.manager_employee_id) : null;
-      if (managerId) {
-        const manager = get(ctx.db, 'SELECT id, archived_at FROM employees WHERE id = ?', [managerId]);
-        if (!manager || manager.archived_at) throw badRequest('المدير غير موجود', { field: 'manager_employee_id' });
-      }
-      changes.manager_employee_id = managerId;
-    }
     if (body.is_active !== undefined) changes.is_active = body.is_active ? 1 : 0;
+    // Closing a shift takes its manager's place away, so it is for whoever chooses
+    // managers. The place is emptied: opening the shift again brings nobody back.
+    const empties = changes.is_active === 0 && Boolean(shift.manager_employee_id);
+    if (empties || managerId !== undefined) requireManagerChoice(ctx);
 
     const columns = Object.keys(changes);
-    if (!columns.length) return { ok: true, unchanged: true };
-    run(
-      ctx.db,
-      `UPDATE shifts SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
-      [...columns.map((column) => changes[column]), id],
-    );
-    audit(ctx, 'shift.update', id, changes);
-    return { ok: true, id, changes };
+    transaction(ctx.db, () => {
+      if (empties) nameShiftManager(ctx, id, null);
+      else if (managerId !== undefined) nameShiftManager(ctx, id, managerId);
+      if (!columns.length) return;
+      run(
+        ctx.db,
+        `UPDATE shifts SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
+        [...columns.map((column) => changes[column]), id],
+      );
+      audit(ctx, 'shift.update', id, changes);
+    });
+    return { ok: true, id, changes, ...(columns.length || managerId !== undefined ? {} : { unchanged: true }) };
   });
 }
 

@@ -414,38 +414,6 @@ input, select, textarea, button {
 .login-lab-mark { height: 32px; width: auto; flex: none; }
 .login-card h2 { font-size: 28px; }
 .login-card .sub { color: var(--muted); font-size: 15px; line-height: 1.65; margin-block: 4px 20px; }
-/* Two kinds of account, side by side, so nobody hunts for the other one. */
-.login-modes { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 5px; margin-block-end: 20px; border-radius: 19px; background: var(--bg-soft); }
-.login-modes::before {
-  content: "";
-  position: absolute;
-  inset-block: 5px;
-  inset-inline-start: 5px;
-  width: calc(50% - 5px);
-  border-radius: 15px;
-  background: var(--card);
-  box-shadow: var(--shadow-sm);
-  transition: inset-inline-start 0.28s var(--ease);
-}
-[data-theme="dark"] .login-modes::before, [data-theme="dark"] .tab.active { background: var(--royal-100); }
-[data-theme="dark"] .login-modes button.active, [data-theme="dark"] .tab.active { color: #dbe7ff; }
-.login-modes.second::before { inset-inline-start: 50%; }
-.login-modes button {
-  position: relative;
-  min-height: 46px;
-  border: 0;
-  border-radius: 15px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 15px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  transition: color 0.2s var(--ease);
-}
-.login-modes button.active { color: var(--royal-600); }
 .login-card .field { margin-block-end: 15px; }
 .login-card .field label { font-size: 14px; }
 .input-box { position: relative; }
@@ -1266,6 +1234,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--card); color: var(--royal-600); box-shadow: var(--shadow-xs); }
+[data-theme="dark"] .tab.active { background: var(--royal-100); color: #dbe7ff; }
 .tab-pane { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); margin-block-start: 16px; }
 .tab-pane[hidden] { display: none; }
 .tab-pane:not([hidden]) { animation: fadeUp 0.25s var(--ease); }
@@ -2747,3 +2716,143 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   font-size: 11px;
   color: var(--muted);
 }
+
+/* ---- requests, leave and permits ---- */
+
+/* The road of a request: the shared timeline, with a mark for each state. */
+.road { list-style: none; margin: 14px 0 0; padding-block: 0; }
+.road .timeline-item:last-child { padding-block-end: 0; }
+.road .t { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.road .d { margin-block-start: 2px; }
+.road .why {
+  margin-block-start: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  font-size: 13px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.road .timeline-item.is-approved::before { background: var(--success); border-color: var(--success); }
+.road .timeline-item.is-rejected::before { background: var(--danger); border-color: var(--danger); }
+.road .timeline-item.is-now::before { box-shadow: 0 0 0 4px var(--royal-50); }
+.road .timeline-item.is-later::before,
+.road .timeline-item.is-skipped::before,
+.road .timeline-item.is-dropped::before,
+.road .timeline-item.is-fixed::before { border-color: var(--border-strong); }
+.road .timeline-item.is-later .t > span:first-child,
+.road .timeline-item.is-dropped .t > span:first-child { color: var(--muted); }
+.road-title { font-weight: 600; }
+
+/* A second, quieter line inside a table cell. */
+.cell-sub { font-size: 12.5px; color: var(--muted); margin-block-start: 3px; }
+.nowrap-row { flex-wrap: nowrap; align-items: center; }
+.approval-item .meta.turn { color: var(--text-2); }
+.own-request .title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+
+/* What a leave costs, before it is sent. */
+.leave-count { padding: 12px 14px; margin-block-end: 15px; border-radius: 12px; background: var(--bg-soft); }
+.leave-count > :first-child { margin-block-start: 0; }
+.leave-count .chip-row { margin-block-start: 8px; }
+.leave-total { font-weight: 700; }
+.pick-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.stand-in-note { padding: 10px 14px; margin-block-end: 12px; border-radius: 12px; background: var(--warning-bg); color: var(--warning); font-size: 13.5px; font-weight: 600; }
+
+/* The chains: a number, who signs, and whether it may change. */
+.chain { list-style: none; margin: 0 0 12px; padding: 0; }
+.chain li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-block: 9px; border-block-end: 1px solid var(--border); }
+.chain .n { min-width: 18px; color: var(--muted); }
+.chain .who { flex: 1; min-width: 120px; font-weight: 600; }
+.section-note { margin-block: 22px 12px; }
+.section-note:first-of-type { margin-block-start: 0; }
+.section-note h2 { font-size: 17px; margin: 0; }
+.section-note p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+.rules { margin: 0; padding-inline-start: 20px; font-size: 14px; }
+.rules li + li { margin-block-start: 8px; }
+
+/* ---- pay, deductions and loans ---- */
+.rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 20px;
+  padding-block: 16px;
+  border-block-end: 1px solid var(--border);
+}
+.rule-row:first-child { padding-block-start: 0; }
+.rule-name { font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rule-problem { color: var(--danger); }
+.rule-stepper { display: flex; align-items: center; gap: 8px; }
+.rule-stepper .input { width: 84px; text-align: center; font-weight: 700; font-size: 17px; appearance: textfield; }
+.rule-stepper .input::-webkit-outer-spin-button,
+.rule-stepper .input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.rule-stepper .input[aria-invalid="true"] { border-color: var(--danger); }
+.rule-step { width: 44px; padding: 0; justify-content: center; font-size: 20px; line-height: 1; }
+.rule-unit { min-width: 48px; font-size: 13.5px; }
+.rule-save { padding-block-start: 16px; }
+.rule-change { display: block; font-weight: 600; color: var(--text); }
+/* The label on the dark net row took the table's own dark colour and vanished. */
+.ps-table .ps-net .ps-item, .ps-table .ps-net .ps-detail { color: #fff; }
+.ps-net .ps-amount { white-space: nowrap; }
+.turn-note { display: flex; align-items: flex-start; gap: 12px; margin-block-end: 16px; border-inline-start: 4px solid var(--muted-2); }
+.turn-note.mine { border-inline-start-color: var(--royal-600); }
+.turn-note.done { border-inline-start-color: var(--success); }
+.turn-note > svg { flex: none; margin-block-start: 2px; color: var(--muted); }
+.turn-note.mine > svg { color: var(--royal-600); }
+.turn-note.done > svg { color: var(--success); }
+.turn-note b { display: block; }
+.loan-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; margin: 0; }
+.loan-figures dt { font-size: 12px; color: var(--muted); }
+.loan-figures dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.loan-item + .loan-item { margin-block-start: 16px; padding-block-start: 16px; border-block-start: 1px solid var(--border); }
+.loan-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-block-end: 12px; }
+@media (max-width: 640px) {
+  .rule-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- people, positions and accounts ---- */
+.grid[hidden], .field[hidden] { display: none; }
+.field .type-chip { display: inline-flex; margin: 0; font-weight: 500; }
+.field .type-chip:has(input:checked) { font-weight: 700; }
+.field .scope-option, .field .tick-line { display: flex; margin: 0; }
+.people-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--info-bg);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.people-note svg { flex: none; margin-block-start: 2px; color: var(--info); }
+.people-note.warning { background: var(--warning-bg); }
+.people-note.warning svg { color: var(--warning); }
+.free-leave { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 18px; }
+/* who manages what: a department on each line, its ticks beside it */
+.seat-list { display: grid; gap: 10px; }
+.seat-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; }
+.seat-name { font-size: 13.5px; font-weight: 600; }
+.scope-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.scope-option, .tick-line { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.scope-option { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.scope-option:has(input:checked) { border-color: var(--royal-600); background: var(--royal-50); }
+.scope-option:has(input:disabled) { cursor: default; }
+.scope-option input, .tick-line input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; }
+.scope-option b, .tick-line b { display: block; font-size: 13.5px; }
+.scope-option small, .tick-line small { display: block; font-size: 12px; color: var(--muted); }
+.team-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13.5px; }
+.team-add { display: grid; grid-template-columns: minmax(0, 1fr) 150px auto; gap: 10px; align-items: end; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.shift-manager { display: grid; gap: 6px; align-content: start; }
+.gap-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 12px; background: var(--warning-bg); color: var(--warning); }
+.gap-line { font-size: 12px; font-weight: 600; color: var(--warning); }
+@media (max-width: 720px) {
+  .scope-list, .team-add, .shift-managers { grid-template-columns: minmax(0, 1fr); }
+  .seat-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}
+.perm-table { width: 100%; border-collapse: collapse; }
+.perm-table th { padding: 8px 6px; font-size: 13px; }
+.perm-table td { padding: 6px; border-block-start: 1px solid var(--border); }
+.perm-table .num { text-align: center; }
+.perm-table td .hint.num { text-align: start; }
+.perm-group td { padding-block-start: 16px; font-weight: 700; }

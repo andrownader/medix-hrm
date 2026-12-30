@@ -24,10 +24,11 @@ export function registerAnnouncementRoutes(router) {
     const items = all(
       ctx.db,
       `SELECT a.id, a.created_at, a.after_json, a.actor_user_id,
-              u.email AS actor_email, u.username AS actor_username,
+              r.name_ar AS actor_role,
               e.first_name_ar || ' ' || e.last_name_ar AS actor_name
        FROM audit_logs a
        LEFT JOIN users u ON u.id = a.actor_user_id
+       LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN employees e ON e.id = u.employee_id
        WHERE a.action = 'announcement.send'
        ORDER BY a.id DESC LIMIT 50`,
@@ -41,7 +42,7 @@ export function registerAnnouncementRoutes(router) {
       return {
         id: row.id,
         at: row.created_at,
-        senderName: row.actor_name || row.actor_username || row.actor_email || null,
+        senderName: row.actor_name || row.actor_role || null,
         message: payload.message || '',
         audienceAr: payload.audienceAr || '',
         departmentId: payload.departmentId ?? null,
@@ -90,11 +91,11 @@ export function registerAnnouncementRoutes(router) {
     const senderName = (() => {
       const me = get(
         ctx.db,
-        'SELECT u.username, u.email, e.first_name_ar, e.last_name_ar FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?',
+        'SELECT r.name_ar AS role_ar, e.first_name_ar, e.last_name_ar FROM users u JOIN roles r ON r.id = u.role_id LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?',
         [ctx.user.id],
       );
       if (!me) return null;
-      return me.first_name_ar ? `${me.first_name_ar} ${me.last_name_ar}` : me.username || me.email;
+      return me.first_name_ar ? `${me.first_name_ar} ${me.last_name_ar}` : me.role_ar;
     })();
 
     const titleAr = department ? `إشعار من ${senderName || 'الإدارة'} — ${department.name_ar}` : `إشعار من ${senderName || 'الإدارة'}`;

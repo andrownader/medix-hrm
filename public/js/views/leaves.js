@@ -1,6 +1,9 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, textarea, toast, modal, employeePicker } from '../ui.js';
+import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, textarea, toast, modal, employeePicker, confirmDialog } from '../ui.js';
+import { can } from '../app.js';
+import { chargesText, daysText } from '../leave-days.js';
+import { ownRequest, seatText, stepsButton, turnText } from '../request-steps.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -21,15 +24,14 @@ function worthShowing(list) {
 }
 
 export async function renderLeaves(ctx) {
-  const [balances, mine, all, colleagues, myShifts] = await Promise.all([
-    api.balances().catch(() => ({ balances: [] })),
-    api.leaves({}).catch(() => ({ items: [] })),
-    canSeeTeam(ctx) ? api.leaves({}).catch(() => ({ items: [] })) : Promise.resolve(null),
-    api.substitutes().catch(() => ({ items: [] })),
-    api.leaveShifts().catch(() => ({ items: [] })),
+  // An account with no employee file has no leave of its own: it reads the others'.
+  const own = Boolean(ctx.user.employeeId);
+  const seesTeam = can(['leaves.view_all', 'leaves.view_department']);
+  const [balances, leaves, myShifts] = await Promise.all([
+    own ? api.balances().catch(() => ({ balances: [] })) : { balances: [] },
+    api.leaves({}),
+    own ? api.leaveShifts().catch(() => ({ items: [] })) : { items: [] },
   ]);
-
-  const isManagerView = canSeeTeam(ctx);
 
   const balanceCards = h(
     'div',
@@ -76,171 +78,54 @@ export async function renderLeaves(ctx) {
     ),
   );
 
-  /* ------------------------------ request form --------------------------- */
-  const typeSelect = select({
-    options: ctx.meta.leaveTypes.map((lt) => ({ value: lt.id, label: i18n.pick(lt, 'name') })),
-  });
-  const startInput = input({ type: 'date' });
-  const endInput = input({ type: 'date' });
-  const reasonInput = textarea({ placeholder: t('leave.reason'), rows: 3 });
-  const contactInput = input({ placeholder: t('leave.contact') });
-  const attachmentInput = input({ placeholder: t('leave.attachmentNote') });
-  const attachmentField = field(t('leave.attachmentNote'), attachmentInput);
+  /* -------------------------------- lists -------------------------------- */
+  const daysCell = (row) => {
+    const cost = chargesText(row.charges);
+    return h('div', {}, daysText(row.days), cost ? h('div', { class: 'cell-sub' }, cost) : null);
+  };
+  const statusCell = (row) => h('div', {}, statusBadge(row.status), row.turn ? h('div', { class: 'cell-sub' }, turnText(row.turn)) : null);
 
-  // The substitute is required: a colleague from the employee's own department.
-  // Colleagues without a login are marked, because they cannot sign the
-  // substitute step themselves; the chain skips their step instead of freezing.
-  const noAccountCount = colleagues.items.filter((person) => person.hasAccount === false).length;
-  const substitutePicker = employeePicker({
-    value: '',
-    searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
-    options: [{ value: '', label: '—' }].concat(
-      colleagues.items.map((person) => ({
-        value: person.id,
-        label: `${i18n.pick(person, 'name')}${
-          person.jobTitleAr || person.jobTitleEn ? ` · ${i18n.pick(person, 'jobTitle')}` : ''
-        }${person.hasAccount === false ? ` · ${t('leave.noAccount')}` : ''}`,
-      })),
-    ),
-  });
-  const substituteSelect = substitutePicker;
-  const substituteField = field(
-    t('leave.substitute'),
-    substitutePicker.wrap,
-    noAccountCount
-      ? `${t('leave.substituteHint')} ${t('leave.noAccountHint')}`
-      : t('leave.substituteHint'),
-  );
-
-  // A request names the shifts it takes the employee away from: each one's
-  // general manager approves their own part.
-  const shiftChecks = (myShifts.items || []).map((shift) => {
-    const box = h('input', { type: 'checkbox', value: shift.id, checked: true });
-    return h(
-      'label',
-      { style: { display: 'flex', gap: '8px', alignItems: 'center', marginBlockEnd: '6px' } },
-      box,
-      h('span', {}, `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`),
-    );
-  });
-  const shiftsField = field(t('leave.shifts'), h('div', {}, shiftChecks), t('leave.shiftsHint'));
-
-  function selectedShiftIds() {
-    return shiftChecks
-      .map((node) => node.querySelector('input'))
-      .filter((box) => box.checked)
-      .map((box) => Number(box.value));
+  async function cancel(row) {
+    const sure = await confirmDialog({
+      title: t('leaveAsk.cancelTitle'),
+      text: `${i18n.pick(row, 'leaveType')} · ${range(row)}. ${t('leaveAsk.cancelText')}`,
+      confirmLabel: t('leave.cancel'),
+      cancelLabel: t('leaveAsk.keep'),
+      danger: true,
+    });
+    if (!sure) return;
+    try {
+      await api.cancelLeave(row.id);
+      toast(t('common.cancelled'), 'info');
+      ctx.refresh();
+    } catch (error) {
+      toast(error.message, 'error', 5000);
+    }
   }
 
-  function syncAttachmentField() {
-    const type = ctx.meta.leaveTypes.find((lt) => Number(lt.id) === Number(typeSelect.value));
-    const needs = Boolean(type?.requiresAttachment);
-    attachmentField.style.display = needs ? '' : 'none';
-  }
-  typeSelect.addEventListener('change', syncAttachmentField);
-
-  const requestCard = card({
-    title: t('leave.request'),
-    sub: `${t('leave.hint')} · ${t('leave.chainHint')}`,
-    body: [
-      h('div', { class: 'field-row' }, field(t('leave.type'), typeSelect), field(t('leave.contact'), contactInput)),
-      h('div', { class: 'field-row' }, field(t('leave.start'), startInput), field(t('leave.end'), endInput)),
-      substituteField,
-      shiftsField,
-      attachmentField,
-      field(t('leave.reason'), reasonInput),
-      h('div', { class: 'hint' }, t('leave.rejectionStops')),
-      h(
-        'div',
-        { class: 'btn-row' },
-        h(
-          'button',
-          {
-            class: 'btn primary',
-            onclick: async () => {
-              if (!startInput.value) {
-                toast(t('err.required'), 'error');
-                return;
-              }
-              if (!selectedShiftIds().length) {
-                toast(t('leave.pickShifts'), 'error', 5000);
-                return;
-              }
-              if (!substituteSelect.value()) {
-                toast(t('leave.substituteRequired'), 'error', 5000);
-                return;
-              }
-              const selectedType = ctx.meta.leaveTypes.find((lt) => Number(lt.id) === Number(typeSelect.value));
-              if (selectedType?.requiresAttachment && !attachmentInput.value.trim()) {
-                toast(t('leave.attachmentRequired'), 'error', 5000);
-                return;
-              }
-              try {
-                const result = await api.requestLeave({
-                  leave_type_id: Number(typeSelect.value),
-                  start_date: startInput.value,
-                  end_date: endInput.value || startInput.value,
-                  reason: reasonInput.value,
-                  contact_during_leave: contactInput.value,
-                  substitute_employee_id: Number(substituteSelect.value()),
-                  shift_ids: selectedShiftIds(),
-                  attachment_note: attachmentInput.value.trim() || undefined,
-                });
-                toast(`${t('leave.submitted')} · ${i18n.fmtNumber(result.days)} ${t('common.days')}`, 'success', 5000);
-                ctx.refresh();
-              } catch (error) {
-                toast(error.message, 'error', 5000);
-              }
-            },
-          },
-          t('common.submit'),
-        ),
-      ),
-    ],
-  });
-
-  /* -------------------------------- tables ------------------------------- */
-  const myTable = card({
+  const range = (row) => (row.startDate === row.endDate ? i18n.fmtDate(row.startDate) : `${i18n.fmtDate(row.startDate)} — ${i18n.fmtDate(row.endDate)}`);
+  const mine = leaves.items.filter((r) => r.employee.id === ctx.user.employeeId);
+  const myList = card({
     title: t('leave.myRequests'),
     flush: true,
-    body: table({
-      columns: [
-        { label: t('leave.type'), render: (r) => i18n.pick(r, 'leaveType') },
-        { label: t('leave.start'), render: (r) => i18n.fmtDate(r.startDate) },
-        { label: t('leave.end'), render: (r) => i18n.fmtDate(r.endDate) },
-        { label: t('leave.days'), align: 'end', render: (r) => i18n.fmtNumber(r.days) },
-        { label: t('leave.substituteCol'), render: (r) => (r.substitute ? i18n.pick(r.substitute, 'name') : '—') },
-        { label: t('common.status'), render: (r) => statusBadge(r.status) },
-        {
-          label: t('common.actions'),
-          render: (r) =>
-            ['pending', 'approved'].includes(r.status)
-              ? h(
-                  'button',
-                  {
-                    class: 'btn sm ghost',
-                    onclick: async () => {
-                      try {
-                        await api.cancelLeave(r.id);
-                        toast(t('common.cancelled'), 'info');
-                        ctx.refresh();
-                      } catch (error) {
-                        toast(error.message, 'error');
-                      }
-                    },
-                  },
-                  t('leave.cancel'),
-                )
-              : '—',
-        },
-      ],
-      rows: mine.items.filter((r) => r.employee.id === ctx.user.employeeId),
-      empty: emptyState(t('common.noData'), t('leave.newRequest')),
-      search: t('common.searchByName')
-    }),
+    body: mine.length
+      ? mine.map((row) =>
+          ownRequest({
+            title: `${i18n.pick(row, 'leaveType')} · ${range(row)}`,
+            details: [
+              [daysText(row.days), chargesText(row.charges)].filter(Boolean).join(': '),
+              row.substitute ? `${t('leave.substitute')}: ${i18n.pick(row.substitute, 'name')}` : '',
+            ],
+            status: row.status,
+            turn: row.turn,
+            approvalId: row.approvalRequestId,
+            actions: ['pending', 'approved'].includes(row.status) ? [h('button', { class: 'btn sm ghost', onclick: () => cancel(row) }, t('leave.cancel'))] : [],
+          }),
+        )
+      : emptyState(t('leaveAsk.none'), t('leaveAsk.noneHint'), 'calendar'),
   });
 
-  const teamTable = isManagerView
+  const teamTable = seesTeam
     ? card({
         title: t('leave.allRequests'),
         flush: true,
@@ -251,39 +136,222 @@ export async function renderLeaves(ctx) {
             { label: t('leave.type'), render: (r) => i18n.pick(r, 'leaveType') },
             { label: t('leave.start'), render: (r) => i18n.fmtDate(r.startDate) },
             { label: t('leave.end'), render: (r) => i18n.fmtDate(r.endDate) },
-            { label: t('leave.days'), align: 'end', render: (r) => i18n.fmtNumber(r.days) },
+            { label: t('leave.days'), render: daysCell },
             { label: t('leave.substituteCol'), render: (r) => (r.substitute ? i18n.pick(r.substitute, 'name') : '—') },
-            { label: t('common.status'), render: (r) => statusBadge(r.status) },
-            {
-              label: '',
-              render: (r) =>
-                r.status === 'pending' && r.approvalRequestId
-                  ? h(
-                      'button',
-                      { class: 'btn sm primary', onclick: () => ctx.navigate(`#/approvals/${r.approvalRequestId}`) },
-                      t('common.view'),
-                    )
-                  : '—',
-            },
+            { label: t('common.status'), render: statusCell },
+            { label: '', render: (r) => stepsButton(r.approvalRequestId) || '—' },
           ],
-          rows: all?.items || [],
-          empty: emptyState(t('common.noData'), ''),
-      search: t('common.searchByName')
-    }),
+          rows: leaves.items,
+          empty: emptyState(t('leaveAsk.noTeam'), '', 'calendar'),
+          search: t('common.searchByName'),
+        }),
       })
     : null;
-
-  syncAttachmentField();
 
   return h(
     'div',
     {},
     pageHead({ title: t('leave.title'), sub: t('leave.sub') }),
-    balanceCards,
-    h('div', { class: 'grid split-1-2', style: { marginBlockStart: '16px' } }, requestCard, myTable),
-    teamTable ? h('div', { style: { marginBlockStart: '16px' } }, teamTable) : null,
-    canSeeTeam(ctx) ? balanceCheckCard() : null,
+    own ? balanceCards : null,
+    own ? h('div', { class: 'grid split-1-2', style: { marginBlockStart: '16px' } }, requestCard(ctx, myShifts.items || []), myList) : null,
+    teamTable ? h('div', { style: { marginBlockStart: own ? '16px' : '0' } }, teamTable) : null,
+    can('leave_days.manage') ? balanceCheckCard() : null,
   );
+}
+
+/**
+ * Asking for leave. Before it is sent the form says how many of the days cost
+ * nothing, what the rest come off, and who signs, all as the server answers it.
+ */
+function requestCard(ctx, shifts) {
+  const typeSelect = select({
+    options: ctx.meta.leaveTypes.map((lt) => ({ value: lt.id, label: i18n.pick(lt, 'name') })),
+  });
+  const startInput = input({ type: 'date' });
+  const endInput = input({ type: 'date' });
+  const reasonInput = textarea({ placeholder: t('leave.reason'), rows: 3 });
+  const contactInput = input({ placeholder: t('leave.contact') });
+  const attachmentInput = input({ placeholder: t('leave.attachmentNote') });
+  const attachmentField = field(t('leave.attachmentNote'), attachmentInput);
+  const pickedType = () => ctx.meta.leaveTypes.find((lt) => Number(lt.id) === Number(typeSelect.value));
+
+  // A request names the shifts it takes the employee away from. With one shift
+  // there is nothing to choose.
+  const shiftBoxes = shifts.map((shift) => h('input', { type: 'checkbox', value: shift.id, checked: true }));
+  const shiftsField = field(
+    t('leave.shifts'),
+    h(
+      'div',
+      {},
+      shifts.map((shift, i) =>
+        h('label', { class: 'pick-row' }, shiftBoxes[i], h('span', {}, `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`)),
+      ),
+    ),
+    t('leaveAsk.shiftsHint'),
+  );
+  const shiftIds = () => shiftBoxes.filter((box) => box.checked).map((box) => Number(box.value));
+
+  const substituteBox = h('div', {});
+  let substitute = { value: () => '' };
+  let mustName = false;
+  async function drawSubstitute() {
+    const chosen = substitute.value();
+    const answer = await api.get(`/api/leaves/substitutes?shift_ids=${shiftIds().join(',')}`).catch((error) => {
+      toast(error.message, 'error', 5000);
+      return null;
+    });
+    if (!answer) return;
+    mustName = answer.items.length > 0;
+    const team = answer.kind === 'team_manager';
+    if (!mustName) {
+      substitute = { value: () => '' };
+      const why = team ? 'leaveAsk.nobodyTeam' : answer.kind === 'employee' ? 'leaveAsk.nobody' : null;
+      substituteBox.replaceChildren(...(why ? [field(t('leave.substitute'), h('div', { class: 'hint' }, t(why)))] : []));
+      return;
+    }
+    substitute = employeePicker({
+      value: answer.items.some((person) => String(person.id) === chosen) ? chosen : '',
+      searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
+      options: [{ value: '', label: '—' }].concat(
+        answer.items.map((person) => ({
+          value: person.id,
+          label: [
+            i18n.pick(person, 'name'),
+            i18n.pick(person, 'jobTitle'),
+            person.partly ? t('leaveAsk.partly') : '',
+            person.hasAccount ? '' : t('leave.noAccount'),
+          ].filter(Boolean).join(' · '),
+        })),
+      ),
+      onChange: () => preview(),
+    });
+    const hint = [
+      t(team ? 'leaveAsk.subManagerHint' : 'leaveAsk.subColleague'),
+      answer.items.some((person) => !person.hasAccount) ? t('leave.noAccountHint') : '',
+    ].filter(Boolean).join('. ');
+    substituteBox.replaceChildren(field(t(team ? 'leaveAsk.subManager' : 'leave.substitute'), substitute.wrap, hint));
+  }
+
+  const previewBox = h('div', { class: 'leave-count', 'aria-live': 'polite' });
+  const say = (text) => previewBox.replaceChildren(h('div', { class: 'hint' }, text));
+  let asked = 0;
+  async function preview() {
+    const turn = (asked += 1);
+    if (!startInput.value || !shiftIds().length) {
+      say(t(startInput.value ? 'leave.pickShifts' : 'leaveAsk.pickDates'));
+      return;
+    }
+    if (!previewBox.querySelector('.leave-total')) say(t('leaveAsk.counting'));
+    const query = new URLSearchParams({
+      leave_type_id: typeSelect.value,
+      start_date: startInput.value,
+      end_date: endInput.value || startInput.value,
+      shift_ids: shiftIds().join(','),
+      ...(substitute.value() ? { substitute_employee_id: substitute.value() } : {}),
+    });
+    try {
+      const answer = await api.get(`/api/leaves/preview?${query}`);
+      if (turn === asked) previewBox.replaceChildren(...countLines(answer, mustName && !substitute.value()));
+    } catch (error) {
+      if (turn === asked) previewBox.replaceChildren(h('div', { class: 'error-text' }, error.message));
+    }
+  }
+
+  function syncType() {
+    attachmentField.style.display = pickedType()?.requiresAttachment ? '' : 'none';
+    preview();
+  }
+  typeSelect.addEventListener('change', syncType);
+  for (const box of [startInput, endInput]) box.addEventListener('change', preview);
+  for (const box of shiftBoxes) {
+    box.addEventListener('change', async () => {
+      if (shiftIds().length) await drawSubstitute();
+      preview();
+    });
+  }
+
+  async function send() {
+    const missing =
+      (!startInput.value && 'err.required') ||
+      (!shiftIds().length && 'leave.pickShifts') ||
+      (mustName && !substitute.value() && 'leaveAsk.pickSub') ||
+      (pickedType()?.requiresAttachment && !attachmentInput.value.trim() && 'leave.attachmentRequired');
+    if (missing) {
+      toast(t(missing), 'error', 5000);
+      return;
+    }
+    try {
+      const result = await api.requestLeave({
+        leave_type_id: Number(typeSelect.value),
+        start_date: startInput.value,
+        end_date: endInput.value || startInput.value,
+        reason: reasonInput.value,
+        contact_during_leave: contactInput.value,
+        substitute_employee_id: Number(substitute.value()) || undefined,
+        shift_ids: shiftIds(),
+        attachment_note: attachmentInput.value.trim() || undefined,
+      });
+      toast(`${t('leaveAsk.sent')} · ${chargesText(result)}`, 'success', 5000);
+      ctx.refresh();
+    } catch (error) {
+      toast(error.message, 'error', 5000);
+    }
+  }
+
+  syncType();
+  drawSubstitute().then(preview);
+  return card({
+    title: t('leave.request'),
+    sub: t('leaveAsk.sub'),
+    body: [
+      h('div', { class: 'field-row' }, field(t('leave.type'), typeSelect), field(t('leave.contact'), contactInput)),
+      h('div', { class: 'field-row' }, field(t('leave.start'), startInput), field(t('leave.end'), endInput)),
+      shifts.length > 1 ? shiftsField : null,
+      substituteBox,
+      attachmentField,
+      field(t('leave.reason'), reasonInput),
+      previewBox,
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: send }, t('common.submit'))),
+    ],
+  });
+}
+
+/** The answer of the server about a leave nobody sent yet, in lines. `unnamed`: his substitute is still to be chosen. */
+function countLines(answer, unnamed) {
+  return [
+    h('div', { class: 'leave-total' }, `${t('leaveAsk.total')}: ${daysText(answer.days)}`),
+    h(
+      'div',
+      { class: 'chip-row' },
+      ['free', 'balance', 'pay']
+        .filter((kind) => answer[kind] > 0)
+        .map((kind) => h('span', { class: `badge ${{ free: 'green', balance: 'orange', pay: 'red' }[kind]}` }, chargesText({ [kind]: answer[kind] }))),
+    ),
+    h(
+      'div',
+      { class: 'hint' },
+      answer.isSick ? t('leaveAsk.sickFree') : `${t(`leaveAsk.allowed.${answer.period}`)}: ${daysText(answer.allowed)}`,
+    ),
+    ...answer.short.map((row) =>
+      h(
+        'div',
+        { class: 'error-text' },
+        `${t('leaveAsk.short')} ${i18n.pick(row, 'name')}: ${t('leaveAsk.needs')} ${daysText(row.requested)}${i18n.lang === 'ar' ? '،' : ','} ${t('leaveAsk.has')} ${daysText(Math.max(0, row.available))}`,
+      ),
+    ),
+    h('div', { class: 'hint' }, `${t('leaveAsk.signers')}: ${signersText(unnamed ? [{ approverRole: 'substitute', people: [] }, ...answer.steps] : answer.steps)}`),
+  ];
+}
+
+/** «البديل (فلان)، ثم المدير المباشر (فلان)»: who signs, in order. */
+function signersText(steps) {
+  return steps
+    .filter((step) => step.state !== 'skipped')
+    .map((step) => {
+      const who = step.waitsOnSystem ? t('seat.super_admin') : step.people.map((person) => i18n.pick(person, 'name')).join(` ${t('road.or')} `);
+      return who && who !== t(`seat.${step.approverRole}`) ? `${seatText(step)} (${who})` : seatText(step);
+    })
+    .join(i18n.lang === 'ar' ? '، وبعده ' : ', then ');
 }
 
 /**
@@ -357,14 +425,6 @@ function balanceCheckCard() {
       actions: run,
       body: out,
     }),
-  );
-}
-
-function canSeeTeam(ctx) {
-  return (
-    ctx.user.role === 'super_admin' ||
-    ctx.user.role === 'hr_manager' ||
-    ctx.user.role === 'department_manager'
   );
 }
 

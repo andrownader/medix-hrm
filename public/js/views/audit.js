@@ -15,8 +15,22 @@ const t = (key, fallback) => i18n.t(key, fallback);
 
 const ACTION_LABELS = {
   'attendance.correct': ['تصحيح حضور', 'Attendance corrected'],
+  'attendance.add': ['إضافة يوم حضور', 'Attendance day added'],
   'employee.create': ['إضافة موظف', 'Employee created'],
   'employee.update': ['تعديل بيانات موظف', 'Employee updated'],
+  'employee.pay': ['تعديل مرتب موظف', 'Employee pay changed'],
+  'employee.leave_days': ['تعديل أيام إجازة من غير خصم', 'Leave days without a deduction changed'],
+  'employee.location_exemption': ['تعديل إذن التسجيل من أي مكان', 'Punching from anywhere changed'],
+  'employee.document.upload': ['رفع مستند لموظف', 'Employee document uploaded'],
+  'employee.document.delete': ['حذف مستند موظف', 'Employee document deleted'],
+  'employee.import': ['استيراد موظفين من إكسل', 'Employees imported from Excel'],
+  'position.set': ['تغيير منصب', 'Position changed'],
+  'access.role_permissions': ['تعديل صلاحيات دور', 'Role permissions changed'],
+  'user.pages.update': ['تعديل صفحات حساب', 'Account pages changed'],
+  'account.import': ['إنشاء حسابات للموظفين المستوردين', 'Accounts made for imported employees'],
+  'account.credential_sheet': ['ورقة بيانات الدخول', 'Sign-in sheet made'],
+  'announcement.send': ['إرسال إشعار للأقسام', 'Announcement sent'],
+  'department.restore': ['إعادة تفعيل قسم', 'Department restored'],
   'employee.shift_times': ['تعديل مواعيد شفت موظف', 'Employee shift hours changed'],
   'employee.roster': ['استيراد قائمة موظفين', 'Employee roster imported'],
   'employee.archive': ['أرشفة موظف', 'Employee archived'],
@@ -39,7 +53,24 @@ const ACTION_LABELS = {
   'leave.entitlement.update': ['تعديل أرصدة الإجازات', 'Leave entitlement changed'],
   'leave.year.grant': ['منح أرصدة الإجازات السنوية', 'Yearly leave grant'],
   'leave.cancel': ['إلغاء إجازة', 'Leave cancelled'],
+  'leave.rules.update': ['تغيير أيام الإجازة من غير خصم', 'Free leave days changed'],
+  'leave.rules.person': ['تغيير أيام الإجازة لموظف', "An employee's free leave days changed"],
   'payroll.run.create': ['إنشاء كشف مرتب', 'Payroll run created'],
+  'payroll.run.recompute': ['إعادة حساب كشف مرتب', 'Payroll run priced again'],
+  'payroll.run.submit': ['إرسال كشف المرتب للاعتماد', 'Payroll run sent for approval'],
+  'payroll.advance.bulk': ['دفعة مقدمة لمجموعة', 'Advance for a group'],
+  'payroll.advance.employee': ['تعديل دفعة مقدمة لموظف', "Employee's advance changed"],
+  'payroll.advance.remove': ['حذف دفعة مقدمة', 'Advance removed'],
+  'payroll.incentive.bulk': ['حوافز لمجموعة', 'Bonuses for a group'],
+  'payroll.incentive.bulk.employee': ['تعديل حافز موظف', "Employee's bonus changed"],
+  'payroll.incentive.delete': ['حذف حافز', 'Bonus removed'],
+  'pay_rule.change': ['تغيير رقم خصم أو إضافي', 'Pay number changed'],
+  'loan.adjust': ['تعديل سلفة قبل الموافقة', 'Loan changed before approval'],
+  'leave.balance.adjust': ['تعديل رصيد إجازات', 'Leave balance adjusted'],
+  'leave.balance.adjust.remove': ['حذف تعديل رصيد إجازات', 'Leave balance adjustment removed'],
+  'kiosk.authorise': ['تشغيل شاشة باب', 'Door screen authorised'],
+  'report.print': ['طباعة تقرير', 'Report printed'],
+  'restore.staged': ['تجهيز نسخة للاسترجاع', 'Restore prepared'],
   'payroll.bank_template': ['رفع قالب البنك', 'Bank template uploaded'],
   'payroll.run.delete': ['حذف كشف مرتب', 'Payroll run deleted'],
   'payroll.run.approve': ['اعتماد كشف مرتب', 'Payroll run approved'],
@@ -47,6 +78,8 @@ const ACTION_LABELS = {
   'payroll.rehearsal_approved': ['اعتماد بروفة', 'Rehearsal approved'],
   'loan.request': ['طلب سلفة', 'Loan requested'],
   'permission.request': ['طلب إذن', 'Permit requested'],
+  'permission.add': ['إضافة إذن لموظف', 'Permit added for an employee'],
+  'permission.correct': ['تصحيح إذن', 'Permit corrected'],
   'payslip.print': ['تنزيل كشف راتب PDF', 'Payslip PDF downloaded'],
   'deduction.create': ['طلب خصم', 'Deduction raised'],
   'deduction.approve': ['اعتماد خصم', 'Deduction approved'],
@@ -70,7 +103,9 @@ const ENTITY_LABELS = {
   department: ['قسم', 'Department'],
   branch: ['فرع', 'Branch'],
   shift: ['شفت', 'Shift'],
+  setting: ['إعداد', 'Setting'],
   settings: ['إعدادات', 'Settings'],
+  role: ['دور', 'Role'],
   payroll_run: ['كشف مرتب', 'Payroll run'],
   payroll_line: ['سطر مرتب', 'Payroll line'],
   leave_request: ['طلب إجازة', 'Leave request'],
@@ -98,7 +133,16 @@ const DETAIL_KEYS = {
   departments: ['الأقسام', 'Departments'],
   keys: ['الإعدادات', 'Settings'],
   password: ['كلمة السر', 'Password'],
-  role: ['الدور', 'Role'],
+  role: ['المنصب', 'Position'],
+  position: ['مدير إيه', 'Manages'],
+  free_leave_days: ['أيام من غير خصم', 'Days without a deduction'],
+  shifts: ['الشفتات', 'Shifts'],
+  shift_prices: ['أسعار الشفتات', 'Shift prices'],
+  allowAnyLocation: ['يسجل من أي مكان', 'Punches from anywhere'],
+  is_chemists: ['قسم كيميائيين', 'Chemists'],
+  national_id: ['الرقم القومي', 'National ID'],
+  address: ['العنوان', 'Address'],
+  title: ['اسم المستند', 'Title'],
   is_active: ['مُفعّل', 'Active'],
   first_name_ar: ['الاسم الأول', 'First name'],
   first_name_en: ['الاسم الأول (EN)', 'First name (EN)'],
@@ -116,7 +160,9 @@ const DETAIL_KEYS = {
   basic_salary: ['المرتب الأساسي', 'Basic salary'],
   monthly_salary: ['المرتب الشهري', 'Monthly salary'],
   shift_rate: ['سعر الشفت', 'Shift rate'],
+  hourly_rate: ['سعر الساعة', 'Hourly rate'],
   pay_basis: ['أساس الأجر', 'Pay basis'],
+  pay_method: ['طريقة القبض', 'Paid by'],
   bank_name: ['البنك', 'Bank'],
   bank_account: ['الحساب البنكي', 'Bank account'],
   work_date: ['تاريخ اليوم', 'Work date'],
@@ -138,7 +184,7 @@ const DETAIL_KEYS = {
   latitude: ['خط العرض', 'Latitude'],
   longitude: ['خط الطول', 'Longitude'],
   radius: ['النطاق (متر)', 'Radius (m)'],
-  manager_scope: ['نطاق المدير', 'Manager scope'],
+  manager_scope: ['بيتدار إزاي', 'How it is managed'],
   requestType: ['نوع الطلب', 'Request type'],
   level: ['المرحلة', 'Level'],
   holiday_date: ['تاريخ العيد', 'Holiday date'],
@@ -160,6 +206,9 @@ const label = (dict, key, base) => {
 };
 
 /** Stored values that are codes, not words a person reads. */
+const WORD_KEYS = {
+  role: 'role', manager_scope: 'deptScope', pay_basis: 'pay.basis', pay_method: 'emp.payMethod', employment_status: 'emp.employmentStatus', contract_type: 'emp.contract',
+};
 const VALUE_LABELS = {
   kind: {
     fixed: ['مبلغ ثابت', 'Fixed amount'],
@@ -173,6 +222,7 @@ function showValue(raw, key = null) {
   if (typeof raw === 'boolean') return raw ? t('common.yes', 'نعم') : t('common.no', 'لا');
   const code = key ? VALUE_LABELS[key]?.[String(raw)] : null;
   if (code) return i18n.lang === 'ar' ? code[0] : code[1];
+  if (WORD_KEYS[key]) return t(`${WORD_KEYS[key]}.${raw}`, String(raw));
   return String(raw);
 }
 

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, select, statusBadge, toast, field, input, table, emptyState, confirmDialog, printLetterhead, printFootline, tabbed } from '../ui.js';
+import { h, card, pageHead, select, statusBadge, toast, field, input, tabbed } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -176,17 +176,6 @@ export async function renderSettings(ctx) {
     }),
   });
 
-  const rolesCard = card({
-    title: t('set.roles'),
-    body: h(
-      'div',
-      { class: 'kv' },
-      data.roles.flatMap((role) => [
-        h('span', { class: 'k' }, i18n.pick(role, 'name')),
-        h('span', { class: 'v' }, `${i18n.fmtNumber(role.users)} ${t('common.records')}`),
-      ]),
-    ),
-  });
 
   // Entitlements per shift and leave type: the owner or HR sets the days here,
   // and every change is written to the audit log.
@@ -598,154 +587,6 @@ export async function renderSettings(ctx) {
   }
 
 
-  // Accounts: the owner creates the logins that are not payroll employees — the
-  // finance manager and the accounts manager sign in with a username.
-  let usersCard = null;
-  const passwordSlip = h('div', {});
-  function showPasswordSlip(result) {
-    const slip = h(
-      'div',
-      { class: 'print-slip' },
-      printLetterhead({ title: t('set.resetPassword'), user: ctx.user, company: ctx.meta?.company }),
-      h('div', { class: 'slip-title' }, i18n.pick(ctx.meta?.company || {}, 'name')),
-      h('div', { class: 'slip-name' }, result.username || result.email || ''),
-      h('div', { class: 'slip-row' }, h('span', {}, t('set.username')), h('b', {}, result.username || result.email || '')),
-      h('div', { class: 'slip-row' }, h('span', {}, t('set.password')), h('b', { class: 'slip-pin' }, result.password)),
-      h('div', { class: 'slip-note' }, t('set.tempPasswordOnce')),
-      h('div', { class: 'slip-note' }, t('set.tempPasswordMustChange')),
-      printFootline({ user: ctx.user }),
-      h(
-        'div',
-        { class: 'btn-row no-print' },
-        h('button', { class: 'btn ghost sm', onclick: () => window.print() }, t('common.print')),
-      ),
-    );
-    passwordSlip.replaceChildren(slip);
-    slip.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-  if ((ctx.user.permissions || []).includes('users.manage')) {
-    const accounts = await api.users().catch(() => null);
-    if (accounts) {
-      const username = input({ placeholder: 'username', autocomplete: 'off' });
-      const email = input({ type: 'email', placeholder: t('set.email'), autocomplete: 'off' });
-      const password = input({ type: 'password', placeholder: t('set.password'), autocomplete: 'new-password' });
-      const role = select({
-        options: accounts.roles.map((item) => ({
-          value: item.key,
-          label: i18n.lang === 'ar' ? item.nameAr : item.nameEn,
-        })),
-        value: 'finance_manager',
-      });
-      const createButton = h(
-        'button',
-        {
-          class: 'btn primary sm',
-          onclick: async () => {
-            try {
-              await api.createUser({
-                username: username.value.trim(),
-                email: email.value.trim() || null,
-                password: password.value,
-                role: role.value,
-              });
-              toast(t('set.userCreated'), 'success');
-              ctx.refresh();
-            } catch (error) {
-              toast(error.message, 'error', 5000);
-            }
-          },
-        },
-        t('set.createUser'),
-      );
-
-      usersCard = card({
-        title: t('set.users'),
-        sub: t('set.usersHint'),
-        flush: false,
-        body: [
-          accounts.items.length
-            ? table({
-                columns: [
-                  { label: t('set.username'), render: (row) => row.username || row.email || '—' },
-                  { label: t('set.role'), render: (row) => (i18n.lang === 'ar' ? row.roleAr : row.roleEn) },
-                  {
-                    label: t('common.employee'),
-                    render: (row) =>
-                      row.employeeCode ? `${row.employeeCode} · ${i18n.pick({ nameAr: row.employeeNameAr, nameEn: row.employeeNameEn }, 'name')}` : '—',
-                  },
-                  { label: t('set.lastLogin'), render: (row) => (row.lastLoginAt ? i18n.fmtDateTime(row.lastLoginAt) : '—') },
-                  { label: t('common.status'), render: (row) => statusBadge(row.isActive ? 'active' : 'disabled') },
-                  {
-                    label: t('common.actions'),
-                    render: (row) =>
-                      h(
-                        'div',
-                        { class: 'btn-row' },
-                        h(
-                          'button',
-                          {
-                            class: 'btn ghost sm',
-                            onclick: async () => {
-                              try {
-                                await api.updateUser(row.id, { is_active: !row.isActive });
-                                toast(t('common.saved'), 'success');
-                                ctx.refresh();
-                              } catch (error) {
-                                toast(error.message, 'error', 5000);
-                              }
-                            },
-                          },
-                          row.isActive ? t('set.disable') : t('set.enable'),
-                        ),
-                        // A forgotten password is the one thing that locks a
-                        // manager out for good. This hands him a temporary one,
-                        // shown once, and forces a change at the next sign-in.
-                        h(
-                          'button',
-                          {
-                            class: 'btn ghost sm',
-                            onclick: async () => {
-                              const ok = await confirmDialog({
-                                title: t('set.resetPassword'),
-                                text: t('set.resetPasswordConfirm'),
-                                confirmLabel: t('set.resetPassword'),
-                                cancelLabel: t('common.back'),
-                              });
-                              if (!ok) return;
-                              try {
-                                const result = await api.resetUserPassword(row.id);
-                                showPasswordSlip(result);
-                                toast(t('set.resetPasswordDone'), 'success', 3000);
-                              } catch (error) {
-                                toast(error.message, 'error', 5000);
-                              }
-                            },
-                          },
-                          t('set.resetPassword'),
-                        ),
-                      ),
-                  },
-                ],
-                rows: accounts.items,
-              })
-            : emptyState(t('set.users'), t('set.usersHint')),
-          h('div', { class: 'grid', style: { gap: '10px', marginBlockStart: '14px' } },
-            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
-              field(t('set.username'), username),
-              field(t('set.role'), role),
-            ),
-            h('div', { class: 'grid cols-2', style: { gap: '10px' } },
-              field(t('set.email'), email),
-              field(t('set.password'), password),
-            ),
-            createButton,
-            passwordSlip,
-          ),
-        ],
-      });
-    }
-  }
-
   paintKiosk();
   paintHolidays();
   paintPenalties();
@@ -900,7 +741,6 @@ export async function renderSettings(ctx) {
         { id: 'leave', label: t('set.tab.leave'), body: [leaveCard, entitlementCard, holidaysCard] },
         { id: 'pay', label: t('nav.pay'), body: [insuranceCard, penaltiesCard] },
         { id: 'approvals', label: t('set.tab.approvals'), body: [chainCard, notifyCard] },
-        { id: 'users', label: t('nav.accounts'), body: [rolesCard, usersCard] },
       ],
     }),
   );

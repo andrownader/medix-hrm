@@ -279,12 +279,14 @@ async function main() {
     const managerUser = await owner.post('/api/users', {
       username: 'dept.manager',
       password: 'Manager@12345',
-      role: 'department_manager',
+      role: 'employee',
       employee_id: managerEmployee.id,
-      first_name_ar: 'مدير',
-      last_name_ar: 'اختبار',
     });
-    check('a department manager account is created', managerUser.status === 200, managerUser.body);
+    // His position is what makes him a manager, and says of what.
+    const position = await owner.request('PUT', `/api/employees/${managerEmployee.id}/position`, {
+      role: 'department_manager', seats: [{ departmentId: managerEmployee.departmentId }], replace: true,
+    });
+    check('a department manager account is created', managerUser.status === 200 && position.status === 200, position.body);
     const manager = new Client();
     check(
       'and signs in',

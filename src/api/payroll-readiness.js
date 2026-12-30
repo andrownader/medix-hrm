@@ -14,6 +14,9 @@ import { assignedShiftId, shiftDepartmentsFor, shiftRatesFor } from '../payroll.
  * hire date and the bank account. One row per employee, one line per gap, so the
  * owner can fix the whole month from one screen instead of opening 33 files.
  *
+ * Whoever may not see pay reads what is missing and for whom, never an amount: a
+ * price he may not see is not sent to him at all.
+ *
  * The severities are the run's own behaviour, not an opinion:
  *   block  the run will refuse, or the line will come out wrong
  *   warn   the run works but something else breaks (the bank file, a report)
@@ -146,6 +149,33 @@ function inspectEmployee(db, employee, { shifts }) {
   };
 }
 
+/** The same row without its money: which price is missing stays, what a price is goes. */
+function withoutMoney(item) {
+  return {
+    ...item,
+    payBasis: null,
+    payBasisAr: null,
+    payBasisEn: null,
+    monthlySalary: null,
+    hourlyRate: null,
+    bankName: null,
+    bankAccount: null,
+    shifts: item.shifts.map(({ rate, ...shift }) => ({ ...shift, rate: null, priced: rate > 0 })),
+  };
+}
+
+/** What this account may see and fix here: pay is one permission, the rest of the file another. */
+function access(user) {
+  if (!can(user, 'payroll.view') && !can(user, 'employees.manage')) {
+    throw forbidden('جاهزية المرتبات للمدير المالي وصاحب العمل والموارد البشرية');
+  }
+  const seesPay = can(user, 'employees.view_sensitive');
+  return {
+    shape: seesPay ? (item) => item : withoutMoney,
+    flags: { seesPay, canFixPay: seesPay && can(user, 'employees.pay_manage'), canFixFile: can(user, 'employees.manage') },
+  };
+}
+
 export function payrollReadiness(db, { companyId }) {
   const shifts = all(db, 'SELECT id, name_ar, name_en, start_time, end_time FROM shifts ORDER BY start_time, id');
   const employees = all(
@@ -193,19 +223,16 @@ export function registerPayrollReadinessRoutes(router) {
   /**
    * The readiness board.
    *
-   * Reading it is for whoever may read payroll (the owner, HR, the finance
-   * manager). Fixing a value writes to the employee record, so that path keeps
-   * the employee-edit permission: the screen links to the record rather than
-   * giving a permission the account does not have.
+   * Finance reads it to fill the prices, HR to fill the rest of the file. Fixing a
+   * value writes to the employee record, which checks the permission again.
    */
   router.get('/api/payroll/readiness', (ctx) => {
-    if (!can(ctx.user, 'payroll.view') && !can(ctx.user, 'employees.manage')) {
-      throw forbidden('جاهزية المرتبات لصاحب العمل أو الموارد البشرية');
-    }
+    const { shape, flags } = access(ctx.user);
     const result = payrollReadiness(ctx.db, { companyId: ctx.user.companyId });
     return {
       ...result,
-      canFix: can(ctx.user, 'employees.manage'),
+      items: result.items.map(shape),
+      ...flags,
       // The same list, in the shape the screen filters on.
       filters: result.issues.map((row) => row.code),
     };
@@ -213,9 +240,7 @@ export function registerPayrollReadinessRoutes(router) {
 
   /** One employee, for the row that was just saved. */
   router.get('/api/payroll/readiness/:employeeId', (ctx) => {
-    if (!can(ctx.user, 'payroll.view') && !can(ctx.user, 'employees.manage')) {
-      throw forbidden('جاهزية المرتبات لصاحب العمل أو الموارد البشرية');
-    }
+    const { shape, flags } = access(ctx.user);
     const shifts = all(ctx.db, 'SELECT id, name_ar, name_en, start_time, end_time FROM shifts ORDER BY start_time, id');
     const employee = get(
       ctx.db,
@@ -228,6 +253,6 @@ export function registerPayrollReadinessRoutes(router) {
       [Number(ctx.params.employeeId), ctx.user.companyId],
     );
     if (!employee) return { item: null };
-    return { item: inspectEmployee(ctx.db, employee, { shifts }), canFix: can(ctx.user, 'employees.manage') };
+    return { item: shape(inspectEmployee(ctx.db, employee, { shifts })), ...flags };
   });
 }

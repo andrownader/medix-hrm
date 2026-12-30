@@ -1,13 +1,21 @@
 import { all, get, run, transaction } from '../db.js';
-import { readBundled } from '../files.js';
-import { badRequest, conflict, notFound } from '../http.js';
+import { badRequest } from '../http.js';
 import { requirePerm } from './core.js';
 import { hashPassword, temporaryPassword } from '../auth.js';
 import { config } from '../config.js';
-import { previewRows, rowsFromWorkbook } from '../imports.js';
+import { columnHint, previewRows, rowsFromWorkbook, sheetColumns } from '../imports.js';
 import { buildXlsx } from '../xlsx.js';
-import { createEmployeeRecord } from './employees.js';
-import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
+import { PAY_FIELDS, askForPay, refusePayFields, writesPay } from '../services/employee-pay.js';
+import { shiftsOf, sitsAnywhere } from '../services/managers.js';
+import { freeUsername } from '../services/positions.js';
+import { createEmployeeRecord, updateEmployeeRecord } from './employees.js';
+
+/** What a sheet may change on a file that is already there. */
+const UPDATABLE = new Set([
+  'first_name_ar', 'last_name_ar', 'first_name_en', 'last_name_en', 'phone', 'address', 'national_id', 'birth_date', 'gender',
+  'department_id', 'branch_id', 'job_title_ar', 'job_title_en', 'hire_date', 'employment_status', 'contract_type',
+  'emergency_contact_name', 'emergency_contact_phone', ...PAY_FIELDS,
+]);
 
 /**
  * Bulk employee import in three separate steps: preview what the sheet would do,
@@ -16,20 +24,20 @@ import { assignedShiftId, setShiftRate, shiftRatesFor } from '../payroll.js';
  */
 export function registerImportRoutes(router) {
   /**
-   * The blank template, served as a real download.
+   * The blank sheet, made for whoever asks: HR's has no pay columns at all, and
+   * whoever writes pay gets them with a price column for each shift.
    *
-   * It used to be a plain link to a static .xlsx, which the static handler sent
-   * as application/octet-stream with no filename — on a phone that opens a blank
-   * tab instead of saving the file, which is exactly how it failed for the owner.
-   * The file is the same one, now with the spreadsheet type and a filename.
+   * It is sent with the spreadsheet type and a filename, because a phone opens an
+   * unknown file in a blank tab instead of saving it.
    */
   router.get('/api/imports/employees/template', (ctx) => {
-    let bytes;
-    try {
-      bytes = readBundled('public/templates/employee-import.xlsx');
-    } catch {
-      throw notFound('القالب غير موجود على السيرفر');
-    }
+    requirePerm(ctx.user, 'employees.manage');
+    const columns = sheetColumns(ctx.db, ctx.user.companyId, { pay: writesPay(ctx.user) });
+    const bytes = buildXlsx({
+      sheetName: 'الموظفون',
+      columns: columns.map(([label, key]) => ({ key, labelAr: label, width: Math.max(16, label.length + 4) })),
+      rows: [Object.fromEntries(columns.map(([, key]) => [key, columnHint(key)]))],
+    });
     const arabic = encodeURIComponent('MEDIX-موظفون-قالب-الاستيراد.xlsx');
     ctx.res.writeHead(200, {
       'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -102,22 +110,24 @@ export function registerImportRoutes(router) {
     if (!base64) throw badRequest('ارفع ملف الإكسل أولاً');
     let rows;
     try {
-      rows = rowsFromWorkbook(Buffer.from(base64, 'base64'));
+      rows = rowsFromWorkbook(Buffer.from(base64, 'base64'), { pay: writesPay(ctx.user) });
     } catch (error) {
       throw badRequest(error.message || 'الملف مش مقروء');
     }
     if (!rows.length) throw badRequest('الملف مفيش فيه صفوف بيانات');
     if (rows.length > 500) throw badRequest('الحد الأقصى ٥٠٠ صف في المرة');
-    const preview = previewRows(ctx.db, ctx.user.companyId, rows);
+    const preview = previewRows(ctx.db, ctx.user.companyId, rows, { pay: writesPay(ctx.user) });
     return { ...preview, filename: body.filename || null };
   });
 
   router.post('/api/imports/employees/commit', async (ctx) => {
     requirePerm(ctx.user, 'employees.manage');
     const body = await ctx.body();
-    const rows = Array.isArray(body.rows) ? body.rows : [];
+    const rows = Array.isArray(body.rows) ? body.rows.filter((row) => row && typeof row === 'object') : [];
     if (!rows.length) throw badRequest('مفيش صفوف للتنفيذ');
     const decisions = body.decisions || {};
+    // The rows come back from the screen, so they are judged again here.
+    for (const row of rows) refusePayFields(ctx.user, row.record);
 
     const created = [];
     const skipped = [];
@@ -135,39 +145,20 @@ export function registerImportRoutes(router) {
       }
       const record = row.record || {};
       if (decision === 'update' && row.employee_id) {
-        run(
-          ctx.db,
-          `UPDATE employees SET first_name_ar = ?, last_name_ar = ?, first_name_en = ?, last_name_en = ?,
-             phone = ?, address = ?, gender = ?, department_id = ?, branch_id = ?, job_title_ar = ?, job_title_en = ?,
-             manager_id = ?, hire_date = ?, employment_status = ?, contract_type = ?, pay_basis = ?,
-             shift_rate = ?, monthly_salary = ?, hourly_rate = ?, shift_id = ?,
-             bank_name = COALESCE(?, bank_name), bank_account = COALESCE(?, bank_account),
-             updated_at = datetime('now')
-           WHERE id = ?`,
-          [
-            record.first_name_ar, record.last_name_ar, record.first_name_en, record.last_name_en,
-            record.phone || null, record.address || null, record.gender || null,
-            record.department_id, record.branch_id, record.job_title_ar || null, record.job_title_en || null,
-            record.manager_id || null, record.hire_date, record.employment_status || 'active',
-            record.contract_type || 'full_time', record.pay_basis, record.shift_rate, record.monthly_salary,
-            record.hourly_rate ?? null,
-            record.shift_id || null, record.bank_name || null, record.bank_account || null, row.employee_id,
-          ],
+        // Only what the sheet carries: an empty cell leaves the file as it was.
+        const { shift_id: shiftId, ...cells } = record;
+        const change = Object.fromEntries(
+          Object.entries(cells).filter(([key, value]) => UPDATABLE.has(key) && value != null && value !== '' && !(key === 'shift_rates' && !Object.keys(value).length)),
         );
-        // Per-shift prices from the sheet replace the ones for the shifts it names.
-        const rates = record.shift_rates || {};
-        for (const [shiftId, rate] of Object.entries(rates)) {
-          setShiftRate(ctx.db, row.employee_id, Number(shiftId), Number(rate));
+        // One shift in his file is replaced by the sheet's; several only gain it.
+        const works = shiftsOf(ctx.db, row.employee_id);
+        if (shiftId && !works.includes(Number(shiftId))) change.shift_ids = [Number(shiftId), ...(works.length > 1 ? works : [])];
+        try {
+          updateEmployeeRecord(ctx, Number(row.employee_id), change);
+          created.push({ code, employee_id: row.employee_id, updated: true });
+        } catch (error) {
+          failed.push({ code, errors: [error.message || 'تعذر تحديث الموظف'] });
         }
-        if (Object.keys(rates).length) {
-          const updated = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [row.employee_id]);
-          const assigned = updated ? assignedShiftId(ctx.db, updated) : null;
-          const map = shiftRatesFor(ctx.db, row.employee_id);
-          if (assigned && map.has(Number(assigned))) {
-            run(ctx.db, 'UPDATE employees SET shift_rate = ? WHERE id = ?', [map.get(Number(assigned)), row.employee_id]);
-          }
-        }
-        created.push({ code, employee_id: row.employee_id, updated: true });
         continue;
       }
       try {
@@ -189,6 +180,8 @@ export function registerImportRoutes(router) {
       [ctx.user.companyId, ctx.user.id, JSON.stringify({ created: created.length, skipped: skipped.length, failed: failed.length }), ctx.ip || null],
     );
 
+    // Finance hears about them all at once, with the list to work through.
+    askForPay(ctx.db, created.filter((row) => !row.updated).map((row) => row.employee_id));
     return { created, skipped, failed, createdCount: created.length };
   });
 
@@ -214,9 +207,14 @@ export function registerImportRoutes(router) {
     const skipped = [];
     transaction(ctx.db, () => {
       for (const id of ids) {
-        const employee = get(ctx.db, 'SELECT id, email, phone, employee_code FROM employees WHERE id = ?', [id]);
+        const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [id]);
         if (!employee) {
           skipped.push({ employee_id: id, reason: 'الموظف مش موجود' });
+          continue;
+        }
+        // A manager's account comes with his position, from whoever chooses managers.
+        if (sitsAnywhere(ctx.db, id)) {
+          skipped.push({ employee_id: id, code: employee.employee_code, reason: 'مدير: حسابه بيتعمل من «المنصب» في كارته' });
           continue;
         }
         const existing = get(ctx.db, 'SELECT id FROM users WHERE employee_id = ?', [id]);
@@ -232,19 +230,7 @@ export function registerImportRoutes(router) {
         // The login is the username. With an address it comes from its local
         // part; without one it comes from the name, which is what the person
         // will be handed on the slip. Nothing is invented in the email column.
-        const fromEmail = email ? email.split('@')[0].replace(/[^a-z0-9._-]/g, '').slice(0, 32) : '';
-        const fromName = String(`${employee.first_name_en || ''}.${employee.last_name_en || ''}`)
-          .toLowerCase()
-          .replace(/[^a-z0-9._-]+/g, '.')
-          .replace(/^\.+|\.+$/g, '')
-          .slice(0, 28);
-        const base = fromEmail || fromName || `emp${id}`;
-        let finalName = base;
-        let attempt = 1;
-        while (get(ctx.db, 'SELECT id FROM users WHERE username = ? COLLATE NOCASE', [finalName])) {
-          attempt += 1;
-          finalName = `${base}${attempt}`;
-        }
+        const finalName = freeUsername(ctx.db, email ? email.split('@')[0] : `${employee.first_name_en}.${employee.last_name_en}`);
         const temporary = sharedTemporary ?? temporaryPassword();
         run(
           ctx.db,

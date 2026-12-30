@@ -1,4 +1,5 @@
-import { all, get, run, getSetting, companyTimezone } from '../db.js';
+import { IN_PEOPLE } from '../services/managers.js';
+import { all, get, run, getSetting, companyTimezone, transaction } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
 import { requirePerm, scopeFor } from './core.js';
 import {
@@ -11,7 +12,7 @@ import {
   isWorkingDay,
   shiftOpenInDepartment,
 } from '../services/attendance.js';
-import { openApproval } from '../services/approvals.js';
+import { closeApproval, openApproval } from '../services/approvals.js';
 import { notifyEmployee } from '../services/notify.js';
 import { consumeQrToken } from '../kiosk.js';
 import { addDays, isRealDate, minutesOfDay, rangeProblem, toDateString, zonedToUtc } from '../time.js';
@@ -460,15 +461,15 @@ export function registerAttendanceRoutes(router) {
       type: metrics.lateMinutes > 0 ? 'late_arrival' : 'check_in',
       titleAr: metrics.lateMinutes > 0 ? 'تم تسجيل حضورك متأخراً' : 'تم تسجيل حضورك',
       titleEn: metrics.lateMinutes > 0 ? 'You checked in late' : 'Checked in successfully',
-      bodyAr:
-        metrics.lateMinutes > 0
-          ? `التأخير ${metrics.lateMinutes} دقيقة، والطلب في انتظار موافقة مديرك`
-          : `وقت الحضور ${shift.start_time}`,
-      bodyEn:
-        metrics.lateMinutes > 0
-          ? `${metrics.lateMinutes} minutes late, sent to your manager for approval`
-          : `Shift starts at ${shift.start_time}`,
-      link: '#/attendance',
+      bodyAr: [
+        metrics.lateMinutes > 0 ? `التأخير ${metrics.lateMinutes} دقيقة` : `وقت الحضور ${shift.start_time}`,
+        approval.status === 'pending' ? 'واليوم في انتظار موافقة مديرك' : null,
+      ].filter(Boolean).join('، '),
+      bodyEn: [
+        metrics.lateMinutes > 0 ? `${metrics.lateMinutes} minutes late` : `Shift starts at ${shift.start_time}`,
+        approval.status === 'pending' ? 'and the day waits for your manager' : null,
+      ].filter(Boolean).join(', '),
+      link: '#/attendance/me',
     });
 
     return {
@@ -635,7 +636,7 @@ export function registerAttendanceRoutes(router) {
       titleEn: 'Checked out successfully',
       bodyAr: `إجمالي ساعات العمل ${(metrics.workedMinutes / 60).toFixed(1)}`,
       bodyEn: `Total worked hours ${(metrics.workedMinutes / 60).toFixed(1)}`,
-      link: '#/attendance',
+      link: '#/attendance/me',
     });
 
     return {
@@ -649,7 +650,7 @@ export function registerAttendanceRoutes(router) {
   router.get('/api/attendance', (ctx) => {
     const scope = scopeFor(ctx.db, ctx.user);
     if (scope.selfOnly) requirePerm(ctx.user, 'attendance.view_self');
-    else if (scope.departmentIds) requirePerm(ctx.user, 'attendance.view_department');
+    else if (scope.people) requirePerm(ctx.user, 'attendance.view_department');
     else requirePerm(ctx.user, 'attendance.view_all');
 
     const from = ctx.query.get('from') || defaultRangeStart(ctx.db);
@@ -665,9 +666,9 @@ export function registerAttendanceRoutes(router) {
     if (scope.selfOnly) {
       filters.push('ar.employee_id = ?');
       params.push(scope.employeeId);
-    } else if (scope.departmentIds) {
-      filters.push(`e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`);
-      params.push(...scope.departmentIds);
+    } else if (scope.people) {
+      filters.push(`e.id ${IN_PEOPLE}`);
+      params.push(scope.people);
     }
     const employeeId = ctx.query.get('employee_id');
     const departmentId = ctx.query.get('department_id');
@@ -788,12 +789,9 @@ export function registerAttendanceRoutes(router) {
     const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
     if (!record) throw notFound('Attendance record not found');
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
-    const allowed =
-      ctx.user.employeeId === record.employee_id ||
-      ctx.user.role === 'super_admin' ||
-      ctx.user.role === 'hr_manager' ||
-      (ctx.user.role === 'department_manager' && ctx.user.employeeId === employee.manager_id);
-    if (!allowed) throw forbidden();
+    const scope = scopeFor(ctx.db, ctx.user);
+    const own = ctx.user.employeeId === record.employee_id;
+    if (!own && !scope.all && !scope.peopleIds?.includes(Number(record.employee_id))) throw forbidden();
     return {
       record: serializeRecord(record),
       employee: {
@@ -869,6 +867,7 @@ export function registerAttendanceRoutes(router) {
     if (reason.length < 5) throw badRequest('A reason is required to cancel a day (at least 5 characters)');
     const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
     if (!record) throw notFound('Attendance record not found');
+    notOwnDay(ctx.user, record.employee_id);
     const before = { ...record };
     run(
       ctx.db,
@@ -892,6 +891,9 @@ export function registerAttendanceRoutes(router) {
        VALUES (?, ?, 'attendance.cancel', 'attendance_record', ?, ?, ?, ?)`,
       [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify(before), JSON.stringify(after), ctx.ip],
     );
+    if (before.approval_status === 'pending') {
+      closeApproval(ctx.db, record.approval_request_id, { user: ctx.user, status: 'cancelled', comment: `اليوم اتلغى: ${reason}` });
+    }
     return { record: serializeRecord(after) };
   });
 
@@ -900,90 +902,10 @@ export function registerAttendanceRoutes(router) {
     const body = await ctx.body();
     const reason = String(body.reason || '').trim();
     if (reason.length < 5) throw badRequest('A correction reason is required (at least 5 characters)');
-
     const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [Number(ctx.params.id)]);
     if (!record) throw notFound('Attendance record not found');
-    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
-    // A day keeps the times it was punched on. HR can ask for today's instead,
-    // for a day judged before the person's hours were set right.
-    const shift = shiftOfRecord(
-      ctx.db,
-      body.use_current_times ? { ...record, shift_start: null, shift_end: null } : record,
-      employee,
-    );
-    const tz = companyTimezone(ctx.db);
-
-    const before = { ...record };
-    const checkInAt =
-      body.check_in_time === undefined
-        ? record.check_in_at
-        : body.check_in_time
-          ? zonedToUtc(record.work_date, toMinutes(body.check_in_time), tz)
-          : null;
-    let checkOutAt =
-      body.check_out_time === undefined
-        ? record.check_out_at
-        : body.check_out_time
-          ? zonedToUtc(record.work_date, toMinutes(body.check_out_time), tz)
-          : null;
-
-    // A night shift (23:00-06:00) checks out on the next calendar day. The clock
-    // time alone looks "before" the check-in, so the date moves, not the time.
-    if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt) && body.check_out_time) {
-      if (shiftWindow(shift).crossesMidnight) {
-        checkOutAt = zonedToUtc(addDays(record.work_date, 1), toMinutes(body.check_out_time), tz);
-      }
-    }
-    if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt)) {
-      throw badRequest('وقت الانصراف لازم يكون بعد وقت الحضور');
-    }
-
-    const rawMetrics = checkInAt
-      ? computeMetrics({ shift, workDate: record.work_date, checkInAt, checkOutAt, timeZone: tz })
-      : { lateMinutes: 0, earlyDepartureMinutes: 0, workedMinutes: 0, overtimeMinutes: 0, status: body.status || 'absent' };
-    // A correction is a punch like any other: an approved permission for the day
-    // covers its lateness here too, so a day entered by hand and a day punched by
-    // the employee cannot disagree about what lateness means.
-    const { metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, rawMetrics, record.shift_id);
-
-    run(
-      ctx.db,
-      `UPDATE attendance_records
-       SET check_in_at = ?, check_out_at = ?, worked_minutes = ?, late_minutes = ?, early_departure_minutes = ?,
-           overtime_minutes = ?, status = ?, notes = ?, approval_status = 'auto_approved',
-           holiday_substitute = ?, shift_start = ?, shift_end = ?, updated_at = ?
-       WHERE id = ?`,
-      [
-        checkInAt, checkOutAt, metrics.workedMinutes, metrics.lateMinutes, metrics.earlyDepartureMinutes,
-        metrics.overtimeMinutes, body.status || metrics.status, `HR correction: ${reason}`,
-        body.holiday_substitute ? 1 : 0, shift.start_time, shift.end_time,
-        new Date().toISOString(), record.id,
-      ],
-    );
-
-    const after = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
-    run(
-      ctx.db,
-      `INSERT INTO attendance_corrections (attendance_record_id, corrected_by_user_id, reason, before_json, after_json)
-       VALUES (?, ?, ?, ?, ?)`,
-      [record.id, ctx.user.id, reason, JSON.stringify(before), JSON.stringify(after)],
-    );
-    run(
-      ctx.db,
-      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
-       VALUES (?, ?, 'attendance.correct', 'attendance_record', ?, ?, ?, ?)`,
-      [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify(before), JSON.stringify(after), ctx.ip],
-    );
-    notifyEmployee(ctx.db, employee.id, {
-      type: 'attendance_corrected',
-      titleAr: 'تم تعديل سجل حضورك',
-      titleEn: 'Your attendance record was corrected',
-      bodyAr: reason,
-      bodyEn: reason,
-      link: '#/attendance',
-    });
-
-    return { record: serializeRecord(after), correction: { reason } };
+    notOwnDay(ctx.user, record.employee_id);
+    return { record: serializeRecord(correctDay(ctx, record, body, reason)), correction: { reason } };
   });
 
   /* --------------------- HR manual record entry ---------------------- */
@@ -995,6 +917,12 @@ export function registerAttendanceRoutes(router) {
     if (!employeeId || !isRealDate(workDate)) {
       throw badRequest('employee_id and work_date (YYYY-MM-DD) are required');
     }
+    // A forgotten punch is written with its times, and then it says why.
+    const punched = Boolean(body.check_in_time || body.check_out_time);
+    const reason = String(body.reason || '').trim();
+    notOwnDay(ctx.user, employeeId);
+    if (punched && !body.check_in_time) throw badRequest('اكتب وقت الحضور', { field: 'check_in_time' });
+    if (punched && reason.length < 5) throw badRequest('اكتب السبب (٥ حروف على الأقل)', { field: 'reason' });
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]);
     if (!employee) throw notFound('Employee not found');
     // One record per day per shift: a second shift on the same date is allowed,
@@ -1011,25 +939,137 @@ export function registerAttendanceRoutes(router) {
       'SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ? AND shift_id IS ?',
       [employeeId, workDate, shiftId],
     );
-    if (existing) throw conflict('A record already exists for this employee, date and shift');
+    if (existing) throw conflict('اليوم ده متسجل قبل كده على نفس الشفت. صححه من سجلات الحضور', { recordId: existing.id });
 
-    const status = body.status || 'on_leave';
-    const inserted = run(
-      ctx.db,
-      `INSERT INTO attendance_records (employee_id, work_date, shift_id, department_id, branch_id, status, approval_status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, 'auto_approved', ?)`,
-      [
-        employeeId, workDate, shiftId, departmentForShift(ctx.db, employee, shiftId),
-        employee.branch_id, status, body.notes || null,
-      ],
-    );
-    return { record: serializeRecord(get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [inserted.lastInsertRowid])) };
+    const status = body.status || (punched ? 'present' : 'on_leave');
+    // The day and its times are written together, or neither is.
+    return transaction(ctx.db, () => {
+      const inserted = run(
+        ctx.db,
+        `INSERT INTO attendance_records (employee_id, work_date, shift_id, department_id, branch_id, status, approval_status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, 'auto_approved', ?)`,
+        [
+          employeeId, workDate, shiftId, departmentForShift(ctx.db, employee, shiftId),
+          employee.branch_id, status, body.notes || null,
+        ],
+      );
+      const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [inserted.lastInsertRowid]);
+      run(
+        ctx.db,
+        `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+         VALUES (?, ?, 'attendance.add', 'attendance_record', ?, ?, ?)`,
+        [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify({ employeeId, workDate, shiftId, status, reason: reason || null }), ctx.ip],
+      );
+      return { record: serializeRecord(punched ? correctDay(ctx, record, body, reason) : record) };
+    });
   });
 }
 
 /* -------------------------------------------------------------------- */
 /* helpers                                                              */
 /* -------------------------------------------------------------------- */
+
+/** Whoever corrects days corrects other people's: his own is for another HR account or the system manager. */
+function notOwnDay(user, employeeId) {
+  if (user.employeeId && Number(employeeId) === Number(user.employeeId)) {
+    throw forbidden('مينفعش تعدل يومك بنفسك، خلي حد تاني من الموارد البشرية أو مدير النظام يعدله');
+  }
+}
+
+/** Writes one day over again as HR gives it, with the reason, the audit entry and a word to the employee. */
+function correctDay(ctx, record, body, reason) {
+  const { db } = ctx;
+  const employee = get(db, 'SELECT * FROM employees WHERE id = ?', [record.employee_id]);
+  // A day keeps the times it was punched on. HR can ask for today's instead,
+  // for a day judged before the person's hours were set right.
+  const shift = shiftOfRecord(
+    db,
+    body.use_current_times ? { ...record, shift_start: null, shift_end: null } : record,
+    employee,
+  );
+  const tz = companyTimezone(db);
+
+  const before = { ...record };
+  const checkInAt =
+    body.check_in_time === undefined
+      ? record.check_in_at
+      : body.check_in_time
+        ? zonedToUtc(record.work_date, toMinutes(body.check_in_time), tz)
+        : null;
+  let checkOutAt =
+    body.check_out_time === undefined
+      ? record.check_out_at
+      : body.check_out_time
+        ? zonedToUtc(record.work_date, toMinutes(body.check_out_time), tz)
+        : null;
+
+  // A night shift (23:00-06:00) checks out on the next calendar day. The clock
+  // time alone looks "before" the check-in, so the date moves, not the time.
+  if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt) && body.check_out_time) {
+    if (shiftWindow(shift).crossesMidnight) {
+      checkOutAt = zonedToUtc(addDays(record.work_date, 1), toMinutes(body.check_out_time), tz);
+    }
+  }
+  if (checkInAt && checkOutAt && new Date(checkOutAt) <= new Date(checkInAt)) {
+    throw badRequest('وقت الانصراف لازم يكون بعد وقت الحضور');
+  }
+
+  const rawMetrics = checkInAt
+    ? computeMetrics({ shift, workDate: record.work_date, checkInAt, checkOutAt, timeZone: tz })
+    : { lateMinutes: 0, earlyDepartureMinutes: 0, workedMinutes: 0, overtimeMinutes: 0, status: body.status || 'absent' };
+  // A correction is a punch like any other: an approved permission for the day
+  // covers its lateness here too, so a day entered by hand and a day punched by
+  // the employee cannot disagree about what lateness means.
+  const { metrics } = applyPermissionCover(db, record.employee_id, record.work_date, rawMetrics, record.shift_id);
+
+  // A day with a check-in is no absence, and late or not is what the clock says:
+  // the form sends the old status back with the new time. The rest is HR's word.
+  const status = checkInAt && ['present', 'late', 'early_departure', 'absent', undefined, null, ''].includes(body.status)
+    ? metrics.status
+    : body.status || metrics.status;
+
+  run(
+    db,
+    `UPDATE attendance_records
+     SET check_in_at = ?, check_out_at = ?, worked_minutes = ?, late_minutes = ?, early_departure_minutes = ?,
+         overtime_minutes = ?, status = ?, notes = ?, approval_status = 'auto_approved',
+         holiday_substitute = ?, shift_start = ?, shift_end = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      checkInAt, checkOutAt, metrics.workedMinutes, metrics.lateMinutes, metrics.earlyDepartureMinutes,
+      metrics.overtimeMinutes, status, `HR correction: ${reason}`,
+      body.holiday_substitute ? 1 : 0, shift.start_time, shift.end_time,
+      new Date().toISOString(), record.id,
+    ],
+  );
+
+  const after = get(db, 'SELECT * FROM attendance_records WHERE id = ?', [record.id]);
+  run(
+    db,
+    `INSERT INTO attendance_corrections (attendance_record_id, corrected_by_user_id, reason, before_json, after_json)
+     VALUES (?, ?, ?, ?, ?)`,
+    [record.id, ctx.user.id, reason, JSON.stringify(before), JSON.stringify(after)],
+  );
+  run(
+    db,
+    `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
+     VALUES (?, ?, 'attendance.correct', 'attendance_record', ?, ?, ?, ?)`,
+    [ctx.user.companyId, ctx.user.id, String(record.id), JSON.stringify(before), JSON.stringify(after), ctx.ip],
+  );
+  // The day is settled here, so nobody is asked about it any more.
+  if (before.approval_status === 'pending') {
+    closeApproval(db, record.approval_request_id, { user: ctx.user, status: 'approved', comment: `اليوم اتصحح: ${reason}` });
+  }
+  notifyEmployee(db, employee.id, {
+    type: 'attendance_corrected',
+    titleAr: 'تم تعديل سجل حضورك',
+    titleEn: 'Your attendance record was corrected',
+    bodyAr: reason,
+    bodyEn: reason,
+    link: '#/attendance/me',
+  });
+  return after;
+}
 
 function toMinutes(value) {
   const [h, m] = String(value).split(':').map(Number);
@@ -1055,6 +1095,7 @@ function maybeOpenApproval(ctx, employee, record, { outOfGeofence }) {
     requestType: 'attendance',
     requestId: record.id,
     requester: employee,
+    context: { shiftId: record.shift_id },
     titleAr: `سجل حضور ${employee.first_name_ar} ${employee.last_name_ar} - ${record.work_date} (${reasonLabelsAr(reasons)})`,
     titleEn: `Attendance ${employee.first_name_en} ${employee.last_name_en} - ${record.work_date} (${reasons.join(', ')})`,
   });

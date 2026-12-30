@@ -43,7 +43,7 @@ export async function renderNotifications(ctx) {
                 n.body_ar || n.body_en
                   ? h('div', { class: 'd' }, i18n.pick({ bodyAr: n.body_ar, bodyEn: n.body_en }, 'body'))
                   : null,
-                h('div', { class: 'when' }, i18n.fmtDateTime(n.created_at)),
+                h('div', { class: 'when' }, i18n.fmtDateTime(`${n.created_at.replace(' ', 'T')}Z`)),
               ),
             ),
           )

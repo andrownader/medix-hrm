@@ -2,18 +2,18 @@
  * Who may do what.
  *
  * The role/permission map lives in the database (`role_permissions`), not in
- * code, so the owner can change it from a screen. Code only supplies the
+ * code, so the system manager can change it from a screen. Code only supplies the
  * catalogue and the defaults a fresh install starts from. Every permission is
  * still enforced server-side by `requirePerm`; this screen edits the data that
  * check reads, it does not replace it.
  */
 import { all, get, run } from '../db.js';
 import { badRequest, forbidden, notFound } from '../http.js';
-import { can } from '../auth.js';
+import { isSystemManager } from '../services/seats.js';
 
-/** Editing the matrix is an owner action, not an HR one. */
-function requireOwner(ctx) {
-  if (ctx.user.role !== 'super_admin') throw forbidden('Only the owner can change who is allowed to do what');
+/** What each role may do is the system manager's page, to read and to change. */
+function requireSystemManager(ctx) {
+  if (!isSystemManager(ctx.user)) throw forbidden('صلاحيات الأدوار لمدير النظام بس');
 }
 
 function roleRow(db, key) {
@@ -48,7 +48,7 @@ export function accessMatrix(db) {
 export function registerAccessRoutes(router) {
   /** The matrix: every role, and every permission it holds. */
   router.get('/api/access/matrix', (ctx) => {
-    if (!can(ctx.user, 'users.manage') && ctx.user.role !== 'super_admin') throw forbidden();
+    requireSystemManager(ctx);
     return accessMatrix(ctx.db);
   });
 
@@ -59,11 +59,11 @@ export function registerAccessRoutes(router) {
    * mistake, not a policy, and it would strand whoever holds it.
    */
   router.put('/api/access/roles/:key', async (ctx) => {
-    requireOwner(ctx);
+    requireSystemManager(ctx);
     const role = roleRow(ctx.db, ctx.params.key);
     if (!role) throw notFound('Role not found');
     if (role.key === 'super_admin') {
-      throw badRequest('The owner role always keeps every permission', { field: 'role' });
+      throw badRequest('مدير النظام معاه كل الصلاحيات دايمًا، ومش بتتقلل', { field: 'role' });
     }
 
     const body = await ctx.body();

@@ -34,6 +34,12 @@ for (const [key, name] of [['employeeAr', 'employee'], ['departmentAr', 'departm
 }
 check('a code and a time stay on one line', ['employeeCode', 'checkIn', 'checkOut'].every((key) => cells[keys.indexOf(key)].length === 1));
 
+// A number has no direction of its own: a line that opens with one and goes on in
+// Arabic still starts at the right, or «1 of 4» is read as «4 of 1».
+const font = new PdfDocument({ width: 100, height: 100 }).font;
+for (const line of ['1 من 4', '1.27 ساعة إضافي × 52.5 جنيه للساعة × 1', '25 حضور · 0 شفتات إجازة']) check(`right to left: ${line}`, font.direction(line) === 'rtl');
+for (const line of ['2026-12-01 — 2026-12-30', '07:00–15:00', 'EMP-0017', '1 of 4']) check(`left to right: ${line}`, font.direction(line) === 'ltr');
+
 const pdf = (count) => buildReportPdf({ type: 'daily', columns, rows: Array(count).fill(row), meta: {} }).toString('latin1');
 const pages = (text) => (text.match(/\/Type\s*\/Page\b/g) || []).length;
 check('taller rows move on to new pages', pages(pdf(60)) > pages(pdf(5)), [pages(pdf(5)), pages(pdf(60))]);

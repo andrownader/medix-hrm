@@ -133,7 +133,13 @@ async function main() {
     );
 
     // A brand-new account, created the way the accounts page creates one.
-    const created = await owner.post('/api/users', { username: 'new.employee', role: 'employee' });
+    const alone = await owner.post('/api/users', { username: 'new.employee', role: 'employee' });
+    check('an employee account needs an employee', alone.status === 400, alone.body);
+    const file = await owner.post('/api/employees', {
+      first_name_ar: 'حساب', last_name_ar: 'جديد', first_name_en: 'New', last_name_en: 'Account',
+      department_id: 1, branch_id: 1, hire_date: '2026-12-01', create_user: false,
+    });
+    const created = await owner.post('/api/users', { username: 'new.employee', role: 'employee', employee_id: file.body.id });
     check('a new employee account is created', created.status === 200, created.body);
     check(
       'and it starts with the five pages',

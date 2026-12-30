@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { can } from './auth.js';
 import { config } from './config.js';
 import { badRequest } from './http.js';
 
@@ -66,13 +67,12 @@ export function removeDocumentFile(relativePath) {
 }
 
 /**
- * Two kinds of document are personal in a way the others are not: a national ID
- * scan and a medical report. The owner's rule: HR and himself may download them,
- * and the employee his own. Contracts, certificates and insurance are unchanged.
+ * Papers belong to the person, HR, the owner and the system manager. A manager's
+ * card of his own team has none of them. Two kinds are marked on the screen as
+ * restricted: a national ID scan and a medical report. A contract says the pay, so
+ * the finance manager opens that one and nothing else.
  */
 export const RESTRICTED_TYPES = ['national_id', 'medical'];
-
-const RESTRICTED_VIEWER_ROLES = ['hr_manager', 'super_admin'];
 
 export function isRestrictedType(docType) {
   return RESTRICTED_TYPES.includes(String(docType || ''));
@@ -80,10 +80,10 @@ export function isRestrictedType(docType) {
 
 /** Whether this viewer may download this document. */
 export function canDownloadDocument(user, doc, employeeId) {
-  if (!isRestrictedType(doc?.doc_type ?? doc?.docType)) return true;
   if (!user) return false;
   if (user.employeeId != null && Number(user.employeeId) === Number(employeeId)) return true;
-  return RESTRICTED_VIEWER_ROLES.includes(user.role);
+  if (can(user, 'employees.view_personal')) return true;
+  return String(doc?.doc_type ?? doc?.docType) === 'contract' && can(user, 'employees.view_sensitive');
 }
 
 export function shapeDocument(row) {

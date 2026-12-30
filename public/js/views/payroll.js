@@ -1,8 +1,12 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob, employeePicker, tabbed } from '../ui.js';
+import { h, icon, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, toast, modal, confirmDialog, printLetterhead, printFootline, saveBlob, employeePicker, tabbed } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
+
+/** Where a month stands, in one badge: with finance, with the owner, or approved. */
+const turnBadge = (run) =>
+  run.turn === 'done' ? statusBadge(run.status) : toneBadge(t(`pay.turn.${run.turn}`), run.turn === 'owner' ? 'blue' : 'orange');
 
 /**
  * Payroll runs.
@@ -61,12 +65,12 @@ export async function renderPayroll(ctx) {
     title: t('pay.title'),
     sub: t('pay.sub'),
     flush: true,
-    actions: [h('button', { class: 'btn primary sm', onclick: () => openRunForm() }, t('pay.newRun'))],
+    actions: data.can.prepare ? [h('button', { class: 'btn primary sm', onclick: () => openRunForm() }, t('pay.newRun'))] : null,
     body: table({
       columns: [
         { label: t('pay.period'), render: (row) => `${row.periodYear}-${String(row.periodMonth).padStart(2, '0')}` },
         { label: t('pay.employees'), align: 'end', render: (row) => i18n.fmtNumber(row.lines) },
-        { label: t('common.status'), render: (row) => statusBadge(row.status === 'draft' ? 'pending' : row.status) },
+        { label: t('common.status'), render: turnBadge },
         { label: t('pay.formula'), render: (row) => (row.formulaConfirmed ? t('pay.formulaReady') : t('pay.formulaWaiting')) },
         {
           label: '',
@@ -79,7 +83,7 @@ export async function renderPayroll(ctx) {
         },
       ],
       rows: data.items || [],
-      empty: emptyState(t('pay.empty'), t('pay.newRun')),
+      empty: emptyState(t('pay.empty'), data.can.prepare ? t('pay.newRunHint') : t('pay.emptyOwner')),
       search: t('common.searchByName')
     }),
   });
@@ -94,7 +98,7 @@ export async function renderPayroll(ctx) {
     const now = new Date();
     const year = input({ type: 'number', value: now.getFullYear(), style: { maxWidth: '110px' } });
     const month = input({ type: 'number', min: 1, max: 12, value: now.getMonth() + 1, style: { maxWidth: '90px' } });
-    const people = await api.employees({ pageSize: '200' }).catch(() => ({ items: [] }));
+    const people = data.can.prepare ? await api.employees({ pageSize: '200' }).catch(() => ({ items: [] })) : { items: [] };
     // Searching by name or code: the lab has fifty people and a plain dropdown
     // made the owner scroll to find one.
     const employee = employeePicker({
@@ -109,7 +113,7 @@ export async function renderPayroll(ctx) {
     const rowsBox = h('div', { class: 'grid', style: { gap: '6px' } });
 
     async function reload() {
-      const data = await api.payrollIncentives(Number(year.value), Number(month.value)).catch(() => ({ items: [] }));
+      const bonuses = await api.payrollIncentives(Number(year.value), Number(month.value)).catch(() => ({ items: [] }));
       async function remove(item) {
         const sure = await confirmDialog({
           title: t('pay.deleteIncentive'),
@@ -139,19 +143,19 @@ export async function renderPayroll(ctx) {
               render: (item) =>
                 item.frozen
                   ? statusBadge('approved')
-                  : h('button', { class: 'btn ghost sm', onclick: () => remove(item) }, t('common.delete')),
+                  : data.can.prepare && h('button', { class: 'btn ghost sm', onclick: () => remove(item) }, t('common.delete')),
             },
           ],
-          rows: data.items,
+          rows: bonuses.items,
           empty: h('div', { class: 'hint' }, t('pay.noIncentives')),
         }),
       );
     }
 
-    box.replaceChildren(
-      h('div', { class: 'hint' }, t('pay.incentivesHint')),
+    box.replaceChildren(...[
+      h('div', { class: 'hint' }, data.can.prepare ? t('pay.incentivesHint') : t('pay.bonusReadOnly')),
       h('div', { class: 'btn-row' }, h('div', { style: { width: '120px' } }, year), h('div', { style: { width: '100px' } }, month)),
-      h('div', { class: 'grid', style: { gap: '8px', marginBlockStart: '8px' } },
+      data.can.prepare && h('div', { class: 'grid', style: { gap: '8px', marginBlockStart: '8px' } },
         employee.wrap, amount, reason,
         h(
           'button',
@@ -178,8 +182,8 @@ export async function renderPayroll(ctx) {
           t('pay.addIncentive'),
         ),
       ),
-          rowsBox,
-    );
+      rowsBox,
+    ].filter(Boolean));
     year.addEventListener('change', reload);
     month.addEventListener('change', reload);
     await reload();
@@ -286,12 +290,21 @@ export async function renderPayrollRun(ctx) {
 
   const lines_have_hourly = (data.lines || []).some((row) => row.payBasis === 'hourly');
 
-  const lines = table({
-    columns: [
+  const show = (value) => i18n.fmtNumber(Number(value || 0), Number.isInteger(Number(value || 0)) ? 0 : 2);
+  const takes = (value) => (Number(value || 0) ? `−\u00A0${show(value)}` : '—');
+  /** An amount one of the four rules came to, with how it was worked out on hover. */
+  const ruleCell = (row, key, value, text) => {
+    if (!Number(value || 0)) return '—';
+    const how = (row.ruleRows?.[key] || []).map((part) => (i18n.lang === 'ar' ? part.reasonAr : part.reasonEn)).join('\n');
+    return h('span', { class: 'nowrap', title: how }, text);
+  };
+  const anyLine = (key) => rowsForTotals.some((row) => Number(row[key] || 0) > 0);
+
+  const columns = [
       // Pinned so the row's name and code stay visible while the wide sheet
       // scrolls sideways to الصافي.
       { label: t('common.code'), sticky: true, render: (row) => row.employeeCode },
-      { label: t('common.employee'), sticky: true, render: (row) => i18n.pick(row, 'name') },
+      { label: t('common.employee'), sticky: true, render: (row) => i18n.pick(row, 'name'), total: advanceTotal ? t('pay.netTotal', 'إجمالي الصافي') : t('pay.treasuryTotal') },
       { label: t('pay.basis'), render: (row) => t(`pay.basis.${row.payBasis || 'per_shift'}`) },
       {
         label: t('pay.rate'),
@@ -318,11 +331,26 @@ export async function renderPayrollRun(ctx) {
           ]
         : []),
       // «مدفوعة» is the count that prices the gross: worked days plus paid leave.
-      { label: t('pay.paidShiftsSplit'), align: 'end', render: (row) => i18n.fmtNumber(row.paidShifts) },
-      { label: t('pay.scheduled'), align: 'end', render: (row) => i18n.fmtNumber(row.scheduledShifts) },
-      { label: t('pay.worked'), align: 'end', render: (row) => i18n.fmtNumber(row.workedShifts) },
-      { label: t('pay.leave'), align: 'end', render: (row) => i18n.fmtNumber(row.leaveShifts) },
-      { label: t('pay.absent'), align: 'end', render: (row) => i18n.fmtNumber(row.absentShifts) },
+      { label: t('pay.paidShiftsSplit'), align: 'end', render: (row) => i18n.fmtNumber(row.paidShifts), total: i18n.fmtNumber(totals.paidShifts) },
+      { label: t('pay.scheduled'), align: 'end', render: (row) => i18n.fmtNumber(row.scheduledShifts), total: i18n.fmtNumber(totals.scheduledShifts) },
+      { label: t('pay.worked'), align: 'end', render: (row) => i18n.fmtNumber(row.workedShifts), total: i18n.fmtNumber(totals.workedShifts) },
+      { label: t('pay.leave'), align: 'end', render: (row) => i18n.fmtNumber(row.leaveShifts), total: i18n.fmtNumber(totals.leaveShifts) },
+      // Approved leave charged to pay: not in «إجازة», because that one is paid.
+      ...(anyLine('unpaidLeaveDays')
+        ? [
+            {
+              label: t('pay.unpaidLeave'),
+              align: 'end',
+              render: (row) =>
+                row.unpaidLeaveDays
+                  ? h('span', { class: 'nowrap', title: t('pay.unpaidLeaveWhy') },
+                      `${i18n.fmtNumber(row.unpaidLeaveDays)} ${t('pay.unpaidLeaveDays')}${row.unpaidLeaveAmount ? ` · ${takes(row.unpaidLeaveAmount)}` : ''}`)
+                  : '—',
+              total: i18n.fmtNumber(sum('unpaidLeaveDays')),
+            },
+          ]
+        : []),
+      { label: t('pay.absent'), align: 'end', render: (row) => i18n.fmtNumber(row.absentShifts), total: i18n.fmtNumber(totals.absentShifts) },
       // No amount column at all while the formula is open.
       ...(data.formulaConfirmed
         ? [
@@ -333,67 +361,50 @@ export async function renderPayrollRun(ctx) {
               label: t('pay.gross'),
               align: 'end',
               render: (row) => i18n.fmtNumber(row.grossAmount ?? 0),
+              total: money(sum('grossAmount')),
             },
-            // Absence is charged at three times the shift price; show the money
-            // next to the day count so the net can be added up by eye.
+            // What each rule came to, next to its count: the net adds up by eye.
             {
               label: t('pay.absenceDeduction'),
               align: 'end',
-              render: (row) => {
-                const amount = Number(row.breakdown?.absenceDeduction || 0);
-                if (!amount) return '—';
-                const days = Number(row.absentShifts || 0);
-                return h(
-                  'span',
-                  { style: { whiteSpace: 'nowrap' }, title: days ? `${i18n.fmtNumber(days)} ${t('pay.absent')} × 3` : '' },
-                  `−\u00A0${i18n.fmtNumber(amount)}`,
-                );
-              },
+              render: (row) => ruleCell(row, 'absence', row.breakdown?.absenceDeduction, takes(row.breakdown?.absenceDeduction)),
+              total: totals.absence ? takes(totals.absence) : '—',
             },
-            // What the month added for overtime and took for lateness, so the
-            // net on this line can be reconciled by hand.
             {
               label: t('pay.overtime'),
               align: 'end',
-              render: (row) => {
-                const amount = Number(row.overtimeAmount || 0);
-                if (!amount) return '—';
-                const hours = Number(row.overtimeHours || 0);
-                return h(
-                  'span',
-                  { style: { whiteSpace: 'nowrap' }, title: hours ? `${i18n.fmtNumber(hours)} ${t('common.hours')}` : '' },
-                  i18n.fmtNumber(amount),
-                );
-              },
+              render: (row) => ruleCell(row, 'overtime', row.overtimeAmount, show(row.overtimeAmount)),
+              total: totals.overtime ? money(totals.overtime) : '—',
             },
             {
               label: t('pay.lateness'),
               align: 'end',
-              render: (row) => {
-                const amount = Number(row.latenessAmount || 0);
-                if (!amount) return '—';
-                const hours = Number(row.lateHours || 0);
-                return h(
-                  'span',
-                  { style: { whiteSpace: 'nowrap' }, title: hours ? `${i18n.fmtNumber(hours)} ${t('common.hours')}` : '' },
-                  `−\u00A0${i18n.fmtNumber(amount)}`,
-                );
-              },
+              render: (row) => ruleCell(row, 'late', row.latenessAmount, takes(row.latenessAmount)),
+              total: totals.lateness ? takes(totals.lateness) : '—',
+            },
+            {
+              label: t('pay.earlyDeduction'),
+              align: 'end',
+              render: (row) => ruleCell(row, 'early', row.earlyAmount, takes(row.earlyAmount)),
+              total: sum('earlyAmount') ? takes(sum('earlyAmount')) : '—',
             },
             {
               label: t('pay.incentives'),
               align: 'end',
               render: (row) => (row.incentiveAmount == null ? '—' : i18n.fmtNumber(row.incentiveAmount)),
+              total: totals.incentives ? money(totals.incentives) : '—',
             },
             {
               label: t('pay.insurance'),
               align: 'end',
               render: (row) => (row.insuranceAmount == null ? '—' : i18n.fmtNumber(row.insuranceAmount)),
+              total: totals.insurance ? money(totals.insurance) : '—',
             },
             {
               label: t('pay.loanDeduction'),
               align: 'end',
               render: (row) => (row.loanAmount ? i18n.fmtNumber(row.loanAmount) : '—'),
+              total: totals.loan ? money(totals.loan) : '—',
             },
             // Deductions a manager raised and the owner approved for this month.
             {
@@ -405,6 +416,7 @@ export async function renderPayrollRun(ctx) {
                 const reasons = (row.deductionItems || []).map((item) => item.reasonAr).filter(Boolean);
                 return h('span', { title: reasons.join(' · ') }, i18n.fmtNumber(total));
               },
+              total: totals.approved ? money(totals.approved) : '—',
             },
             {
               label: t('pay.net'),
@@ -423,11 +435,13 @@ export async function renderPayrollRun(ctx) {
                 if (Number(row.latenessAmount || 0)) parts.push(`− ${t('pay.lateness')} ${money(row.latenessAmount)}`);
                 if (Number(breakdown.earlyDepartureDeduction || 0))
                   parts.push(`− ${t('att.early')} ${money(breakdown.earlyDepartureDeduction)}`);
+                if (Number(row.unpaidLeaveAmount || 0)) parts.push(`− ${t('pay.unpaidLeave')} ${money(row.unpaidLeaveAmount)}`);
                 if (Number(row.insuranceAmount || 0)) parts.push(`− ${t('pay.insurance')} ${money(row.insuranceAmount)}`);
                 if (Number(row.loanAmount || 0)) parts.push(`− ${t('pay.loanDeduction')} ${money(row.loanAmount)}`);
                 if (Number(row.deductionAmount || 0)) parts.push(`− ${t('pay.managerDeduction')} ${money(row.deductionAmount)}`);
                 return h('span', { title: parts.join(' · ') }, i18n.fmtNumber(row.netAmount));
               },
+              total: money(totals.net),
             },
           ]
         : []),
@@ -444,8 +458,8 @@ export async function renderPayrollRun(ctx) {
             : '',
       },
       // One employee's sheet, on its own: for the person who asks for his paper
-      // again. Only the accounts the owner named get this column.
-      ...(data.canPrintPayslips && ['approved', 'paid'].includes(run.status)
+      // again, for whoever may print payroll.
+      ...(data.can.print && ['approved', 'paid'].includes(run.status)
         ? [
             {
               label: '',
@@ -471,36 +485,17 @@ export async function renderPayrollRun(ctx) {
             },
           ]
         : []),
-    ],
+  ];
+
+  const lines = table({
+    columns,
     rows: data.lines || [],
     empty: emptyState(t('common.noData'), ''),
     // The same sums a treasury hand-off needs, and what repeats at the foot of
     // every printed page.
-    footer: data.formulaConfirmed
-      ? [
-          '',
-          advanceTotal ? t('pay.netTotal', 'إجمالي الصافي') : t('pay.treasuryTotal'),
-          '',
-          '',
-          i18n.fmtNumber(totals.paidShifts),
-          i18n.fmtNumber(totals.scheduledShifts),
-          i18n.fmtNumber(totals.workedShifts),
-          i18n.fmtNumber(totals.leaveShifts),
-          i18n.fmtNumber(totals.absentShifts),
-          totals.absence ? `−\u00A0${money(totals.absence)}` : '—',
-          totals.overtime ? money(totals.overtime) : '—',
-          totals.lateness ? `−\u00A0${money(totals.lateness)}` : '—',
-          totals.incentives ? money(totals.incentives) : '—',
-          totals.insurance ? money(totals.insurance) : '—',
-          totals.loan ? money(totals.loan) : '—',
-          totals.approved ? money(totals.approved) : '—',
-          money(totals.net),
-          '',
-          '',
-        ]
-      : undefined,
-      search: t('common.searchByName')
-    });
+    footer: data.formulaConfirmed ? columns.map((column) => column.total ?? '') : undefined,
+    search: t('common.searchByName'),
+  });
 
   // The run cannot be approved while a line has no price: say it here, in the
   // same words the server would refuse with.
@@ -528,7 +523,7 @@ export async function renderPayrollRun(ctx) {
               {},
               line.monthlyNoSalary
                 ? `${line.employeeCode} ${line.nameAr} — ${t('pay.blockedMonthly', 'شهري بدون راتب شهري ولا سعر للشفت المسند')}`
-                : `${line.employeeCode} ${line.nameAr} — ${t('pay.blockedShift', 'شفت')} ${(line.shiftNames || []).join(' · ') || '—'}${
+                : `${line.employeeCode} ${line.nameAr} — ${(line.shiftNames || []).join(' · ') || t('pay.blockedShift', 'شفت')}${
                     line.days ? ` — ${line.days} ${t('common.days', 'يوم')}` : ''
                   }`,
             ),
@@ -536,6 +531,37 @@ export async function renderPayrollRun(ctx) {
         ),
       )
     : null;
+
+  const saved = rowsForTotals.find((row) => row.breakdown?.rules)?.breakdown.rules;
+  const rulesUsed = saved
+    ? Object.entries(saved).map(([key, values]) =>
+        `${t(`pay.rule.${key}`)} ${values.map((item) => `× ${item.value}${item.since ? ` ${t('pay.rule.from')} ${i18n.fmtDate(item.since)}` : ''}`).join(` ${t('pay.rule.then')} `)}`)
+    : null;
+  const mineToSend = data.can.prepare && run.turn === 'finance';
+  const mineToApprove = data.can.approve && run.status === 'draft' && (run.turn === 'owner' || data.can.prepare);
+  const sentOn = i18n.fmtDate(run.submittedAt);
+  const turn = {
+    finance: mineToSend
+      ? ['pay.turn.financeMine', t('pay.turn.financeMineHint')]
+      : ['pay.turn.financeOther', t('pay.turn.financeOtherHint')],
+    owner: mineToApprove
+      ? ['pay.turn.ownerMine', t('pay.turn.ownerMineHint').replace('{date}', sentOn)]
+      : ['pay.turn.ownerOther', t('pay.turn.ownerOtherHint').replace('{date}', sentOn)],
+    done: [
+      'pay.turn.done',
+      run.approvedByAr
+        ? t('pay.turn.doneBy')
+            .replace('{name}', run.standIn ? `${i18n.pick(run, 'approvedBy')} (${t('pay.turn.standIn')})` : i18n.pick(run, 'approvedBy'))
+            .replace('{date}', i18n.fmtDate(run.approvedAt))
+        : '',
+    ],
+  }[run.turn];
+  const turnNote = h(
+    'div',
+    { class: `card card-pad turn-note no-print ${run.turn === 'done' ? 'done' : (run.turn === 'finance' ? mineToSend : mineToApprove) ? 'mine' : ''}`.trim(), role: 'status' },
+    icon(run.turn === 'done' ? 'check' : 'clock', { size: 20 }),
+    h('div', {}, h('b', {}, t(turn[0])), turn[1] ? h('span', { class: 'hint' }, turn[1]) : null),
+  );
 
   // The paper version: the shared letterhead carries the two logos, the month,
   // and who printed it; the footline carries the treasury total.
@@ -565,11 +591,38 @@ export async function renderPayrollRun(ctx) {
       actions: h(
         'div',
         { class: 'btn-row' },
-        run.status === 'draft' && ctx.user.role === 'super_admin'
+        mineToSend
           ? h(
               'button',
               {
                 class: 'btn primary sm',
+                disabled: blocked,
+                title: blocked ? t('pay.blockedApprove', 'مينفعش يتعمد وفيه شفت من غير سعر') : '',
+                onclick: async () => {
+                  const ok = await confirmDialog({
+                    title: t('pay.submit'),
+                    text: t('pay.submitConfirm'),
+                    confirmLabel: t('pay.submit'),
+                    cancelLabel: t('common.back'),
+                  });
+                  if (!ok) return;
+                  try {
+                    await api.post(`/api/payroll/runs/${run.id}/submit`);
+                    toast(t('pay.submitted'), 'success');
+                    ctx.refresh();
+                  } catch (error) {
+                    toast(error.message || t('err.generic'), 'error', 5000);
+                  }
+                },
+              },
+              t('pay.submit'),
+            )
+          : null,
+        mineToApprove
+          ? h(
+              'button',
+              {
+                class: `btn ${mineToSend ? 'ghost' : 'primary'} sm`,
                 disabled: blocked,
                 title: blocked ? t('pay.blockedApprove', 'مينفعش يتعمد وفيه شفت من غير سعر') : '',
                 onclick: async () => {
@@ -583,7 +636,7 @@ export async function renderPayrollRun(ctx) {
                   try {
                     await api.approvePayrollRun(run.id);
                     toast(t('pay.runApproved'), 'success');
-                    ctx.navigate('#/payroll');
+                    ctx.refresh();
                   } catch (error) {
                     toast(error.message || t('err.generic'), 'error', 5000);
                   }
@@ -592,7 +645,7 @@ export async function renderPayrollRun(ctx) {
               t('pay.approveRun'),
             )
           : null,
-        data.canPrintPayslips && ['approved', 'paid'].includes(run.status)
+        data.can.print && ['approved', 'paid'].includes(run.status)
           ? h(
               'button',
               {
@@ -612,7 +665,7 @@ export async function renderPayrollRun(ctx) {
               t('pay.monthPayslipsPdf'),
             )
           : null,
-        ['approved', 'paid'].includes(run.status)
+        data.can.print && ['approved', 'paid'].includes(run.status)
           ? h(
               'button',
               {
@@ -666,7 +719,7 @@ export async function renderPayrollRun(ctx) {
               t('pay.bankFile', 'ملف تحويل المرتبات'),
             )
           : null,
-        ['approved', 'paid'].includes(run.status)
+        data.can.print && ['approved', 'paid'].includes(run.status)
           ? h(
               'a',
               {
@@ -678,7 +731,7 @@ export async function renderPayrollRun(ctx) {
               t('pay.bankCsv', 'CSV للخزينة'),
             )
           : null,
-        run.status === 'draft'
+        data.can.prepare && run.status === 'draft'
           ? h(
               'button',
               {
@@ -706,7 +759,7 @@ export async function renderPayrollRun(ctx) {
               t('pay.recompute', 'احسب تاني'),
             )
           : null,
-        run.status === 'draft'
+        data.can.prepare && run.status === 'draft'
           ? h(
               'button',
               {
@@ -732,9 +785,14 @@ export async function renderPayrollRun(ctx) {
               t('pay.deleteRun'),
             )
           : null,
+        data.can.print
+          ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => window.print() }, icon('printer', { size: 15 }), t('pay.printSheet'))
+          : null,
         h('button', { class: 'btn ghost sm', onclick: () => ctx.navigate('#/payroll') }, t('common.back')),
       ),
     }),
+    turnNote,
+    gapBanner,
     h(
       'div',
       { style: { marginBlockEnd: '16px' } },
@@ -742,7 +800,11 @@ export async function renderPayrollRun(ctx) {
         title: t('pay.formula'),
         sub: run.formulaConfirmed ? t('pay.formulaReady') : t('pay.formulaWaiting'),
         body: run.formulaConfirmed
-          ? [h('div', { class: 'hint' }, t(`pay.formulaVersion.${run.formulaVersion}`, run.formulaVersion))]
+          ? [
+              h('div', { class: 'hint' }, t(`pay.formulaVersion.${run.formulaVersion}`, run.formulaVersion)),
+              // The numbers this month was priced with, and the day one changed.
+              rulesUsed ? h('div', { class: 'chip-row', style: { marginBlockStart: '8px' } }, rulesUsed.map((text) => h('span', { class: 'chip' }, text))) : null,
+            ]
           : [
               h(
                 'ul',

@@ -80,8 +80,10 @@ npm run cloud:dev      # Cloudflare version, running locally
 npm test               # every test, side by side
 ```
 
-`npm run dev` fills an empty local database with made-up employees. Its demo sign-ins are shown
-on the sign-in screen and exist only there.
+`npm run demo` fills an empty local database with a made-up lab: every department, shift and office,
+and a sign-in for each kind of person, the same as a copy made for trying. `npm run dev` fills it with
+the plain made-up employees the automated tests count on. The demo
+sign-ins of either one are shown on the sign-in screen and exist only there.
 
 After changing the database structure, run `npm run cloud:schema`; a test fails if you forget.
 

@@ -1,7 +1,8 @@
 import { all, get, run, getSetting, setSetting, transaction } from './db.js';
 import { hashPassword } from './auth.js';
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS } from './permissions.js';
-import { LEAVE_APPROVAL_CHAIN, LEAVE_TYPES } from './leave-types.js';
+import { DEFAULT_APPROVAL_FLAGS, DEFAULT_CHAINS, chainJson } from './defaults.js';
+import { LEAVE_TYPES } from './leave-types.js';
 
 /**
  * Installation state and reference data.
@@ -54,7 +55,7 @@ export function ensureReferenceData(db) {
 
     const defaults = {
       'attendance.approval_mode': 'exceptions',
-      'attendance.approval_flags': ['late', 'early_departure', 'out_of_geofence', 'overtime'],
+      'attendance.approval_flags': DEFAULT_APPROVAL_FLAGS,
       'attendance.methods': ['gps', 'qr', 'wifi', 'web', 'fingerprint'],
       'attendance.gps_required': false,
       'attendance.geofence_enforcement': 'flag',
@@ -161,15 +162,11 @@ export function createInitialInstall(db, input) {
       );
     }
 
-    for (const [type, levels] of [
-      ['attendance', [{ level: 1, role: 'department_manager' }]],
-      ['leave', LEAVE_APPROVAL_CHAIN],
-      ['permission', [{ level: 1, role: 'department_manager' }, { level: 2, role: 'hr_manager' }]],
-    ]) {
+    for (const [type, roles] of Object.entries(DEFAULT_CHAINS)) {
       run(db, 'INSERT INTO approval_policies (company_id, request_type, levels_json) VALUES (?, ?, ?)', [
         companyId,
         type,
-        JSON.stringify(levels),
+        chainJson(roles),
       ]);
     }
 
@@ -229,6 +226,7 @@ export function createInitialInstall(db, input) {
       [companyId, userId, String(companyId), JSON.stringify({ email: input.email, companyAr: input.nameAr })],
     );
 
+    run(db, "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('update.2026-12-30', ?)", [new Date().toISOString()]);
     setSetting(db, 'install.demo', false);
     setSetting(db, 'install.created_at', new Date().toISOString());
 

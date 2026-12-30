@@ -159,6 +159,8 @@ async function main() {
       { scope: colleagueDash.body.scope, pending: colleagueDash.body.pendingApprovals },
     );
     const inboxId = colleagueInbox.body.items[0]?.id;
+    check('his home page lists the request that waits on him',
+      colleagueDash.body.waitingForMe.map((row) => row.id).join() === colleagueInbox.body.items.map((row) => row.id).join(), colleagueDash.body.waitingForMe);
 
     console.log('\n\x1b[1mIt follows the chain\x1b[0m');
     const manager = await signIn('manager@smarthrm.local', 'Manager@12345');
@@ -170,8 +172,12 @@ async function main() {
     const decided = await colleague.client.post(`/api/approvals/${inboxId}/decide`, { decision: 'approve' });
     check('the substitute approves his step', decided.status === 200, decided.body);
 
-    // The seeded leave chain is substitute then owner, so the request lands on the
-    // owner next. The point of the check is that the count follows the step.
+    // Substitute, manager, owner: the count follows the step.
+    const managerAfter = await manager.client.get('/api/dashboard');
+    check('the manager has it next', Number(managerAfter.body.kpis.pendingApprovals) === 1
+      && managerAfter.body.pendingApprovals.some((row) => row.id === inboxId), managerAfter.body.kpis);
+    const signed = await manager.client.post(`/api/approvals/${inboxId}/decide`, { decision: 'approve' });
+    check('the manager approves his step', signed.status === 200, signed.body);
     const ownerAfter = await owner.client.get('/api/dashboard');
     const ownerInboxAfter = await owner.client.get('/api/approvals/inbox');
     check(
@@ -189,9 +195,8 @@ async function main() {
       (ownerAfter.body.pendingApprovals || []).some((row) => row.id === inboxId),
       { id: inboxId, list: (ownerAfter.body.pendingApprovals || []).map((row) => row.id) },
     );
-    const managerAfter = await manager.client.get('/api/dashboard');
-    check('the manager still has nothing, because the chain never reaches him',
-      Number(managerAfter.body.kpis.pendingApprovals) === 0, managerAfter.body.kpis);
+    const managerDone = await manager.client.get('/api/dashboard');
+    check('and the manager has nothing left', Number(managerDone.body.kpis.pendingApprovals) === 0, managerDone.body.kpis);
 
     console.log('\n\x1b[1mThe notification cards have words in them\x1b[0m');
     const notifications = await owner.client.get('/api/notifications');

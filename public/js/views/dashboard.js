@@ -16,6 +16,7 @@ import {
   confirmDialog,
 } from '../ui.js';
 import { can, canOpenPage } from '../app.js';
+import { askRefusal, stepsButton, turnText } from '../request-steps.js';
 import { punchPanel } from './attendance.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
@@ -169,6 +170,52 @@ function dayPanel(data) {
   );
 }
 
+/* --------------------------- waiting for the reader ----------------------- */
+
+async function decide(ctx, item, decision) {
+  let comment = null;
+  if (decision === 'reject') {
+    comment = await askRefusal(i18n.pick(item, 'title'));
+    if (!comment) return;
+  } else if (item.request_type === 'loan') {
+    // Money is asked about once; the rest is one tap.
+    const sure = await confirmDialog({ title: t('appr.approveConfirm'), text: i18n.pick(item, 'title'), confirmLabel: t('common.approve') });
+    if (!sure) return;
+  }
+  try {
+    await api.decide(item.id, { decision, comment });
+    toast(t('appr.decided'), 'success');
+    ctx.refresh();
+  } catch (error) {
+    toast(error.message, 'error', 5000);
+  }
+}
+
+/** The requests that wait on the reader, signed from the home page. */
+function waitingRows(ctx, items) {
+  // Without the approvals page the details open from the list itself.
+  const open = (item) => ctx.navigate(canOpenPage('approvals') ? `#/approvals/${item.id}` : '#/approvals');
+  return items.map((item) =>
+    h(
+      'div',
+      { class: 'approval-item' },
+      avatar(i18n.pick(item.requester, 'name')),
+      h(
+        'button',
+        { class: 'body link-body', type: 'button', onclick: () => open(item) },
+        h('div', { class: 'title' }, i18n.pick(item.requester, 'name')),
+        h('div', { class: 'meta' }, i18n.pick(item, 'title')),
+      ),
+      h(
+        'div',
+        { class: 'btn-row item-actions' },
+        h('button', { class: 'btn sm ghost', onclick: () => decide(ctx, item, 'reject') }, t('common.reject')),
+        h('button', { class: 'btn sm primary', onclick: () => decide(ctx, item, 'approve') }, t('common.approve')),
+      ),
+    ),
+  );
+}
+
 /* ----------------------------- the month's pay ---------------------------- */
 
 /** Where the month stands, read from its sheet: nothing here is worked out. */
@@ -250,26 +297,6 @@ async function adminDashboard(ctx, data) {
     ),
   });
 
-  async function decide(item, decision) {
-    // Money and refusals are asked about once; the rest is one tap.
-    if (decision === 'reject' || item.request_type === 'loan') {
-      const sure = await confirmDialog({
-        title: t(decision === 'approve' ? 'appr.approveConfirm' : 'appr.rejectConfirm'),
-        text: i18n.pick(item, 'title'),
-        confirmLabel: t(decision === 'approve' ? 'common.approve' : 'common.reject'),
-        danger: decision === 'reject',
-      });
-      if (!sure) return;
-    }
-    try {
-      await api.decide(item.id, { decision, comment: null });
-      toast(t('appr.decided'), 'success');
-      ctx.refresh();
-    } catch (error) {
-      toast(error.message, 'error', 5000);
-    }
-  }
-
   const pendingCard = card({
     title: t('dash.waitingTitle'),
     sub:
@@ -279,29 +306,7 @@ async function adminDashboard(ctx, data) {
     flush: true,
     actions: h('button', { class: 'btn sm soft', onclick: () => ctx.navigate('#/approvals') }, t('common.all')),
     body: data.pendingApprovals.length
-      ? data.pendingApprovals.map((item) =>
-          h(
-            'div',
-            { class: 'approval-item' },
-            avatar(i18n.pick(item.requester || item, 'name')),
-            h(
-              'button',
-              { class: 'body link-body', type: 'button', onclick: () => ctx.navigate(`#/approvals/${item.id}`) },
-              h('div', { class: 'title' }, i18n.pick(item.requester || {}, 'name')),
-              h('div', { class: 'meta' }, i18n.pick(item, 'title')),
-            ),
-            h(
-              'div',
-              { class: 'btn-row item-actions' },
-              item.canDecide
-                ? [
-                    h('button', { class: 'btn sm ghost', onclick: () => decide(item, 'reject') }, t('common.reject')),
-                    h('button', { class: 'btn sm primary', onclick: () => decide(item, 'approve') }, t('common.approve')),
-                  ]
-                : h('button', { class: 'btn sm ghost', onclick: () => ctx.navigate(`#/approvals/${item.id}`) }, t('common.view')),
-            ),
-          ),
-        )
+      ? waitingRows(ctx, data.pendingApprovals)
       : emptyState(t('dash.noPending'), '', 'checkCircle'),
   });
 
@@ -430,6 +435,24 @@ async function employeeDashboard(ctx, data) {
       })
     : null;
 
+  const waitingCard = data.waitingForMe?.length
+    ? card({ title: t('home.waiting'), flush: true, body: waitingRows(ctx, data.waitingForMe) })
+    : null;
+  const roadCard = data.myRequests?.length
+    ? card({
+        title: t('home.myRequests'),
+        flush: true,
+        body: data.myRequests.map((item) =>
+          h(
+            'div',
+            { class: 'approval-item' },
+            h('div', { class: 'body' }, h('div', { class: 'title' }, i18n.pick(item, 'title')), h('div', { class: 'meta' }, turnText(item.turn))),
+            stepsButton(item.id),
+          ),
+        ),
+      })
+    : null;
+
   const balances = card({
     title: t('dash.myBalance'),
     body: data.balances.length
@@ -507,6 +530,7 @@ async function employeeDashboard(ctx, data) {
       today ? punchPanel(ctx, today) : null,
       h('div', { class: 'grid' }, monthCard(data, history?.rows || []), askCard),
     ),
+    waitingCard || roadCard ? h('div', { class: `grid${waitingCard && roadCard ? ' cols-2' : ''}` }, waitingCard, roadCard) : null,
     h('div', { class: 'grid cols-2' }, balances, deductionsCard),
     recent,
   );

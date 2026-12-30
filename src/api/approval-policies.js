@@ -1,32 +1,33 @@
 /**
- * The approval chains, read and written by the owner.
- *
- * Reading is open to the owner and HR (HR needs to know who approves what);
- * writing is the owner's alone. The last step is always the owner's and no
- * request can take it away.
+ * The approval chains, read by the owner, HR and the system manager, and changed by
+ * the system manager. What the customer signed is fixed (services/approval-policy.js):
+ * a change can only add signatures to an employee's chain or take them away again.
  */
 import { run } from '../db.js';
 import { badRequest, forbidden, notFound } from '../http.js';
-import { policyMatrix, savePolicy, CHAIN_REQUEST_TYPES } from '../services/approval-policy.js';
+import { CHAIN_REQUEST_TYPES, policyMatrix, savePolicy } from '../services/approval-policy.js';
+import { isSystemManager } from '../services/seats.js';
 
 const TYPES = new Set(CHAIN_REQUEST_TYPES.map((type) => type.key));
 
 export function registerApprovalPolicyRoutes(router) {
   router.get('/api/approval-policies', (ctx) => {
-    if (!['super_admin', 'hr_manager'].includes(ctx.user.role)) throw forbidden();
+    if (!['super_admin', 'owner', 'hr_manager'].includes(ctx.user.role)) throw forbidden();
     return policyMatrix(ctx.db, ctx.user.companyId);
   });
 
   router.put('/api/approval-policies/:requestType', async (ctx) => {
-    if (ctx.user.role !== 'super_admin') throw forbidden('Only the owner can change the approval chain');
+    if (!isSystemManager(ctx.user)) throw forbidden('سلاسل الموافقات بيغيرها مدير النظام بس');
     const requestType = String(ctx.params.requestType);
     if (!TYPES.has(requestType)) throw notFound('Unknown request type');
 
     const body = await ctx.body();
     if (!Array.isArray(body?.levels)) throw badRequest('levels must be a list of steps', { field: 'levels' });
-    const before = policyMatrix(ctx.db, ctx.user.companyId).requestTypes.find((type) => type.key === requestType);
-    const levels = savePolicy(ctx.db, ctx.user.companyId, requestType, body.levels);
-
+    const of = () => policyMatrix(ctx.db, ctx.user.companyId).requestTypes.find((type) => type.key === requestType);
+    const before = of();
+    savePolicy(ctx.db, ctx.user.companyId, requestType, body.levels);
+    const after = of();
+    const roles = (type) => type.levels.map((level) => level.role);
     run(
       ctx.db,
       `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, after_json, ip)
@@ -35,18 +36,11 @@ export function registerApprovalPolicyRoutes(router) {
         ctx.user.companyId,
         ctx.user.id,
         requestType,
-        JSON.stringify(before?.levels || []),
-        JSON.stringify(levels),
+        JSON.stringify(roles(before)),
+        JSON.stringify(roles(after)),
         ctx.ip,
       ],
     );
-
-    return {
-      requestType,
-      levels,
-      // Said plainly so the screen can show it: the owner step is added back if
-      // the saved list left it out.
-      ownerStepEnforced: levels[levels.length - 1]?.role === 'owner',
-    };
+    return { requestType, levels: after.levels, isCustom: after.isCustom };
   });
 }

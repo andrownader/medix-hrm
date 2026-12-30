@@ -26,7 +26,9 @@ import {
   clearSessionCookie,
   unauthorized,
 } from '../http.js';
-import { STEP_IS_MINE, canDecide, getApproval, stepIsMineParams } from '../services/approvals.js';
+import { getApproval, inboxFor, requestsFor, stepsOf } from '../services/approvals.js';
+import { IN_PEOPLE, scopeFor } from '../services/managers.js';
+import { auditFor } from '../services/audit-view.js';
 import { unreadCount } from '../services/notify.js';
 import { addDays, minutesOfDay, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
@@ -46,6 +48,9 @@ function shapeCompany(row) {
   };
 }
 
+/** Whose records an account may read; kept here for the modules that ask this one. */
+export { scopeFor };
+
 export function requirePerm(user, permission) {
   if (!can(user, permission)) throw forbidden();
 }
@@ -63,8 +68,9 @@ export function registerCoreRoutes(router) {
   router.get('/api/health', () => ({ ok: true, time: new Date().toISOString() }));
 
   /**
-   * Two ways in: an employee code with a PIN, or an email with a password.
-   * Both share the same failed-attempt counter and lockout window.
+   * The sign-in page sends one body for every role: `employee_code` holds a code
+   * or a username, `pin` a PIN or a password. The older `email` + `password`
+   * body still works. Both share the failed-attempt counter and lockout window.
    */
   router.post('/api/auth/login', async (ctx) => {
     const body = await ctx.body();
@@ -86,25 +92,26 @@ export function registerCoreRoutes(router) {
         [employeeCode],
       );
       const byCode = Boolean(user);
-      // The staff side takes what the person was handed: a code or a sign-in
-      // name, with a PIN or a password. The sheet HR prints has names and
-      // passwords, and most accounts never had a PIN.
+      // It takes what the person was handed: a code or a sign-in name, with a
+      // PIN or a password. The sheet HR prints has names and passwords, and most
+      // accounts never had a PIN.
       if (!user) {
         user = get(ctx.db, 'SELECT * FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)', [employeeCode, employeeCode]);
       }
-      if (!user) {
+      // Codes are easy to guess, so a code opens only a staff account with a
+      // password. Whoever manages others signs in with a name, as before.
+      const role = user && get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
+      const mayUsePassword = user?.password_hash && (!byCode || role === 'employee');
+      // Nothing here can open. Answered as for a name nobody has: a reason of its
+      // own would say that the code is a manager's.
+      if (!user?.pin_hash && !mayUsePassword) {
         verifyPin(pin, DUMMY_PASSWORD_HASH);
         throw unauthorized('Invalid email or password');
       }
-      // Codes are easy to guess, so a code opens only a staff account with a
-      // password. Whoever manages others signs in with a name, as before.
-      const role = get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
-      const mayUsePassword = user.password_hash && (!byCode || role === 'employee');
-      if (!user.pin_hash && !mayUsePassword) throw unauthorized('This employee has no PIN yet. Ask HR to issue one.');
       accepts = (stored) => (stored.pin_hash && verifyPin(pin, stored.pin_hash)) || (mayUsePassword && verifyPassword(secret, stored.password_hash));
     } else {
       if (!email || !password) throw badRequest('Email and password are required');
-      // A manager may sign in with a username such as "mr.taha", or with an email.
+      // A manager may sign in with a username such as "lab.manager", or with an email.
       user = get(
         ctx.db,
         'SELECT * FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?)',
@@ -302,15 +309,17 @@ export function registerCoreRoutes(router) {
     const tz = companyTimezone(ctx.db);
     const today = toDateString(new Date(), tz);
     const scope = scopeFor(ctx.db, ctx.user);
+    const teamFilter = scope.people ? `AND e.id ${IN_PEOPLE}` : '';
+    const team = scope.people ? [scope.people] : [];
 
     if (ctx.user.role === 'employee') return employeeDashboard(ctx, today);
 
     const params = [];
     let where = 'ar.work_date = ?';
     params.push(today);
-    if (scope.departmentIds) {
-      where += ` AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`;
-      params.push(...scope.departmentIds);
+    if (scope.people) {
+      where += ` AND e.id ${IN_PEOPLE}`;
+      params.push(scope.people);
     }
 
     const totals = get(
@@ -330,34 +339,17 @@ export function registerCoreRoutes(router) {
 
     const employeeCount = get(
       ctx.db,
-      scope.departmentIds
-        ? `SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation') AND department_id IN (${scope.departmentIds.map(() => '?').join(',')})`
+      scope.people
+        ? `SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation') AND id ${IN_PEOPLE}`
         : "SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation')",
-      scope.departmentIds || [],
+      team,
     );
 
-    // "Waiting for you" means the current step is actually yours: the same
-    // predicate the approvals inbox uses. Counting every pending request here
-    // made the dashboard say two were waiting while the inbox said none.
-    const mineParams = stepIsMineParams(ctx.user);
-
-    const pendingApprovals = get(
-      ctx.db,
-      `SELECT COUNT(*) AS c FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND ${STEP_IS_MINE}`,
-      mineParams,
-    );
-
-    // Everything still moving at somebody else's step. The owner is shown it as
-    // in progress, never as work waiting for him.
-    const inProgressApprovals = get(
-      ctx.db,
-      `SELECT COUNT(*) AS c FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND NOT ${STEP_IS_MINE}`,
-      mineParams,
-    );
+    // "Waiting for you" is the approvals list itself, so the two never disagree.
+    // What he may read and is at somebody else's step is in progress.
+    const waiting = inboxFor(ctx.db, ctx.user);
+    const waitingIds = new Set(waiting.map((row) => row.id));
+    const inProgress = requestsFor(ctx.db, ctx.user, { status: 'pending' }).filter((row) => !waitingIds.has(row.id));
 
     const trend = [];
     for (let i = 13; i >= 0; i -= 1) {
@@ -369,8 +361,8 @@ export function registerCoreRoutes(router) {
            SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
            SUM(CASE WHEN ar.status = 'absent' THEN 1 ELSE 0 END) AS absent
          FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
-         WHERE ar.work_date = ? ${scope.departmentIds ? `AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})` : ''}`,
-        scope.departmentIds ? [date, ...scope.departmentIds] : [date],
+         WHERE ar.work_date = ? ${scope.people ? `AND e.id ${IN_PEOPLE}` : ''}`,
+        scope.people ? [date, scope.people] : [date],
       );
       trend.push({
         date,
@@ -388,16 +380,14 @@ export function registerCoreRoutes(router) {
               SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
               COUNT(ar.id) AS total
        FROM departments d
-       LEFT JOIN employees e ON e.department_id = d.id AND e.employment_status IN ('active','probation')
+       ${scope.people ? '' : 'LEFT '}JOIN employees e ON e.department_id = d.id AND e.employment_status IN ('active','probation')
+       ${scope.people ? `AND e.id ${IN_PEOPLE}` : ''}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
-       ${scope.departmentIds ? `WHERE d.id IN (${scope.departmentIds.map(() => '?').join(',')})` : ''}
        GROUP BY d.id ORDER BY d.id`,
-      scope.departmentIds ? [today, ...scope.departmentIds] : [today],
+      scope.people ? [scope.people, today] : [today],
     ).map((unit) => ({ ...unit, nameAr: unit.name_ar, nameEn: unit.name_en }));
 
-    const departmentFilter = scope.departmentIds
-      ? `AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',') || 'NULL'})`
-      : '';
+
 
     const byBranch = all(
       ctx.db,
@@ -407,10 +397,10 @@ export function registerCoreRoutes(router) {
               COUNT(ar.id) AS total
        FROM branches b
        LEFT JOIN employees e ON e.branch_id = b.id AND e.employment_status IN ('active','probation')
-         ${departmentFilter}
+         ${teamFilter}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
        GROUP BY b.id ORDER BY b.id`,
-      [...(scope.departmentIds || []), today],
+      [...team, today],
     ).map((branch) => ({ ...branch, nameAr: branch.name_ar, nameEn: branch.name_en }));
 
     const recentActivity = all(
@@ -419,10 +409,10 @@ export function registerCoreRoutes(router) {
               e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en, e.employee_code
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
        WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL
-         ${scope.selfOnly ? 'AND e.id = ?' : departmentFilter}
+         ${scope.selfOnly ? 'AND e.id = ?' : teamFilter}
        ORDER BY ar.check_in_at DESC LIMIT 8`,
       // Names of who came in: a manager's own people, and only himself for finance and accounts.
-      [today, ...(scope.selfOnly ? [scope.employeeId ?? -1] : scope.departmentIds || [])],
+      [today, ...(scope.selfOnly ? [scope.employeeId ?? -1] : team)],
     ).map((row) => ({
       ...row,
       firstNameAr: row.first_name_ar,
@@ -436,11 +426,11 @@ export function registerCoreRoutes(router) {
     const notRecorded = get(
       ctx.db,
       `SELECT COUNT(*) AS c FROM employees e
-       WHERE e.employment_status IN ('active','probation') ${departmentFilter}
+       WHERE e.employment_status IN ('active','probation') ${teamFilter}
          AND NOT EXISTS (SELECT 1 FROM attendance_records ar WHERE ar.employee_id = e.id AND ar.work_date = ?)
          AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'approved'
                            AND ? BETWEEN lr.start_date AND lr.end_date)`,
-      [...(scope.departmentIds || []), today, today],
+      [...team, today, today],
     );
 
     // Today by shift: when it runs, how many belong to it, and the minute each
@@ -449,17 +439,17 @@ export function registerCoreRoutes(router) {
       ctx.db,
       `SELECT COALESCE(ar.shift_id, e.shift_id) AS shift_id, ar.check_in_at, ar.late_minutes
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
-       WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL ${departmentFilter}
+       WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL ${teamFilter}
        ORDER BY ar.check_in_at`,
-      [today, ...(scope.departmentIds || [])],
+      [today, ...team],
     );
     const shiftBoard = all(
       ctx.db,
       `SELECT s.id, s.name_ar, s.name_en, s.start_time, s.end_time,
               (SELECT COUNT(*) FROM employees e
-                WHERE e.shift_id = s.id AND e.employment_status IN ('active','probation') ${departmentFilter}) AS staff
+                WHERE e.shift_id = s.id AND e.employment_status IN ('active','probation') ${teamFilter}) AS staff
        FROM shifts s WHERE s.is_active = 1 ORDER BY s.start_time, s.id`,
-      scope.departmentIds || [],
+      team,
     )
       .map((shift) => ({
         id: shift.id,
@@ -474,33 +464,9 @@ export function registerCoreRoutes(router) {
       }))
       .filter((shift) => shift.staff || shift.arrivals.length);
 
-    const pendingList = all(
-      ctx.db,
-      `SELECT ar.id, ar.request_type, ar.title_ar, ar.title_en, ar.created_at, ar.current_level, ar.total_levels,
-              e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en
-       FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       JOIN employees e ON e.id = ar.requester_employee_id
-       WHERE ar.status = 'pending' AND s.status = 'pending'
-         AND ${STEP_IS_MINE}
-       ORDER BY ar.created_at DESC LIMIT 5`,
-      mineParams,
-    ).map((row) => ({
-      // The list also carries steps the owner only watches over. Whether he may
-      // sign this one is asked of the rule that will judge the signature.
-      canDecide: canDecide(ctx.db, ctx.user, getApproval(ctx.db, row.id)),
-      ...row,
-      titleAr: row.title_ar,
-      titleEn: row.title_en,
-      requester: {
-        nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
-        nameEn: `${row.first_name_en} ${row.last_name_en}`,
-      },
-    }));
-
     return {
       date: today,
-      scope: scope.departmentIds ? 'department' : 'company',
+      scope: scope.people ? 'department' : 'company',
       kpis: {
         totalEmployees: Number(employeeCount?.c || 0),
         presentToday: Number(totals?.present || 0),
@@ -510,8 +476,8 @@ export function registerCoreRoutes(router) {
         notRecordedToday: Number(notRecorded?.c || 0),
         remoteToday: Number(totals?.remote || 0),
         workingNow: Number(totals?.working_now || 0),
-        pendingApprovals: Number(pendingApprovals?.c || 0),
-        inProgressApprovals: Number(inProgressApprovals?.c || 0),
+        pendingApprovals: waiting.length,
+        inProgressApprovals: inProgress.length,
       },
       trend,
       byDepartment,
@@ -519,7 +485,7 @@ export function registerCoreRoutes(router) {
       shiftBoard,
       nowMinute: minutesOfDay(new Date(), tz),
       recentActivity,
-      pendingApprovals: pendingList,
+      pendingApprovals: waiting.slice(0, 5).map(waitingRow),
     };
   });
 
@@ -594,7 +560,7 @@ export function registerCoreRoutes(router) {
     requirePerm(ctx.user, 'audit.view');
     const limit = Math.min(Number(ctx.query.get('limit') || 50), 200);
     return {
-      items: all(
+      items: auditFor(ctx.user, all(
         ctx.db,
         `SELECT a.*, u.email AS actor_email, u.username AS actor_username,
                 TRIM(COALESCE(e.first_name_ar, '') || ' ' || COALESCE(e.last_name_ar, '')) AS actor_name_ar,
@@ -604,7 +570,7 @@ export function registerCoreRoutes(router) {
          LEFT JOIN employees e ON e.id = u.employee_id
          ORDER BY a.id DESC LIMIT ?`,
         [limit],
-      ),
+      )),
     };
   });
 }
@@ -693,16 +659,18 @@ export function publicUser(db, row) {
   };
 }
 
-export function scopeFor(db, user) {
-  if (user.role === 'super_admin' || user.role === 'hr_manager') return { all: true };
-  if (user.role === 'department_manager') {
-    const emp = user.employeeId
-      ? get(db, 'SELECT department_id FROM employees WHERE id = ?', [user.employeeId])
-      : null;
-    return { departmentIds: emp ? [emp.department_id] : [] };
-  }
-  return { selfOnly: true, employeeId: user.employeeId };
-}
+/** A request that waits on the reader, as the home page lists it. */
+const waitingRow = (row) => ({
+  id: row.id,
+  request_type: row.request_type,
+  titleAr: row.title_ar,
+  titleEn: row.title_en,
+  canDecide: true,
+  requester: {
+    nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
+    nameEn: `${row.first_name_en} ${row.last_name_en}`,
+  },
+});
 
 function employeeDashboard(ctx, today) {
   const employeeId = ctx.user.employeeId;
@@ -730,6 +698,8 @@ function employeeDashboard(ctx, today) {
       balances: [],
       deductions: { count: 0, total: 0, items: [] },
       pendingApprovals: 0,
+      myRequests: [],
+      waitingForMe: [],
       recent: [],
     };
   }
@@ -765,11 +735,13 @@ function employeeDashboard(ctx, today) {
      FROM attendance_records WHERE employee_id = ? AND work_date BETWEEN ? AND ?`,
     [employeeId, monthStart, today],
   );
-  const pending = get(
+  // His own requests on their way, each with whose turn it is, and the ones that
+  // wait on him: a colleague's leave he was named the substitute of.
+  const myRequests = all(
     ctx.db,
-    `SELECT COUNT(*) AS c FROM approval_requests WHERE requester_employee_id = ? AND status = 'pending'`,
+    `SELECT id FROM approval_requests WHERE requester_employee_id = ? AND status = 'pending' ORDER BY id DESC`,
     [employeeId],
-  );
+  ).map((row) => getApproval(ctx.db, row.id));
   // One line per leave type, on the shift he is on: the same list the profile
   // shows, so the two screens cannot disagree.
   const balances = leaveBalancesFor(
@@ -847,7 +819,14 @@ function employeeDashboard(ctx, today) {
     },
     balances,
     deductions,
-    pendingApprovals: Number(pending?.c || 0),
+    pendingApprovals: myRequests.length,
+    myRequests: myRequests.slice(0, 5).map((approval) => ({
+      id: approval.id,
+      titleAr: approval.title_ar,
+      titleEn: approval.title_en,
+      turn: stepsOf(ctx.db, approval).find((step) => step.state === 'now') || null,
+    })),
+    waitingForMe: inboxFor(ctx.db, ctx.user).map(waitingRow),
     recent,
   };
 }

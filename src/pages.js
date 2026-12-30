@@ -1,7 +1,8 @@
 /**
  * The pages of the app, as the sidebar groups them.
  *
- * One row per page the owner can tick for an account. A page owns the API paths
+ * One row per page. A role opens the pages its permissions reveal, and the accounts
+ * page can tick others for one account. A page owns the API paths
  * that belong to it, so a page that is not ticked is refused by the server even
  * when the URL is typed by hand.
  *
@@ -90,7 +91,8 @@ export const PAGES = [
     group: 'nav.administration',
     labelAr: 'الأقسام والفروع والشيفتات',
     labelEn: 'Departments, branches and shifts',
-    perm: 'org.manage',
+    // HR runs the departments; the owner says who manages each of them.
+    perm: ['org.manage', 'positions.manage'],
     api: ['/api/departments', '/api/branches', '/api/shifts', '/api/holidays'],
   },
   {
@@ -98,8 +100,18 @@ export const PAGES = [
     group: 'nav.administration',
     labelAr: 'الرواتب',
     labelEn: 'Payroll',
-    perm: ['employees.manage', 'payroll.view'],
+    // Pay only: HR adds people and never opens a page with an amount on it.
+    perm: 'payroll.view',
     api: ['/api/payroll'],
+  },
+  {
+    key: 'payroll-readiness',
+    group: 'nav.administration',
+    labelAr: 'جاهزية المرتبات',
+    labelEn: 'Payroll readiness',
+    // What is missing in people's files before a month is run: HR fills it in.
+    perm: ['employees.manage', 'payroll.view'],
+    api: ['/api/payroll/readiness'],
   },
   {
     key: 'bulk-incentives',
@@ -122,8 +134,25 @@ export const PAGES = [
     group: 'nav.administration',
     labelAr: 'الخصومات والجزاءات',
     labelEn: 'Deductions and penalties',
-    perm: ['employees.view_department', 'payroll.view'],
+    // HR reads the list too, without the money: the endpoint leaves it out.
+    perm: ['deductions.request', 'payroll.view', 'employees.manage'],
     api: ['/api/deductions', '/api/penalties'],
+  },
+  {
+    key: 'pay-rules',
+    group: 'nav.insights',
+    labelAr: 'أرقام الخصم والإضافي',
+    labelEn: 'Deduction and overtime numbers',
+    perm: 'rules.manage',
+    api: ['/api/pay-rules'],
+  },
+  {
+    key: 'leave-rules',
+    group: 'nav.people',
+    labelAr: 'أيام الإجازة من غير خصم',
+    labelEn: 'Leave days without a deduction',
+    perm: 'leave_days.manage',
+    api: ['/api/leave-rules'],
   },
   {
     key: 'my-payslips',
@@ -218,7 +247,7 @@ const ALWAYS_OPEN = [
   '/api/prefs',
   '/api/kiosk',
   // Payslip PDFs answer to their own rule, inside the endpoint: the employee
-  // whose sheet it is, and the three accounts the owner named. The page gate
+  // whose sheet it is, and whoever may print payroll. The page gate
   // cannot express that, and an employee must reach his own sheet without the
   // payroll page, so the path is open here and closed there.
   '/api/payslips',

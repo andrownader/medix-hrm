@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { check, finish } from './helpers/app.js';
 import { fakeStorage } from './helpers/fake-storage.js';
 import { createSqliteAdapter } from '../cloudflare/sqlite-adapter.js';
-import { applyUpdate20261229 } from '../src/migrations.js';
+import { applyUpdate20261229, applyUpdate20261230 } from '../src/migrations.js';
 import { cloudSchema } from '../scripts/dump-cloud-schema.mjs';
 import { openDatabase } from '../src/db.js';
 import { seedDatabase } from '../src/seed.js';
@@ -38,7 +38,9 @@ const count = (table) => old.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get()
 const people = count('employees');
 const days = count('attendance_records');
 
+old.exec("DELETE FROM app_meta WHERE key = 'update.2026-12-30'");
 applyUpdate20261229(old);
+applyUpdate20261230(old);
 const gaps = tables(fresh).flatMap((table) => {
   const have = tables(old).includes(table) ? columns(old, table) : [];
   return columns(fresh, table).filter((name) => !have.includes(name)).map((name) => `${table}.${name}`);
@@ -49,13 +51,16 @@ check('everybody starts as paid by the bank', old.prepare("SELECT COUNT(*) AS c 
 const holders = (key) => old.prepare(
   `SELECT r.key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id WHERE p.key = ?`,
 ).all(key).map((row) => row.key);
-check('preparing payroll stays with the owner', JSON.stringify(holders('payroll.manage')) === '["super_admin"]', holders('payroll.manage'));
+check('the finance manager prepares payroll', JSON.stringify(holders('payroll.manage').sort()) === '["finance_manager","super_admin"]', holders('payroll.manage'));
+check('the owner approves it, or the system manager in his place', JSON.stringify(holders('payroll.approve').sort()) === '["owner","super_admin"]', holders('payroll.approve'));
+check('HR holds no permission that shows money', !['employees.view_sensitive', 'employees.pay_manage', 'payroll.view', 'loans.view_all'].some((key) => holders(key).includes('hr_manager')));
 check('so does clearing a person to punch from anywhere', JSON.stringify(holders('attendance.exempt_location')) === '["super_admin"]');
 
 old.exec("DELETE FROM role_permissions WHERE permission_id = (SELECT id FROM permissions WHERE key = 'payroll.view') AND role_id = (SELECT id FROM roles WHERE key = 'finance_manager')");
 const total = count('role_permissions');
 const pages = count('user_pages');
 applyUpdate20261229(old);
+applyUpdate20261230(old);
 check('a second start changes nothing', count('role_permissions') === total && count('user_pages') === pages);
 
 finish();

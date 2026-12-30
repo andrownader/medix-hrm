@@ -1,6 +1,7 @@
+import { IN_PEOPLE, managedPeople, peopleParam } from '../services/managers.js';
 import { all, get, getSetting, run, companyTimezone } from '../db.js';
 import { badRequest, forbidden } from '../http.js';
-import { requirePerm, scopeFor } from './core.js';
+import { requirePerm } from './core.js';
 import { addDays, eachDate, localParts, rangeProblem, toDateString, weekdayOf } from '../time.js';
 import { buildXlsx } from '../xlsx.js';
 import { buildReportPdf, reportPdfFileName } from '../report-pdf.js';
@@ -18,13 +19,6 @@ import { linePayMethod } from '../pay-method.js';
  */
 
 const REPORT_TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll'];
-
-/**
- * Money is not everyone's business. Payroll is visible to the owner, رامي and
- * طه only (the owner's instruction), so the report and its exports follow the
- * same rule: super admins and the finance manager, not HR.
- */
-const PAYROLL_VIEW_ROLES = new Set(['super_admin', 'finance_manager']);
 
 const PAYROLL_COLUMNS = [
   { key: 'employeeCode', width: 10, labelAr: 'الكود', labelEn: 'Code' },
@@ -53,6 +47,9 @@ const ADVANCE_COLUMNS = [
   { key: 'advanceAmount', width: 11, labelAr: 'دفعة مقدمة', labelEn: 'Paid early', type: 'number' },
   { key: 'payableAmount', width: 12, labelAr: 'الباقي المستحق', labelEn: 'Still to pay', type: 'number' },
 ];
+
+/** Only on a month where somebody took leave charged to his pay. */
+const UNPAID_LEAVE_COLUMN = { key: 'unpaidLeaveDays', width: 9, labelAr: 'إجازة من غير مرتب', labelEn: 'Unpaid leave', type: 'number' };
 
 const COLUMNS = {
   payroll: PAYROLL_COLUMNS,
@@ -152,26 +149,25 @@ function rangeFromQuery(ctx) {
   return { from, to, tz };
 }
 
+/** Whose rows an account may read, from its report permissions: everybody's, his people's, or his own. */
+function reportScope(ctx) {
+  if (can(ctx.user, 'reports.view_all')) return { all: true };
+  if (can(ctx.user, 'reports.view_department')) {
+    const ids = managedPeople(ctx.db, ctx.user);
+    if (ctx.user.employeeId) ids.add(Number(ctx.user.employeeId));
+    return { people: peopleParam(ids) };
+  }
+  requirePerm(ctx.user, 'reports.view_self');
+  return { selfOnly: true, employeeId: ctx.user.employeeId ?? -1 };
+}
+
 function scopeFilters(ctx, alias = 'e') {
-  const scope = scopeFor(ctx.db, ctx.user);
-  if (scope.selfOnly) {
-    requirePerm(ctx.user, 'reports.view_self');
-    return { clause: ` AND ar.employee_id = ?`, people: ` AND ${alias}.id = ?`, params: [scope.employeeId] };
+  const scope = reportScope(ctx);
+  if (scope.selfOnly) return { clause: ' AND ar.employee_id = ?', people: ` AND ${alias}.id = ?`, params: [scope.employeeId] };
+  if (scope.people) {
+    // A manager's reports hold his own people, wherever each of them worked.
+    return { clause: ` AND ar.employee_id ${IN_PEOPLE}`, people: ` AND ${alias}.id ${IN_PEOPLE}`, params: [scope.people] };
   }
-  if (scope.departmentIds) {
-    requirePerm(ctx.user, 'reports.view_department');
-    if (!scope.departmentIds.length) throw forbidden();
-    // A person who works a shift in another department belongs to that
-    // department's reports: the record's own department decides, and the
-    // employee's own is only the fallback.
-    return {
-      clause: ` AND COALESCE(ar.department_id, ${alias}.department_id) IN (${scope.departmentIds.map(() => '?').join(',')})`,
-      // For a list of people, where there is no attendance record to read.
-      people: ` AND ${alias}.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`,
-      params: scope.departmentIds,
-    };
-  }
-  requirePerm(ctx.user, 'reports.view_all');
   return { clause: '', people: '', params: [] };
 }
 
@@ -215,10 +211,9 @@ function numberOrNull(value) {
  * not an empty sheet: it says so, so nobody mistakes "not prepared" for "zero".
  */
 function buildPayrollReport(ctx) {
-  // Read from the permission, so the owner's access screen decides it, not a
-  // second copy of the rule in this file.
+  // Money is not everyone's business: the access screen decides who sees it.
   if (!can(ctx.user, 'payroll.view')) {
-    throw forbidden('تقرير المرتبات لصاحب العمل والإدارة المالية');
+    throw forbidden('تقرير المرتبات لصاحب العمل ومدير النظام والمدير المالي بس');
   }
   const year = Number(ctx.query.get('year')) || new Date().getFullYear();
   const month = Number(ctx.query.get('month')) || new Date().getMonth() + 1;
@@ -266,6 +261,8 @@ function buildPayrollReport(ctx) {
     [runRow.id],
   );
   const lines = payMethod ? allLines.filter((line) => linePayMethod(line) === payMethod) : allLines;
+  const unpaidLeave = (line) => Number(JSON.parse(line.snapshot_json || '{}').breakdown?.unpaidLeaveDays || 0);
+  const hasUnpaidLeave = lines.some((line) => unpaidLeave(line) > 0);
   const hasAdvance = lines.some((line) => Number(line.advance_amount || 0) > 0);
   const departmentNames = new Map(
     all(ctx.db, 'SELECT id, name_ar FROM departments').map((row) => [Number(row.id), row.name_ar]),
@@ -295,12 +292,16 @@ function buildPayrollReport(ctx) {
         const home = homeDepartments.get(Number(line.employee_id));
         return home ? departmentNames.get(home) || '' : '';
       })(),
-      basis: line.pay_basis === 'monthly' ? 'شهري' : 'بالشيفت',
-      price: numberOrNull(line.pay_basis === 'monthly' ? (line.monthly_salary ?? snapshot.breakdown?.monthlySalary) : line.shift_rate),
+      basis: { monthly: 'شهري', hourly: 'بالساعة' }[line.pay_basis] || 'بالشيفت',
+      price: numberOrNull(
+        line.pay_basis === 'monthly' ? (line.monthly_salary ?? snapshot.breakdown?.monthlySalary)
+          : line.pay_basis === 'hourly' ? line.hourly_rate : line.shift_rate,
+      ),
       paidShifts: numberOrNull(line.paid_shifts),
       requiredShifts: numberOrNull(line.scheduled_shifts),
       actualShifts: numberOrNull(line.worked_shifts),
       leaveShifts: numberOrNull(line.leave_shifts),
+      unpaidLeaveDays: unpaidLeave(line),
       absentShifts: numberOrNull(line.absent_shifts),
       holidayAmount: numberOrNull(snapshot.breakdown?.holidayAmount ?? 0),
       incentiveAmount: numberOrNull(line.incentive_amount),
@@ -324,6 +325,7 @@ function buildPayrollReport(ctx) {
         requiredShifts: sum('requiredShifts'),
         actualShifts: sum('actualShifts'),
         leaveShifts: sum('leaveShifts'),
+        ...(hasUnpaidLeave ? { unpaidLeaveDays: sum('unpaidLeaveDays') } : {}),
         absentShifts: sum('absentShifts'),
         holidayAmount: sum('holidayAmount'),
         incentiveAmount: sum('incentiveAmount'),
@@ -360,7 +362,10 @@ function buildPayrollReport(ctx) {
   };
   return {
     type: 'payroll',
-    columns: hasAdvance ? [...PAYROLL_COLUMNS, ...ADVANCE_COLUMNS] : PAYROLL_COLUMNS,
+    columns: [
+      ...PAYROLL_COLUMNS.flatMap((column) => (hasUnpaidLeave && column.key === 'leaveShifts' ? [column, UNPAID_LEAVE_COLUMN] : [column])),
+      ...(hasAdvance ? ADVANCE_COLUMNS : []),
+    ],
     rows,
     totals,
     summary,
@@ -617,14 +622,14 @@ export function buildReport(ctx, type) {
 
   // department / branch aggregates
   const groupCol = type === 'department' ? 'd' : 'b';
-  // A manager's totals count his own department only.
-  const own = scopeFor(ctx.db, ctx.user).departmentIds || null;
-  const marks = own ? own.map(() => '?').join(',') || 'NULL' : '';
+  // A manager's totals count his own people only.
+  const mine = reportScope(ctx);
+  const own = mine.people || (mine.selfOnly ? peopleParam([mine.employeeId]) : null);
   const rows = all(
     ctx.db,
     `SELECT ${groupCol}.id, ${groupCol}.name_ar, ${groupCol}.name_en,
             (SELECT COUNT(*) FROM employees ee WHERE ee.${type === 'department' ? 'department_id' : 'branch_id'} = ${groupCol}.id
-              AND ee.archived_at IS NULL${own ? ` AND ee.department_id IN (${marks})` : ''}) AS employees,
+              AND ee.archived_at IS NULL${own ? ` AND ee.id ${IN_PEOPLE}` : ''}) AS employees,
             COUNT(ar.id) AS records,
             SUM(CASE WHEN ar.status IN ('present','late','remote') THEN 1 ELSE 0 END) AS present,
             SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
@@ -638,11 +643,11 @@ export function buildReport(ctx, type) {
               e.branch_id AS home_branch_id
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
        WHERE ar.work_date BETWEEN ? AND ?
-         ${own ? `AND e.department_id IN (${marks})` : ''}
+         ${own ? `AND e.id ${IN_PEOPLE}` : ''}
      ) ar ON ${type === 'department' ? 'ar.worked_department_id = d.id' : 'ar.home_branch_id = b.id'}
-     ${own && type === 'department' ? `WHERE d.id IN (${marks})` : ''}
+     ${own ? `WHERE EXISTS (SELECT 1 FROM employees mine WHERE mine.${type === 'department' ? 'department_id = d.id' : 'branch_id = b.id'} AND mine.id ${IN_PEOPLE})` : ''}
      GROUP BY ${groupCol}.id ORDER BY ${groupCol}.id`,
-    [...(own || []), from, to, ...(own || []), ...(own && type === 'department' ? own : [])],
+    own ? [own, from, to, own, own] : [from, to],
   ).map((r) => {
     const records = Number(r.records || 0);
     const present = Number(r.present || 0);
@@ -704,15 +709,14 @@ function arLabel(key, fallback) {
   return entry ? entry[0] : fallback || key;
 }
 
-/** Who is printing, in his own name: the employee behind the account, else the login. */
+/** Who is printing, in his own name: the employee behind the account, else its role. */
 function printerName(db, user) {
   const employee = user.employeeId
     ? get(db, 'SELECT first_name_ar, last_name_ar FROM employees WHERE id = ?', [user.employeeId])
     : null;
   const full = employee ? `${employee.first_name_ar || ''} ${employee.last_name_ar || ''}`.trim() : '';
   if (full) return full;
-  const row = get(db, 'SELECT username, email FROM users WHERE id = ?', [user.id]);
-  return row?.username || row?.email || '';
+  return get(db, 'SELECT r.name_ar FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?', [user.id])?.name_ar || '';
 }
 
 function printedAt() {
@@ -727,39 +731,31 @@ function printedAt() {
   return stamp;
 }
 
+/** The report as a file. A payroll sheet that leaves the screen is a print, with its own permission. */
+function printedReport(ctx) {
+  if (ctx.params.type === 'payroll') requirePerm(ctx.user, 'payroll.print');
+  return buildReport(ctx, ctx.params.type);
+}
+
 export function registerReportRoutes(router) {
   /**
    * The people a report can be narrowed to.
    *
    * The reports screen has to offer one employee, and an HR clerk who may read
    * reports does not necessarily hold employees.manage, so the list follows the
-   * report's own scope instead of the employee module: himself, his departments,
+   * report's own scope instead of the employee module: himself, his team,
    * or everyone.
    */
   router.get('/api/reports/employees', (ctx) => {
-    const scope = scopeFor(ctx.db, ctx.user);
-    let where = '';
-    const params = [];
-    if (scope.selfOnly) {
-      requirePerm(ctx.user, 'reports.view_self');
-      where = ' AND e.id = ?';
-      params.push(scope.employeeId);
-    } else if (scope.departmentIds) {
-      requirePerm(ctx.user, 'reports.view_department');
-      if (!scope.departmentIds.length) throw forbidden();
-      where = ` AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`;
-      params.push(...scope.departmentIds);
-    } else {
-      requirePerm(ctx.user, 'reports.view_all');
-    }
+    const scope = scopeFilters(ctx);
     const items = all(
       ctx.db,
       `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar,
               e.first_name_en, e.last_name_en, e.archived_at
          FROM employees e
-        WHERE 1 = 1${where}
+        WHERE 1 = 1${scope.people}
         ORDER BY e.archived_at IS NOT NULL, e.employee_code`,
-      params,
+      scope.params,
     ).map((row) => ({
       id: row.id,
       code: row.employee_code,
@@ -779,7 +775,7 @@ export function registerReportRoutes(router) {
    * is a sheet nobody can file.
    */
   router.get('/api/reports/:type/export.pdf', (ctx) => {
-    const report = buildReport(ctx, ctx.params.type);
+    const report = printedReport(ctx);
     const company = get(ctx.db, 'SELECT name_ar FROM companies ORDER BY id LIMIT 1');
     const employeeId = ctx.query.get('employee_id');
     const employee = employeeId
@@ -870,7 +866,7 @@ export function registerReportRoutes(router) {
   router.get('/api/reports/:type', (ctx) => buildReport(ctx, ctx.params.type));
 
   router.get('/api/reports/:type/export.csv', (ctx) => {
-    const report = buildReport(ctx, ctx.params.type);
+    const report = printedReport(ctx);
     const csv = toCsv(report);
     const filename = `hrm-${report.type}${report.meta?.payMethod ? `-${report.meta.payMethod}` : ''}-${report.meta.from}_${report.meta.to}.csv`;
     ctx.res.writeHead(200, {
@@ -883,7 +879,7 @@ export function registerReportRoutes(router) {
   });
 
   router.get('/api/reports/:type/export.xlsx', (ctx) => {
-    const report = buildReport(ctx, ctx.params.type);
+    const report = printedReport(ctx);
     const workbook = buildXlsx({
       sheetName: report.type === 'payroll' ? 'تقرير المرتبات' : report.type,
       title: report.type === 'payroll'

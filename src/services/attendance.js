@@ -1,4 +1,6 @@
-import { all, get, getSetting, companyTimezone } from '../db.js';
+import { all, get, getSetting, run, companyTimezone } from '../db.js';
+import { DEFAULT_APPROVAL_FLAGS } from '../defaults.js';
+import { shiftForRecord } from './shift-times.js';
 import {
   addDays,
   localParts,
@@ -136,12 +138,7 @@ export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZon
 export function approvalReasons(db, record) {
   const mode = getSetting(db, 'attendance.approval_mode', 'exceptions');
   if (mode === 'none') return [];
-  const flags = getSetting(db, 'attendance.approval_flags', [
-    'late',
-    'early_departure',
-    'out_of_geofence',
-    'overtime',
-  ]);
+  const flags = getSetting(db, 'attendance.approval_flags', DEFAULT_APPROVAL_FLAGS);
   const reasons = [];
   if (mode === 'all') reasons.push('all_checkins');
   if (flags.includes('late') && Number(record.late_minutes) > 0) reasons.push('late');
@@ -168,6 +165,8 @@ export { addDays, weekdayOf };
  * are not counted here.
  */
 const LATE_COVERING_KINDS = ['late_arrival', 'hourly', 'work_from_home', 'business_mission', 'external_work'];
+/** Permits for the day itself: with no times written they cover all of it. */
+const WHOLE_DAY_KINDS = ['work_from_home', 'business_mission', 'external_work'];
 
 export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, shiftId = null) {
   const late = Number(lateMinutes || 0);
@@ -198,6 +197,7 @@ export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, sh
     const start = parseHm(row.start_time);
     const end = parseHm(row.end_time);
     if (start != null && end != null && end > start) covered += end - start;
+    else if (WHOLE_DAY_KINDS.includes(row.kind) && !row.start_time && !row.end_time) return late;
   }
   return Math.min(late, covered);
 }
@@ -209,6 +209,39 @@ export function applyPermissionCover(db, employeeId, workDate, metrics, shiftId 
   const lateMinutes = Math.max(0, Number(metrics.lateMinutes) - covered);
   const status = lateMinutes > 0 ? 'late' : Number(metrics.earlyDepartureMinutes) > 0 ? 'early_departure' : 'present';
   return { covered, metrics: { ...metrics, lateMinutes, status } };
+}
+
+/**
+ * Works the lateness of a day out again from its punches and the permits approved
+ * for it now. Signing a permit only ever takes lateness off; when HR takes a permit
+ * back (`mayRise`), what it covered comes back too.
+ */
+export function refreshLateness(db, employeeId, workDate, { mayRise = false } = {}) {
+  const records = all(
+    db,
+    `SELECT * FROM attendance_records
+     WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND COALESCE(is_cancelled, 0) = 0`,
+    [Number(employeeId), String(workDate)],
+  );
+  for (const record of records) {
+    const shift = getShift(db, record.shift_id) || get(db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1');
+    if (!shift) continue;
+    const punched = computeMetrics({
+      shift: shiftForRecord(db, shift, record),
+      workDate: record.work_date,
+      checkInAt: record.check_in_at,
+      checkOutAt: record.check_out_at,
+      timeZone: companyTimezone(db),
+    });
+    const { metrics } = applyPermissionCover(db, record.employee_id, record.work_date, punched, record.shift_id);
+    const had = Number(record.late_minutes || 0);
+    if (metrics.lateMinutes === had || (metrics.lateMinutes > had && !mayRise)) continue;
+    // A status somebody chose by hand, such as a business trip, stays.
+    const status = ['present', 'late', 'early_departure'].includes(record.status) ? metrics.status : record.status;
+    run(db, 'UPDATE attendance_records SET late_minutes = ?, status = ?, updated_at = ? WHERE id = ?', [
+      metrics.lateMinutes, status, new Date().toISOString(), record.id,
+    ]);
+  }
 }
 
 /**

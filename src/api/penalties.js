@@ -5,9 +5,13 @@
  * three amounts we already support (fixed EGP, one shift, half a shift) and a
  * ceiling in EGP so nobody can take a whole salary by accident. The deduction
  * path reads this list, so a manager picks «تلف عهدة» instead of inventing 700.
+ *
+ * The amounts are deduction numbers like the others, so whoever changes those
+ * changes these. HR reads the names and the kinds, without the money.
  */
 import { all, get, run } from '../db.js';
 import { badRequest, conflict, notFound } from '../http.js';
+import { can } from '../auth.js';
 import { requirePerm } from './core.js';
 
 const KINDS = ['fixed', 'shift', 'half_shift'];
@@ -73,12 +77,15 @@ function logPenalty(ctx, action, id, { before = null, after = null, reason = nul
 export function registerPenaltyRoutes(router) {
   router.get('/api/penalties', (ctx) => {
     seedIfEmpty(ctx.db, ctx.user.companyId);
-    const items = listPenalties(ctx.db, { activeOnly: ctx.query.get('all') !== '1' });
+    const money = can(ctx.user, 'rules.manage') || can(ctx.user, 'deductions.request');
+    const items = listPenalties(ctx.db, { activeOnly: ctx.query.get('all') !== '1' }).map((item) =>
+      money ? item : { ...item, amount: null, maxAmount: null },
+    );
     return { items, count: items.length };
   });
 
   router.post('/api/penalties', async (ctx) => {
-    requirePerm(ctx.user, 'employees.manage');
+    requirePerm(ctx.user, 'rules.manage');
     const body = await ctx.body();
     const nameAr = String(body.name_ar || '').trim();
     const nameEn = String(body.name_en || nameAr).trim();
@@ -115,7 +122,7 @@ export function registerPenaltyRoutes(router) {
   });
 
   router.patch('/api/penalties/:id', async (ctx) => {
-    requirePerm(ctx.user, 'employees.manage');
+    requirePerm(ctx.user, 'rules.manage');
     const row = get(ctx.db, 'SELECT * FROM penalty_catalogue WHERE id = ?', [Number(ctx.params.id)]);
     if (!row) throw notFound('الجزاء غير موجود');
     const body = await ctx.body();
@@ -153,7 +160,7 @@ export function registerPenaltyRoutes(router) {
   });
 
   router.delete('/api/penalties/:id', (ctx) => {
-    requirePerm(ctx.user, 'employees.manage');
+    requirePerm(ctx.user, 'rules.manage');
     const row = get(ctx.db, 'SELECT * FROM penalty_catalogue WHERE id = ?', [Number(ctx.params.id)]);
     if (!row) throw notFound('الجزاء غير موجود');
     // Off, not gone: a penalty that was used on a payslip must stay readable.

@@ -182,7 +182,7 @@ async function main() {
     const employeeCsv = await employee.request('GET', '/api/reports/payroll/export.csv?year=2026&month=12');
     check('nor as CSV', employeeCsv.status === 403);
 
-    // HR is not payroll: the owner restricted payroll to himself, رامي and طه.
+    // HR is not payroll: only the owner, the system manager and finance read it.
     const users = await admin.get('/api/users');
     const hrRow = users.body.items.find((user) => user.role === 'hr_manager');
     check('there is an HR account to test with', Boolean(hrRow), users.body.items.map((u) => u.role));

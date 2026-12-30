@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
+import { stepsButton } from '../request-steps.js';
 import {
   h,
   card,
@@ -15,7 +16,32 @@ import {
 } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
-const egp = (value) => `${i18n.fmtNumber(value)} ${t('common.egp')}`;
+// Piastres show when there are any: a third of a thousand is not a round number.
+const egp = (value) => `${i18n.fmtNumber(value, Number.isInteger(Number(value)) ? 0 : 2)} ${t('common.egp')}`;
+const fill = (key, values) => Object.entries(values).reduce((text, [name, value]) => text.replace(`{${name}}`, value), t(key));
+
+/** What was asked for, when the owner changed it. */
+const changedNote = (loan, key) =>
+  loan.adjusted
+    ? h('div', { class: 'hint' }, fill(key, { amount: egp(loan.requestedAmount), months: i18n.fmtNumber(loan.requestedMonths) }))
+    : null;
+
+/** The five numbers of a loan. Before it is approved nothing is paid, so two of them wait. */
+function loanFigures(loan) {
+  const running = ['approved', 'settled'].includes(loan.status);
+  const figures = [
+    ['loan.total', egp(loan.amount)],
+    ['loan.count', i18n.fmtNumber(loan.months)],
+    ['loan.oneInstallment', egp(loan.installment)],
+    ...(running
+      ? [
+          ['loan.paidOf', fill('loan.paidOfValue', { k: i18n.fmtNumber(loan.paidInstallments), n: i18n.fmtNumber(Math.max(loan.months, loan.paidInstallments)) })],
+          ['loan.left', egp(loan.remainingAmount)],
+        ]
+      : []),
+  ];
+  return h('dl', { class: 'loan-figures' }, figures.map(([key, value]) => h('div', {}, h('dt', {}, t(key)), h('dd', {}, value))));
+}
 
 /**
  * Loans (سلف).
@@ -68,9 +94,9 @@ export async function renderLoans(ctx) {
 
   const requestCard = card({
     title: t('loan.requestTitle'),
-    sub: t('loan.chainHint'),
+    sub: t('loan.steps'),
     body: mine.blocked
-      ? h('div', { class: 'notice' }, t('loan.blockedHint'))
+      ? h('p', { class: 'muted' }, t('loan.blockedHint'))
       : [
           h(
             'div',
@@ -87,11 +113,17 @@ export async function renderLoans(ctx) {
   const myRows = (mine.items || []).map((loan) =>
     h(
       'div',
-      { class: 'bar-row', style: { alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-      h('span', { class: 'bar-label' }, egp(loan.amount)),
-      h('span', { class: 'hint' }, `${i18n.fmtNumber(loan.months)} ${t('loan.monthUnit')} · ${egp(loan.installment)} ${t('loan.installment')}`),
-      h('span', { class: 'hint' }, `${t('loan.remaining')}: ${egp(loan.remainingAmount)}`),
-      statusBadge(loan.status),
+      { class: 'loan-item' },
+      h(
+        'div',
+        { class: 'loan-item-head' },
+        statusBadge(loan.status),
+        h('span', { class: 'hint' }, `${t('loan.requestedAt')}: ${i18n.fmtDate(String(loan.requestedAt || '').slice(0, 10))}`),
+        loan.status === 'approved' && !loan.paidInstallments && loan.firstDeductionMonth
+          ? h('span', { class: 'hint' }, fill('loan.firstMonth', { month: loan.firstDeductionMonth }))
+          : null,
+        h('div', { class: 'spacer' }),
+      loan.approvalRequestId ? stepsButton(loan.approvalRequestId) : null,
       loan.status === 'pending'
         ? h(
             'button',
@@ -100,7 +132,7 @@ export async function renderLoans(ctx) {
               onclick: async () => {
                 const ok = await confirmDialog({
                   title: t('loan.cancel'),
-                  text: t('loan.cancel') + '؟',
+                  text: `${egp(loan.amount)} · ${i18n.fmtNumber(loan.months)} ${t('loan.monthUnit')}`,
                   confirmLabel: t('common.confirm'),
                   cancelLabel: t('common.back'),
                   danger: true,
@@ -118,13 +150,10 @@ export async function renderLoans(ctx) {
             t('loan.cancel'),
           )
         : null,
-      loan.status === 'approved' && loan.schedule?.length
-        ? h(
-            'div',
-            { class: 'hint', style: { width: '100%' } },
-            `${t('loan.paidInstallments')}: ${i18n.fmtNumber(loan.paidInstallments)} / ${i18n.fmtNumber(loan.months)}`,
-          )
-        : null,
+      ),
+      loanFigures(loan),
+      changedNote(loan, 'loan.changed'),
+      loan.decisionNote ? h('div', { class: 'hint' }, `${t('loan.decisionNote')}: ${loan.decisionNote}`) : null,
     ),
   );
 
@@ -132,7 +161,7 @@ export async function renderLoans(ctx) {
     title: t('loan.myLoans'),
     flush: false,
     body: myRows.length
-      ? h('div', { class: 'grid', style: { gap: '8px' } }, myRows)
+      ? myRows
       : emptyState(t('loan.noLoans'), t('loan.sub')),
   });
 
@@ -145,9 +174,16 @@ export async function renderLoans(ctx) {
             columns: [
               { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${i18n.pick(row, 'name')}` },
               { label: t('common.department'), render: (row) => i18n.pick(row, 'department') },
-              { label: t('loan.amount'), align: 'end', render: (row) => egp(row.amount) },
+              { label: t('loan.amount'), align: 'end', render: (row) => h('div', {}, egp(row.amount), changedNote(row, 'loan.changedAll')) },
               { label: t('loan.months'), align: 'end', render: (row) => i18n.fmtNumber(row.months) },
               { label: t('loan.installment'), align: 'end', render: (row) => egp(row.installment) },
+              {
+                label: t('loan.paidInstallments'),
+                align: 'end',
+                render: (row) => (['approved', 'settled'].includes(row.status)
+                  ? fill('loan.paidOfValue', { k: i18n.fmtNumber(row.paidInstallments), n: i18n.fmtNumber(Math.max(row.months, row.paidInstallments)) })
+                  : '—'),
+              },
               { label: t('loan.remaining'), align: 'end', render: (row) => egp(row.remainingAmount) },
               { label: t('common.status'), render: (row) => statusBadge(row.status) },
               {
@@ -155,9 +191,10 @@ export async function renderLoans(ctx) {
                 render: (row) =>
                   row.approvalRequestId
                     ? h(
-                        'button',
-                        { class: 'btn ghost sm', onclick: () => ctx.navigate(`#/approvals/${row.approvalRequestId}`) },
-                        t('common.view'),
+                        'div',
+                        { class: 'btn-row nowrap-row' },
+                        h('button', { class: 'btn ghost sm', onclick: () => ctx.navigate(`#/approvals/${row.approvalRequestId}`) }, t('common.view')),
+                        stepsButton(row.approvalRequestId),
                       )
                     : '—',
               },
