@@ -3,7 +3,7 @@
  *
  * Run with: node tests/bank-template.test.js
  */
-import { check, finish, startApp } from './helpers/app.js';
+import { busiestMonth, check, finish, startApp } from './helpers/app.js';
 import { buildAlexBankXlsx, openSheet, readSheet, writeZipEntries } from '../src/xlsx.js';
 import { fillBankTemplate, readBankTemplate } from '../src/bank-template.js';
 
@@ -16,7 +16,8 @@ const staff = db.prepare('SELECT id, employee_code FROM employees WHERE archived
 staff.forEach((row, index) => go("UPDATE employees SET pay_method = 'bank', bank_account = ? WHERE id = ?", `1520000${String(index).padStart(5, '0')}`, row.id));
 const account = (id) => db.prepare('SELECT bank_account AS a FROM employees WHERE id = ?').get(id).a;
 
-const run = (await owner.json('POST', '/api/payroll/runs', { year: 2026, month: 11 })).body.run.id;
+const { year, month: monthNumber } = busiestMonth(db);
+const run = (await owner.json('POST', '/api/payroll/runs', { year, month: monthNumber })).body.run.id;
 const lines = db.prepare('SELECT * FROM payroll_lines WHERE run_id = ? ORDER BY employee_code').all(run);
 const paid = lines.filter((row) => row.net_amount > 0);
 const [cash, idle] = paid;

@@ -69,12 +69,14 @@ export function registerCoreRoutes(router) {
   router.post('/api/auth/login', async (ctx) => {
     const body = await ctx.body();
     const employeeCode = String(body.employee_code || body.employeeCode || '').trim();
-    const pin = body.pin != null ? String(body.pin).trim() : '';
+    const secret = body.pin != null ? String(body.pin) : '';
+    const pin = secret.trim();
     const email = String(body.email || '').trim();
     const password = body.password != null ? String(body.password) : '';
     const maxAttempts = Number(getSetting(ctx.db, 'security.max_failed_logins', 5));
 
     let user;
+    let accepts = (stored) => verifyPassword(password, stored.password_hash);
     if (employeeCode) {
       if (!pin) throw badRequest('Employee code and PIN are required');
       user = get(
@@ -83,11 +85,23 @@ export function registerCoreRoutes(router) {
          WHERE upper(e.employee_code) = upper(?)`,
         [employeeCode],
       );
+      const byCode = Boolean(user);
+      // The staff side takes what the person was handed: a code or a sign-in
+      // name, with a PIN or a password. The sheet HR prints has names and
+      // passwords, and most accounts never had a PIN.
+      if (!user) {
+        user = get(ctx.db, 'SELECT * FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)', [employeeCode, employeeCode]);
+      }
       if (!user) {
         verifyPin(pin, DUMMY_PASSWORD_HASH);
         throw unauthorized('Invalid email or password');
       }
-      if (!user.pin_hash) throw unauthorized('This employee has no PIN yet. Ask HR to issue one.');
+      // Codes are easy to guess, so a code opens only a staff account with a
+      // password. Whoever manages others signs in with a name, as before.
+      const role = get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
+      const mayUsePassword = user.password_hash && (!byCode || role === 'employee');
+      if (!user.pin_hash && !mayUsePassword) throw unauthorized('This employee has no PIN yet. Ask HR to issue one.');
+      accepts = (stored) => (stored.pin_hash && verifyPin(pin, stored.pin_hash)) || (mayUsePassword && verifyPassword(secret, stored.password_hash));
     } else {
       if (!email || !password) throw badRequest('Email and password are required');
       // A manager may sign in with a username such as "mr.taha", or with an email.
@@ -107,7 +121,7 @@ export function registerCoreRoutes(router) {
     }
     if (!user.is_active) throw unauthorized('This account is disabled');
 
-    const valid = employeeCode ? verifyPin(pin, user.pin_hash) : verifyPassword(password, user.password_hash);
+    const valid = accepts(user);
     if (!valid) {
       const attempts = Number(user.failed_attempts || 0) + 1;
       const lockedUntil =

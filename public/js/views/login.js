@@ -192,7 +192,7 @@ let setupStatusCache = null;
 
 export function renderLogin({ onSuccess, prefill, status } = {}) {
   const codeInput = input({ name: 'employee_code', placeholder: 'EMP-0000', autocomplete: 'username' });
-  const pinInput = input({ type: 'password', inputmode: 'numeric', name: 'pin', placeholder: '••••', autocomplete: 'current-password' });
+  const pinInput = input({ type: 'password', name: 'pin', placeholder: '••••••••', autocomplete: 'current-password' });
   const emailInput = input({ type: 'text', name: 'email', placeholder: '', autocomplete: 'username' });
   const passwordInput = input({ type: 'password', name: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
   // Switching language rebuilds the page, so whatever was typed (and any error
@@ -264,7 +264,13 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
         await finish(result.user);
       } catch (error) {
         errorKey =
-          error.status === 401 ? (mode === 'code' ? 'err.unauthorizedPin' : 'err.unauthorized') : null;
+          error.status !== 401
+            ? null
+            : /^Too many/.test(error.message)
+              ? 'login.locked'
+              : mode === 'code'
+                ? 'err.unauthorizedPin'
+                : 'err.unauthorized';
         errorBox.hidden = false;
         errorBox.textContent = errorKey ? t(errorKey) : error.message || t('err.generic');
       } finally {
@@ -275,7 +281,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
 
     const fields =
       mode === 'code'
-        ? [field(t('login.code'), pictured(codeInput, 'user')), field(t('login.pin'), pictured(pinInput, 'lock', true))]
+        ? [field(t('login.staffName'), pictured(codeInput, 'user')), field(t('login.staffSecret'), pictured(pinInput, 'lock', true))]
         : [field(t('login.identifier'), pictured(emailInput, 'user')), field(t('login.password'), pictured(passwordInput, 'lock', true))];
 
     return h(
@@ -285,7 +291,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
           event.preventDefault();
           send(() =>
             mode === 'code'
-              ? api.loginWithCode(codeInput.value.trim(), pinInput.value.trim())
+              ? api.loginWithCode(codeInput.value.trim(), pinInput.value)
               : api.login(emailInput.value.trim(), passwordInput.value),
           );
         },
