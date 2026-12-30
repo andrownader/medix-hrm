@@ -19,6 +19,7 @@ const MEDIX_LOGO = 'public/assets/medix-mark-clean.png';
 
 const MARGIN = 34;
 const ROW_HEIGHT = 17;
+const LINE_HEIGHT = 10.5;
 const HEAD_HEIGHT = 26;
 const FOOTER_ROOM = 46;
 
@@ -58,7 +59,7 @@ const WEIGHTS = {
   approvalStatus: 1.05,
 };
 
-function columnWidths(columns, usable) {
+export function columnWidths(columns, usable) {
   const weights = columns.map((column) => WEIGHTS[column.key] || 1);
   const total = weights.reduce((sum, weight) => sum + weight, 0);
   return weights.map((weight) => (usable * weight) / total);
@@ -164,27 +165,39 @@ function fitSize(page, text, size, box) {
   return Math.max(6, (size * box) / measured);
 }
 
-function drawRow(page, row, top, columns, widths, width, { strong = false, zebra = false, label = '' } = {}) {
-  const right = width - MARGIN;
-  if (strong) page.rect(MARGIN, top, right - MARGIN, ROW_HEIGHT, '#eef2f7');
-  else if (zebra) page.rect(MARGIN, top, right - MARGIN, ROW_HEIGHT, '#fafbfd');
-  let x = right;
-  columns.forEach((column, index) => {
-    const columnWidth = widths[index];
-    x -= columnWidth;
+/** Every line of every cell. A long name takes a second line; no word of it is dropped. */
+export function rowLines(page, row, columns, widths, { strong = false, label = '' } = {}) {
+  return columns.map((column, index) => {
     // The totals line names itself in the first column, where a reader looks for it.
     const text = strong && index === 0 && label ? label : cellText(row, column, 'ar');
+    const lines = page.document.font.wrap(text, 8.5, widths[index] - 8);
+    return lines.length ? lines : [''];
+  });
+}
+
+const rowHeight = (cells) => ROW_HEIGHT + (Math.max(...cells.map((lines) => lines.length)) - 1) * LINE_HEIGHT;
+
+function drawRow(page, cells, top, widths, width, { strong = false, zebra = false } = {}) {
+  const right = width - MARGIN;
+  const height = rowHeight(cells);
+  if (strong) page.rect(MARGIN, top, right - MARGIN, height, '#eef2f7');
+  else if (zebra) page.rect(MARGIN, top, right - MARGIN, height, '#fafbfd');
+  let x = right;
+  cells.forEach((lines, index) => {
+    const columnWidth = widths[index];
+    x -= columnWidth;
     const box = columnWidth - 8;
-    const fitted = page.document.font.wrap(text, 8.5, box)[0] || '';
-    page.text(fitted, x + 4, top + 4, {
-      size: fitSize(page, fitted, strong ? 9 : 8.5, box),
-      color: strong ? '#0f172a' : '#111827',
-      align: 'right',
-      width: box,
+    lines.forEach((line, lineIndex) => {
+      page.text(line, x + 4, top + 4 + lineIndex * LINE_HEIGHT, {
+        size: fitSize(page, line, strong ? 9 : 8.5, box),
+        color: strong ? '#0f172a' : '#111827',
+        align: 'right',
+        width: box,
+      });
     });
   });
-  page.rule(MARGIN, top + ROW_HEIGHT, right, { color: '#e5e7eb', width: 0.4 });
-  return top + ROW_HEIGHT;
+  page.rule(MARGIN, top + height, right, { color: '#e5e7eb', width: 0.4 });
+  return top + height;
 }
 
 /** The totals line: the payroll run's own totals, or a sum of the number columns. */
@@ -297,23 +310,25 @@ export function buildReportPdf(report, options = {}) {
   }
 
   rows.forEach((row, index) => {
-    if (top + ROW_HEIGHT > bottom) {
+    const cells = rowLines(page, row, columns, widths);
+    if (top + rowHeight(cells) > bottom) {
       page = doc.addPage();
       top = 40;
       page.text(options.title || report.type, MARGIN, top - 16, { size: 9, color: '#6b7280', align: 'right', width: usable });
       top = drawTableHead(page, top, columns, widths, width);
     }
-    top = drawRow(page, row, top, columns, widths, width, { zebra: index % 2 === 1 });
+    top = drawRow(page, cells, top, widths, width, { zebra: index % 2 === 1 });
   });
 
   const totals = rows.length ? totalsRow(report, columns) : null;
   if (totals) {
-    if (top + ROW_HEIGHT > bottom) {
+    const cells = rowLines(page, totals.values, columns, widths, { strong: true, label: totals.label });
+    if (top + rowHeight(cells) > bottom) {
       page = doc.addPage();
       top = 40;
       top = drawTableHead(page, top, columns, widths, width);
     }
-    top = drawRow(page, totals.values, top, columns, widths, width, { strong: true, label: totals.label });
+    top = drawRow(page, cells, top, widths, width, { strong: true });
   }
 
   doc.pages.forEach((current, index) => {

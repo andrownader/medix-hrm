@@ -297,8 +297,8 @@ export const DICT = {
   'pay.formulaReady': ['معتمدة', 'Confirmed'],
   'pay.formulaWaiting': ['بانتظار الاعتماد', 'Waiting for confirmation'],
   'pay.formulaVersion.per-shift-rate-v4-hours': [
-    'سعر الشفت ÷ ساعات الشفت = سعر الساعة · الإضافي ×١ · التأخير ×٢ · الغياب ٣ أضعاف سعر الشفت',
-    'Shift rate ÷ shift hours = hourly · overtime ×1 · lateness ×2 · absence 3× shift rate',
+    'سعر الشفت ÷ ساعات الشفت = سعر الساعة · الإضافي ×١ · التأخير ×٢ · الانصراف المبكر ×١ · الغياب ٣ أضعاف سعر الشفت',
+    'Shift rate ÷ shift hours = hourly · overtime ×1 · lateness ×2 · leaving early ×1 · absence 3× shift rate',
   ],
   'pay.lines': ['أسطر الكشف', 'Run lines'],
   'pay.rate': ['سعر الشيفت / الشهر', 'Rate'],

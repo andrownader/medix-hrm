@@ -39,6 +39,9 @@ export const SHIFT_HOURS = 8;
 /** Lateness costs double the hourly price (confirmed by the owner). */
 export const LATENESS_MULTIPLIER = 2;
 
+/** Leaving early costs the time missed and no more (decided 30 December 2026). */
+export const EARLY_DEPARTURE_MULTIPLIER = 1;
+
 /** Overtime pays the plain hourly price, with no premium on top (confirmed). */
 export const OVERTIME_MULTIPLIER = 1;
 
@@ -430,7 +433,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
       }
       if (earlyMinutes) {
         bucket.earlyMinutes += earlyMinutes;
-        bucket.earlyDeduction += (earlyMinutes / 60) * hourly * LATENESS_MULTIPLIER;
+        bucket.earlyDeduction += (earlyMinutes / 60) * hourly * EARLY_DEPARTURE_MULTIPLIER;
       }
       bucket.days += 1;
       byShift.set(key, bucket);
@@ -637,6 +640,7 @@ export function computePayFromDays({
     absenceMultiplier: ABSENCE_MULTIPLIER,
     shiftHours: assignedHours,
     latenessMultiplier: LATENESS_MULTIPLIER,
+    earlyDepartureMultiplier: EARLY_DEPARTURE_MULTIPLIER,
     overtimeMultiplier: OVERTIME_MULTIPLIER,
     // The hourly price implied by the assigned shift's price. Kept apart from
     // `hourlyRate`, which is the price of an hour for the hourly basis: two

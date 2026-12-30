@@ -127,6 +127,25 @@ async function actions(browser) {
   await card.locator('.btn.primary').click();
   await card.locator('.bar-row', { hasText: name }).waitFor({ timeout: 15000 });
   check('a new branch is offered to the door screens at once', (await page.locator('option', { hasText: name }).count()) > 0);
+  check('the menu carries the lab logo', await page.evaluate(() => document.querySelector('.sidebar-lab')?.naturalWidth > 0));
+
+  // On paper a long name wraps; it never runs over the column beside it.
+  await page.evaluate(() => { location.hash = '#/reports'; });
+  await page.waitForSelector('.report-sheet td');
+  await page.emulateMedia({ media: 'print' });
+  await page.setViewportSize({ width: 1047, height: 718 });
+  const spilled = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.report-sheet tbody tr')].slice(0, 20);
+    for (const row of rows) row.cells[2].textContent = 'عبدالرحمن محمد عبداللطيف إبراهيم الدسوقي عبدالمنعم';
+    return rows.flatMap((row) => [...row.cells]).filter((cell) => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const text = range.getBoundingClientRect();
+      const box = cell.getBoundingClientRect();
+      return text.width && (text.left < box.left - 1.5 || text.right > box.right + 1.5);
+    }).length;
+  });
+  check('nothing overlaps on the printed attendance report', spilled === 0);
   await context.close();
 }
 

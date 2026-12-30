@@ -332,7 +332,14 @@ function buildShell() {
     h(
       'div',
       { class: 'sidebar-head' },
-      themedMark({ size: 46 }),
+      // MEDIX is the product and the lab is whose system this is: both marks, as
+      // on every printed page.
+      h(
+        'span',
+        { class: 'sidebar-marks' },
+        themedMark({ size: 40 }),
+        h('img', { class: 'sidebar-lab', src: '/assets/lab-mark.png', alt: 'معامل النيل مصر — Nile Egypt Lab', width: 30, height: 42, decoding: 'sync' }),
+      ),
       h('span', { class: 'sidebar-company' }, i18n.pick(state.meta.company, 'name')),
     ),
     navEl,

@@ -79,6 +79,8 @@ export function ownPayslip(db, line) {
   const shift = shiftForEmployee(db, assigned, line.employee_id);
   const breakdown = line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown ?? null : null;
   const adjustments = line.adjustments_json ? JSON.parse(line.adjustments_json) : null;
+  // A month saved before the rule changed keeps the multiplier it was priced with.
+  const earlyTimes = breakdown?.earlyDepartureMultiplier ?? breakdown?.latenessMultiplier ?? 2;
   const deductions = [
     {
       key: 'insurance',
@@ -113,8 +115,8 @@ export function ownPayslip(db, line) {
       labelAr: 'خصم الانصراف المبكر',
       labelEn: 'Early departure',
       amount: breakdown?.earlyDepartureDeduction ?? null,
-      reasonAr: `${breakdown?.earlyDepartureHours ?? 0} ساعة انصراف مبكر × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} جنيه للساعة × ${breakdown?.latenessMultiplier ?? 2}`,
-      reasonEn: `${breakdown?.earlyDepartureHours ?? 0} h early × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} per hour × ${breakdown?.latenessMultiplier ?? 2}`,
+      reasonAr: `${breakdown?.earlyDepartureHours ?? 0} ساعة انصراف مبكر × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} جنيه للساعة${earlyTimes === 1 ? '' : ` × ${earlyTimes}`}`,
+      reasonEn: `${breakdown?.earlyDepartureHours ?? 0} h early × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} per hour${earlyTimes === 1 ? '' : ` × ${earlyTimes}`}`,
     },
     {
       key: 'lateness',
