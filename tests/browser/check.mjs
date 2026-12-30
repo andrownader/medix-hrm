@@ -147,6 +147,16 @@ async function actions(browser) {
   });
   check('nothing overlaps on the printed attendance report', spilled === 0);
   await context.close();
+
+  // The staff side of the sign-in page, with a name and a password.
+  const door = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const phone = await door.newPage();
+  await phone.goto(base, { waitUntil: 'networkidle' });
+  await phone.fill('input[name=employee_code]', ROLES.employee[0]);
+  await phone.fill('input[name=pin]', ROLES.employee[1]);
+  await phone.click('.login-card button[type=submit]');
+  check('an employee signs in from the staff side', await phone.waitForSelector('.topbar', { timeout: 20000 }).then(() => true, () => false));
+  await door.close();
 }
 
 let server = null;

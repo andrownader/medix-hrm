@@ -246,6 +246,7 @@ export function registerEmployeeRoutes(router) {
     const departmentId = ctx.query.get('department_id');
     const branchId = ctx.query.get('branch_id');
     const status = ctx.query.get('status');
+    const role = ctx.query.get('role');
     const includeArchived = ctx.query.get('include_archived') === '1';
     const page = Math.max(1, Number(ctx.query.get('page') || 1));
     const pageSize = Math.min(200, Math.max(5, Number(ctx.query.get('pageSize') || 20)));
@@ -271,6 +272,14 @@ export function registerEmployeeRoutes(router) {
     if (status) {
       filters.push('e.employment_status = ?');
       params.push(status);
+    }
+    if (role === 'none') {
+      filters.push('NOT EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id AND u.is_active = 1)');
+    } else if (role) {
+      filters.push(
+        'EXISTS (SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id WHERE u.employee_id = e.id AND u.is_active = 1 AND r.key = ?)',
+      );
+      params.push(role);
     }
 
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';

@@ -24,12 +24,12 @@ import {
 const t = (key, fallback) => i18n.t(key, fallback);
 
 export async function renderEmployees(ctx) {
-  const state = { search: '', department_id: '', branch_id: '', status: '', page: 1 };
+  const state = { search: '', department_id: '', branch_id: '', role: '', status: '', page: 1 };
   const container = h('div', {});
 
   async function load() {
     const params = { page: String(state.page), pageSize: '15' };
-    for (const key of ['search', 'department_id', 'branch_id', 'status']) {
+    for (const key of ['search', 'department_id', 'branch_id', 'role', 'status']) {
       if (state[key]) params[key] = state[key];
     }
     const data = await api.employees(params);
@@ -78,6 +78,19 @@ export async function renderEmployees(ctx) {
         ],
         onChange: (value) => {
           state.branch_id = value;
+          state.page = 1;
+          load();
+        },
+      }),
+      select({
+        value: state.role,
+        options: [
+          { value: '', label: `${t('common.role')}: ${t('common.all')}` },
+          ...(ctx.meta.roles || []).map((role) => ({ value: role.key, label: i18n.pick(role, 'name') })),
+          { value: 'none', label: t('emp.roleNone') },
+        ],
+        onChange: (value) => {
+          state.role = value;
           state.page = 1;
           load();
         },
