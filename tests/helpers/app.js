@@ -21,6 +21,14 @@ export function finish() {
   if (failed) process.exitCode = 1;
 }
 
+/** The month the demo attendance fills most, so a payroll test always has people to pay. */
+export function busiestMonth(db) {
+  const { month } = db
+    .prepare("SELECT substr(work_date, 1, 7) AS month FROM attendance_records WHERE status <> 'absent' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1")
+    .get();
+  return { year: Number(month.slice(0, 4)), month: Number(month.slice(5)), text: month };
+}
+
 /** The API over a demo database in memory, on a free port, with the database at hand. */
 export async function startApp() {
   const db = openDatabase(':memory:');

@@ -136,19 +136,23 @@ async function main() {
     const db = new DatabaseSync(DB_FILE);
     const shiftIds = db.prepare('SELECT id FROM shifts ORDER BY start_time').all().map((row) => row.id);
     const nightShift = shiftIds[2] ?? shiftIds[0];
-    const day = (n) => `2026-12-${String(n).padStart(2, '0')}`;
+    // Both shifts today, in Cairo, so the month being paid is also the dashboard's.
+    const cairo = (offset) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() + offset * 864e5));
+    const today = cairo(0);
+    const tomorrow = cairo(1);
+    db.prepare('DELETE FROM holidays WHERE holiday_date = ?').run(today);
     db.prepare('DELETE FROM attendance_records WHERE employee_id = ?').run(doctor.id);
     const insert = db.prepare(
       `INSERT INTO attendance_records (employee_id, work_date, shift_id, check_in_at, check_out_at, worked_minutes, status)
        VALUES (?, ?, ?, ?, ?, ?, 'present')`,
     );
     // 09:00 → 17:00 is 8 hours.
-    insert.run(doctor.id, day(2), shiftIds[0], `${day(2)}T09:00:00`, `${day(2)}T17:00:00`, 480);
+    insert.run(doctor.id, today, shiftIds[0], `${today}T09:00:00`, `${today}T17:00:00`, 480);
     // 22:00 → 06:00 next day is 8 hours, not -16 and not 23.
-    insert.run(doctor.id, day(3), nightShift, `${day(3)}T22:00:00`, `${day(4)}T06:00:00`, 480);
+    insert.run(doctor.id, today, nightShift, `${today}T22:00:00`, `${tomorrow}T06:00:00`, 480);
     db.close();
 
-    const run = await owner.post('/api/payroll/runs', { year: 2026, month: 12 });
+    const run = await owner.post('/api/payroll/runs', { year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) });
     const runId = run.body?.run?.id;
     check('a run is prepared for the month', Boolean(runId), run.body);
     const detail = await owner.get(`/api/payroll/runs/${runId}`);
@@ -170,7 +174,7 @@ async function main() {
     // An hourly employee with no price is refused by name, not paid zero.
     const other = (employees.body.items || []).find((item) => item.code === 'EMP-0003');
     await owner.patch(`/api/employees/${other.id}`, { pay_basis: 'hourly' });
-    const second = await owner.post('/api/payroll/runs', { year: 2027, month: 1 });
+    const second = await owner.post('/api/payroll/runs', { year: Number(today.slice(0, 4)) + 1, month: 1 });
     const blocked = await owner.post(`/api/payroll/runs/${second.body.run.id}/approve`, {});
     check('a run with an unpriced hourly employee cannot be approved', blocked.status === 409, blocked.body);
     check(

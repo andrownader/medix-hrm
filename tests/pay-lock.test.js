@@ -4,7 +4,7 @@
  *
  * Run with: node tests/pay-lock.test.js
  */
-import { check, finish, startApp } from './helpers/app.js';
+import { busiestMonth, check, finish, startApp } from './helpers/app.js';
 
 const app = await startApp();
 const { db, owner } = app;
@@ -15,8 +15,7 @@ const staff = db.prepare('SELECT id, employee_code FROM employees WHERE archived
 staff.forEach((row, index) => {
   db.prepare("UPDATE employees SET pay_method = 'bank', bank_account = ? WHERE id = ?").run(`1520000${String(index).padStart(5, '0')}`, row.id);
 });
-const year = 2026;
-const month = 11;
+const { year, month, text: monthText } = busiestMonth(db);
 const created = await owner.json('POST', '/api/payroll/runs', { year, month });
 const runId = created.body?.run?.id;
 const paid = db.prepare('SELECT employee_id, employee_code, gross_amount FROM payroll_lines WHERE run_id = ? AND net_amount > 0 ORDER BY employee_code').all(runId);
@@ -24,7 +23,7 @@ check('the demo month pays several people', paid.length >= 4, paid.length);
 const [cash, bank] = paid;
 
 await owner.json('PATCH', `/api/employees/${cash.employee_id}`, { pay_method: 'manual' });
-const advance = await owner.json('PATCH', `/api/payroll/advances/${cash.employee_id}`, { year, month, percent: 10, paid_on: '2026-11-15' });
+const advance = await owner.json('PATCH', `/api/payroll/advances/${cash.employee_id}`, { year, month, percent: 10, paid_on: `${monthText}-15` });
 check('part of the month is paid early', advance.status === 200, advance);
 
 const cashSheet = async () => (await owner.json('GET', `/api/reports/payroll?year=${year}&month=${month}&pay_method=manual`)).body;
