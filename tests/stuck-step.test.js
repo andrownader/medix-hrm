@@ -96,22 +96,13 @@ async function signIn(email, password) {
   return { client, ok: response.status === 200, body: response.body };
 }
 
-/** The next two working days (Sun-Thu) at least `from` days ahead. */
-function workingPair(from) {
-  const date = new Date();
-  date.setDate(date.getDate() + from);
-  while ([5, 6].includes(date.getDay())) date.setDate(date.getDate() + 1);
-  const first = new Date(date);
-  const second = new Date(date);
-  second.setDate(second.getDate() + 1);
-  while ([5, 6].includes(second.getDay())) second.setDate(second.getDate() + 1);
-  return [first.toISOString().slice(0, 10), second.toISOString().slice(0, 10)];
-}
-
-function dayString(offset) {
-  const day = new Date();
-  day.setUTCDate(day.getUTCDate() + offset);
-  return day.toISOString().slice(0, 10);
+/** The first two working days in a row at least `from` days ahead: Sunday to Thursday, and no public holiday. */
+function workingPair(from, holidays) {
+  const at = (offset) => new Date(Date.now() + offset * 864e5);
+  const works = (day) => day.getUTCDay() <= 4 && !holidays.has(day.toISOString().slice(0, 10));
+  let offset = from;
+  while (!works(at(offset)) || !works(at(offset + 1))) offset += 1;
+  return [at(offset), at(offset + 1)].map((day) => day.toISOString().slice(0, 10));
 }
 
 async function main() {
@@ -139,6 +130,9 @@ async function main() {
     const employee = await signIn('employee@smarthrm.local', 'Employee@12345');
     const manager = await signIn('manager@smarthrm.local', 'Manager@12345');
     check('the three accounts sign in', admin.ok && employee.ok && manager.ok);
+    const holidays = new Set(((await admin.client.get('/api/holidays')).body.items || []).map((item) => item.date));
+    const firstLeave = workingPair(30, holidays);
+    const secondLeave = workingPair(45, holidays);
 
     const meta = await employee.client.get('/api/meta');
     const typeId = Object.fromEntries((meta.body.leaveTypes || []).map((type) => [type.key, type.id]));
@@ -163,8 +157,8 @@ async function main() {
     console.log('\n\x1b[1mA colleague with a login keeps his step\x1b[0m');
     const normal = await employee.client.post('/api/leaves', {
       leave_type_id: typeId.regular,
-      start_date: dayString(30),
-      end_date: dayString(31),
+      start_date: firstLeave[0],
+      end_date: firstLeave[1],
       reason: 'إجازة اعتيادية',
       substitute_employee_id: withAccount.id,
     });
@@ -177,8 +171,8 @@ async function main() {
     console.log('\n\x1b[1mA colleague without a login no longer freezes it\x1b[0m');
     const frozenBefore = await employee.client.post('/api/leaves', {
       leave_type_id: typeId.regular,
-      start_date: workingPair(40)[0],
-      end_date: workingPair(40)[1],
+      start_date: secondLeave[0],
+      end_date: secondLeave[1],
       reason: 'إجازة اعتيادية',
       substitute_employee_id: withoutAccount.id,
     });
