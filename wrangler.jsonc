@@ -44,7 +44,8 @@
       "NODE_ENV": "production",
       "HRM_DEMO": "1",
       "COOKIE_SECURE": "1",
-      "HRM_OBJECT_NAME": "branch",
+      // A new name is a new, empty storage: the copy fills itself with the lab of this version.
+      "HRM_OBJECT_NAME": "branch-2027-01-02",
       "HRM_RANDOM_TEMP_PASSWORDS": "1"
     }
   }

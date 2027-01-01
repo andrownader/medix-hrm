@@ -5,7 +5,7 @@
  */
 import { seesPay, withoutPay } from './employee-pay.js';
 
-const ABOUT_MONEY = /^(employee\.pay|payroll|payslip|loan|deduction|penalty|advance|incentive|bank)/;
+const ABOUT_MONEY = /^(employee\.pay|payroll|payslip|loan|fellowship|deduction|penalty|advance|incentive|bank)/;
 
 function clean(json, action) {
   if (!json) return json;

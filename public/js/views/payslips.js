@@ -1,6 +1,9 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, emptyState, statusBadge, logoMark, printLetterhead, printFootline, saveBlob, toast } from '../ui.js';
+import { percentText } from '../month-picker.js';
+import { pdfLink } from '../pdf-link.js';
+import { shortText } from './loan-page.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -46,13 +49,19 @@ function payslipSheet(payslip, ctx) {
     : t('emp.notSet');
 
   const monthlyBasis = payslip.payBasis === 'monthly';
+  // Paid for his work: a fixed part when he has one, his share, and no shifts to count.
+  const byPercent = Boolean(payslip.payByPercent);
+  const plain = (value) => i18n.fmtNumber(value, Number.isInteger(Number(value)) ? 0 : 2);
   const earnRows = [
-    line(t('pay.basis'), t(`pay.basis.${payslip.payBasis || 'per_shift'}`), ''),
-    ...(monthlyBasis
-      ? [line(t('emp.monthlySalary'), t('pay.fullMonth'), amount(payslip.monthlySalary, currency))]
+    line(t('pay.basis'), t(`pay.basis.${byPercent ? 'percent' : payslip.payBasis || 'per_shift'}`), ''),
+    ...(monthlyBasis && !(byPercent && !payslip.monthlySalary)
+      ? [line(t(byPercent ? 'pay.fixedPartShort' : 'emp.monthlySalary'), t('pay.fullMonth'), amount(payslip.monthlySalary, currency))]
       : []),
-    line(t('emp.shiftRate'), '', amount(payslip.shiftRate, currency)),
-    line(
+    byPercent && payslip.workPercent
+      ? line(t('pay.workShareRow'), t('pay.workShareHow').replace('{work}', plain(payslip.workAmount)).replace('{percent}%', percentText(payslip.workPercent)), amount(payslip.workShare, currency))
+      : null,
+    payslip.noAttendance ? null : line(t('emp.shiftRate'), '', amount(payslip.shiftRate, currency)),
+    payslip.noAttendance ? null : line(
       t('pay.paidShifts'),
       `${i18n.fmtNumber(payslip.workedShifts || 0)} ${t('pay.presentShifts')} · ${i18n.fmtNumber(payslip.leaveShifts || 0)} ${t('pay.leaveShifts')}`,
       i18n.fmtNumber(payslip.paidShifts || 0),
@@ -84,6 +93,16 @@ function payslipSheet(payslip, ctx) {
     ...(Number(payslip.unpaidLeaveDays || 0) > 0
       ? [line(t('pay.unpaidLeave'), t('pay.unpaidLeaveWhy'), h('bdi', {}, `${i18n.fmtNumber(payslip.unpaidLeaveDays)} ${t('pay.unpaidLeaveDays')}`))]
       : []),
+    // One punch of two: not paid, and not an absence either.
+    ...(Number(payslip.openDays || 0) > 0
+      ? [
+          line(
+            t('pay.openDays'),
+            t('pay.openDaysWhy') + (payslip.openHolidays ? `. ${t('pay.openDaysHoliday').replace('{n}', i18n.fmtNumber(payslip.openHolidays))}` : ''),
+            i18n.fmtNumber(payslip.openDays),
+          ),
+        ]
+      : []),
   ];
 
   // The loan as the person knows it: the whole, where he is in it, and what is left.
@@ -91,8 +110,9 @@ function payslipSheet(payslip, ctx) {
   const loanRows = loan
     ? [
         line(t('pay.loanTotal'), '', amount(loan.total, currency)),
-        line(t('pay.loanNumber'), '', h('bdi', {}, t('pay.loanNumberOf').replace('{k}', i18n.fmtNumber(loan.number)).replace('{n}', i18n.fmtNumber(loan.months)))),
-        line(t('pay.loanThis'), '', amount(loan.amount, currency)),
+        // A month that took nothing is no instalment, so it has no number.
+        line(t('pay.loanNumber'), '', loan.number ? h('bdi', {}, t('pay.loanNumberOf').replace('{k}', i18n.fmtNumber(loan.number)).replace('{n}', i18n.fmtNumber(loan.months))) : t('loan.state.none')),
+        line(t('pay.loanThis'), shortText(loan), amount(loan.amount, currency)),
         line(t('pay.loanLeft'), '', amount(loan.left, currency)),
       ]
     : [];
@@ -103,12 +123,14 @@ function payslipSheet(payslip, ctx) {
   );
 
   const incentiveRows = [
-    ...(overtimeRows.length ? overtimeRows : [line(t('pay.overtime'), '', amount(0, currency), { muted: true })]),
+    ...(overtimeRows.length ? overtimeRows : payslip.noAttendance ? [] : [line(t('pay.overtime'), '', amount(0, currency), { muted: true })]),
     ...((payslip.incentives || []).length
       ? (payslip.incentives || []).map((item) =>
           line(t('pay.incentives'), item.reasonAr || '', amount(item.amount, currency)),
         )
-      : [line(t('pay.incentives'), t('pay.noIncentives'), amount(0, currency), { muted: true })]),
+      : (payslip.bonuses || []).length ? [] : [line(t('pay.incentives'), t('pay.noIncentives'), amount(0, currency), { muted: true })]),
+    // What the owner gave, each on a line of its own with its occasion.
+    ...(payslip.bonuses || []).map((item) => line(i18n.pick(item, 'label'), item.reasonAr || '', amount(item.amount, currency))),
   ];
 
   const deductionRows = (payslip.deductions || []).filter((item) => Number(item.amount || 0) > 0).map((item) =>
@@ -133,7 +155,7 @@ function payslipSheet(payslip, ctx) {
       'tbody',
       {},
       section(t('pay.sectionEarnings'), earnRows),
-      section(t('pay.sectionAttendance'), attendanceRows),
+      payslip.noAttendance ? null : section(t('pay.sectionAttendance'), attendanceRows),
       section(t('pay.sectionIncentives'), incentiveRows),
       section(t('pay.sectionDeductions'), deductionRows.length ? deductionRows : [line(t('pay.noDeductions'), '', '', { muted: true })]),
       ...(Number(payslip.writtenOffAmount || 0) > 0
@@ -189,7 +211,7 @@ function payslipSheet(payslip, ctx) {
       { class: 'ps-identity' },
       h('span', {}, h('b', {}, payslip.nameAr)),
       h('span', {}, `${t('login.code')}: ${payslip.employeeCode}`),
-      h('span', {}, `${t('common.shift')}: ${shiftLine}`),
+      payslip.noAttendance ? null : h('span', {}, `${t('common.shift')}: ${shiftLine}`),
       h('span', {}, `${t('pay.period')}: ${period(payslip)}`),
     ),
     table,
@@ -223,7 +245,7 @@ function payslipSheet(payslip, ctx) {
           },
           t('pay.downloadPdf', 'تنزيل PDF'),
         ),
-        h('button', { class: 'btn ghost sm no-print', onclick: () => window.print() }, t('common.print')),
+        pdfLink(`/api/payslips/${payslip.id}/pdf`, { className: 'btn ghost sm no-print' }),
       ),
     ),
     footline,

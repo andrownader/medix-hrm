@@ -8,13 +8,14 @@ import { buildXlsx } from '../xlsx.js';
 import { PAY_FIELDS, askForPay, refusePayFields, writesPay } from '../services/employee-pay.js';
 import { shiftsOf, sitsAnywhere } from '../services/managers.js';
 import { freeUsername } from '../services/positions.js';
+import { REPRESENTATIVE } from '../services/representatives.js';
 import { createEmployeeRecord, updateEmployeeRecord } from './employees.js';
 
 /** What a sheet may change on a file that is already there. */
 const UPDATABLE = new Set([
   'first_name_ar', 'last_name_ar', 'first_name_en', 'last_name_en', 'phone', 'address', 'national_id', 'birth_date', 'gender',
   'department_id', 'branch_id', 'job_title_ar', 'job_title_en', 'hire_date', 'employment_status', 'contract_type',
-  'emergency_contact_name', 'emergency_contact_phone', ...PAY_FIELDS,
+  'emergency_contact_name', 'emergency_contact_phone', 'weekly_off_days', ...PAY_FIELDS,
 ]);
 
 /**
@@ -217,13 +218,15 @@ export function registerImportRoutes(router) {
           skipped.push({ employee_id: id, code: employee.employee_code, reason: 'مدير: حسابه بيتعمل من «المنصب» في كارته' });
           continue;
         }
-        const existing = get(ctx.db, 'SELECT id FROM users WHERE employee_id = ?', [id]);
-        if (existing) {
+        // A representative came in with an account that says what he is and opens nothing yet.
+        const existing = get(ctx.db, 'SELECT u.*, r.key AS role_key FROM users u JOIN roles r ON r.id = u.role_id WHERE u.employee_id = ?', [id]);
+        const unopened = existing?.role_key === REPRESENTATIVE && !existing.password_hash && !existing.pin_hash;
+        if (existing && !unopened) {
           skipped.push({ employee_id: id, code: employee.employee_code, reason: 'عنده حساب بالفعل' });
           continue;
         }
         const email = String(employee.email || '').toLowerCase();
-        if (email && get(ctx.db, 'SELECT id FROM users WHERE lower(email) = ?', [email])) {
+        if (email && !unopened && get(ctx.db, 'SELECT id FROM users WHERE lower(email) = ?', [email])) {
           skipped.push({ employee_id: id, code: employee.employee_code, reason: 'الإيميل مستخدم في حساب تاني' });
           continue;
         }
@@ -232,7 +235,9 @@ export function registerImportRoutes(router) {
         // will be handed on the slip. Nothing is invented in the email column.
         const finalName = freeUsername(ctx.db, email ? email.split('@')[0] : `${employee.first_name_en}.${employee.last_name_en}`);
         const temporary = sharedTemporary ?? temporaryPassword();
-        run(
+        if (unopened) {
+          run(ctx.db, 'UPDATE users SET username = ?, password_hash = ?, must_change_password = 1 WHERE id = ?', [finalName, hashPassword(temporary), existing.id]);
+        } else run(
           ctx.db,
           `INSERT INTO users (company_id, email, username, phone, password_hash, role_id, employee_id, is_active, locale, theme, must_change_password)
            VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'ar', 'light', 1)`,

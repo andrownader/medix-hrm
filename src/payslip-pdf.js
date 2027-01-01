@@ -1,6 +1,7 @@
 import { PdfDocument, A4 } from './pdf/document.js';
 import { DICT } from '../public/js/dict.js';
 import { readBundled } from './files.js';
+import { shortText } from './services/loan-table.js';
 
 /**
  * The official payslip, as a PDF file.
@@ -50,16 +51,31 @@ function count(value) {
 
 /* ------------------------------ the rows ------------------------------- */
 
+const basisText = (payslip) => ar(`pay.basis.${payslip.payByPercent ? 'percent' : payslip.payBasis || 'per_shift'}`);
+/** «قيمة الشغل 20,000 × 10%»: what the share was worked out from. */
+const workShareText = (payslip) =>
+  ar('pay.workShareHow').replace('{work}', count(payslip.workAmount)).replace('{percent}', count(payslip.workPercent));
+
+/** «مش محسوبة لحد ما تكتمل», and how many of them are holidays paid as not worked. */
+const openDaysText = (payslip) =>
+  ar('pay.openDaysWhy') + (payslip.openHolidays ? `. ${ar('pay.openDaysHoliday').replace('{n}', count(payslip.openHolidays))}` : '');
+
 /** The rows of one payslip, in the same order and wording as the screen. */
 export function payslipRows(payslip) {
   const monthly = payslip.payBasis === 'monthly';
+  // Paid for his work: a fixed part when he has one, his share, and no shifts to count.
+  const byPercent = Boolean(payslip.payByPercent);
+  const { noAttendance } = payslip;
   const earnings = [
-    { label: ar('pay.basis'), detail: ar(`pay.basis.${payslip.payBasis || 'per_shift'}`), amount: '' },
-    monthly
-      ? { label: ar('emp.monthlySalary'), detail: ar('pay.fullMonth'), amount: amount(payslip.monthlySalary) }
+    { label: ar('pay.basis'), detail: basisText(payslip), amount: '' },
+    monthly && !(byPercent && !payslip.monthlySalary)
+      ? { label: ar(byPercent ? 'pay.fixedPartShort' : 'emp.monthlySalary'), detail: ar('pay.fullMonth'), amount: amount(payslip.monthlySalary) }
       : null,
-    { label: ar('emp.shiftRate'), detail: '', amount: amount(payslip.shiftRate) },
-    {
+    byPercent && payslip.workPercent
+      ? { label: ar('pay.workShareRow'), detail: workShareText(payslip), amount: amount(payslip.workShare) }
+      : null,
+    noAttendance ? null : { label: ar('emp.shiftRate'), detail: '', amount: amount(payslip.shiftRate) },
+    noAttendance ? null : {
       label: ar('pay.paidShifts'),
       detail: `${count(payslip.workedShifts)} ${ar('pay.presentShifts')} · ${count(payslip.leaveShifts)} ${ar('pay.leaveShifts')}`,
       amount: count(payslip.paidShifts),
@@ -82,6 +98,9 @@ export function payslipRows(payslip) {
     Number(payslip.unpaidLeaveDays || 0) > 0
       ? { label: ar('pay.unpaidLeave'), detail: ar('pay.unpaidLeaveWhy'), amount: count(payslip.unpaidLeaveDays) }
       : null,
+    Number(payslip.openDays || 0) > 0
+      ? { label: ar('pay.openDays'), detail: openDaysText(payslip), amount: count(payslip.openDays) }
+      : null,
   ].filter(Boolean);
 
   // The whole loan, which instalment this is, what was taken, and what is left.
@@ -90,8 +109,9 @@ export function payslipRows(payslip) {
     ? [
         { section: ar('pay.sectionLoan') },
         { label: ar('pay.loanTotal'), detail: '', amount: amount(loan.total) },
-        { label: ar('pay.loanNumber'), detail: '', amount: ar('pay.loanNumberOf').replace('{k}', loan.number).replace('{n}', loan.months) },
-        { label: ar('pay.loanThis'), detail: '', amount: amount(loan.amount) },
+        // A month that took nothing is no instalment, so it has no number.
+        { label: ar('pay.loanNumber'), detail: '', amount: loan.number ? ar('pay.loanNumberOf').replace('{k}', loan.number).replace('{n}', loan.months) : ar('loan.state.none') },
+        { label: ar('pay.loanThis'), detail: shortText(loan), amount: amount(loan.amount) },
         { label: ar('pay.loanLeft'), detail: '', amount: amount(loan.left) },
       ]
     : [];
@@ -99,14 +119,17 @@ export function payslipRows(payslip) {
   const incentives = [
     ...((payslip.overtimeRows || []).length
       ? payslip.overtimeRows.map((row) => ({ label: ar('pay.overtime'), detail: row.reasonAr, amount: amount(row.amount) }))
-      : [{ label: ar('pay.overtime'), detail: '', amount: amount(0), muted: true }]),
+      : noAttendance ? [] : [{ label: ar('pay.overtime'), detail: '', amount: amount(0), muted: true }]),
     ...(payslip.incentives || []).map((item) => ({
       label: ar('pay.incentives'),
       detail: item.reasonAr || '',
       amount: amount(item.amount),
     })),
   ];
-  if (!(payslip.incentives || []).length) {
+  // What the owner gave, each on a line of its own with its occasion.
+  const bonuses = (payslip.bonuses || []).map((item) => ({ label: item.labelAr, detail: item.reasonAr || '', amount: amount(item.amount) }));
+  incentives.push(...bonuses);
+  if (!(payslip.incentives || []).length && !bonuses.length) {
     incentives.push({ label: ar('pay.incentives'), detail: ar('pay.noIncentives'), amount: '', muted: true });
   }
 
@@ -146,8 +169,7 @@ export function payslipRows(payslip) {
   return [
     { section: ar('pay.sectionEarnings') },
     ...earnings,
-    { section: ar('pay.sectionAttendance') },
-    ...attendance,
+    ...(noAttendance ? [] : [{ section: ar('pay.sectionAttendance') }, ...attendance]),
     { section: ar('pay.sectionIncentives') },
     ...incentives,
     { section: ar('pay.sectionDeductions') },
@@ -208,9 +230,9 @@ function drawPayslip(page, payslip, { printedBy }) {
     : ar('emp.notSet');
   field(page, ar('common.employee', 'الموظف'), payslip.nameAr, { x: RIGHT - 265, top: 114, width: 265 });
   field(page, ar('login.code'), payslip.employeeCode, { x: RIGHT - 265, top: 134, width: 265 });
-  field(page, ar('common.shift'), shift, { x: RIGHT - 265, top: 154, width: 265 });
+  if (!payslip.noAttendance) field(page, ar('common.shift'), shift, { x: RIGHT - 265, top: 154, width: 265 });
   field(page, ar('pay.period'), period(payslip), { x: LEFT, top: 114, width: 250 });
-  field(page, ar('pay.basis'), ar(`pay.basis.${payslip.payBasis || 'per_shift'}`), { x: LEFT, top: 134, width: 250 });
+  field(page, ar('pay.basis'), basisText(payslip), { x: LEFT, top: 134, width: 250 });
 
   // Table.
   let top = 186;

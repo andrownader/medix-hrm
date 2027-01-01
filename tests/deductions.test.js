@@ -1,7 +1,8 @@
 /**
  * A deduction: asked for by whoever manages the person, decided by the owner or the
  * system manager in his place, taken in that month's payroll, and read by each person
- * with what he may see. Whoever asks for a shift never learns its price.
+ * with what he may see. Whoever asks for a shift never learns its price. Finance makes
+ * its own on anybody, and that one counts at once.
  *
  * Run with: node tests/deductions.test.js
  */
@@ -116,6 +117,70 @@ try {
   db.prepare("UPDATE employees SET pay_basis = 'per_shift' WHERE id = ?").run(target);
   const unpriced = await ask(manager, april);
   check('nobody with no price at all is deducted by the shift', unpriced.status === 400 && !/\d{3}/.test(unpriced.body.error.message), unpriced.body);
+
+  console.log('\nNote 6: finance makes its own, on anybody');
+  const may = { month: 5 };
+  const make = (who, extra) => who.post('/api/deductions/direct', { employee_id: target, kind: 'fixed', amount: 250, reason_ar: 'تلف جهاز', year: YEAR, month: may.month, ...extra });
+  const offer = await list(finance);
+  const offered = (person) => offer.people.some((row) => row.id === person.employeeId);
+  check('finance picks from everybody, managers included, but himself and the owner', offer.direct === true && offer.canRequest && [employee, manager, admin, hr, accountant, system].every(offered) && !offered(finance) && !offered(owner));
+  for (const [name, who] of Object.entries({ owner, hr, manager, admin })) {
+    const no = await make(who);
+    check(`${name} does not, and the answer says who does`, no.status === 403 && no.body.error.message.includes('المدير المالي'), no.body);
+  }
+  // The page itself is closed to these two.
+  check('nor accounts, nor an employee', (await make(accountant)).status === 403 && (await make(employee)).status === 403);
+  check('not on himself', (await make(finance, { employee_id: finance.employeeId })).status === 403);
+  check('not on the owner', (await make(finance, { employee_id: owner.employeeId })).status === 403);
+  const gone = db.prepare('SELECT id FROM employees WHERE id NOT IN (SELECT employee_id FROM users WHERE employee_id IS NOT NULL) ORDER BY id LIMIT 1').get().id;
+  db.prepare("UPDATE employees SET archived_at = '2026-01-01' WHERE id = ?").run(gone);
+  check('not on somebody who left', (await make(finance, { employee_id: gone })).status === 403);
+  check('a reason is needed', (await make(finance, { reason_ar: '' })).status === 400);
+
+  db.prepare("UPDATE employees SET pay_basis = 'monthly', monthly_salary = 9000 WHERE id IN (?, ?)").run(target, manager.employeeId);
+  const mayRun = (await finance.post('/api/payroll/runs', { year: YEAR, month: may.month })).body.run;
+  const mayLine = async (id = target) => (await finance.get(`/api/payroll/runs/${mayRun.id}`)).body.lines.find((row) => row.employeeId === id);
+  const withOwner = () => db.prepare("UPDATE payroll_runs SET submitted_at = '2027-05-30T00:00:00.000Z' WHERE id = ?").run(mayRun.id);
+  const turn = async () => (await finance.get(`/api/payroll/runs/${mayRun.id}`)).body.run.turn;
+  withOwner();
+  const counts = Object.fromEntries(Object.entries({ owner, hr, employee, manager }).map(([name, who]) => [name, who.told().length]));
+  const own1 = await make(finance);
+  const id1 = own1.body.deduction.id;
+  check('it counts at once: approved, with its line in the pay', own1.status === 200 && stored(id1).status === 'approved' && stored(id1).direct === 1 && db.prepare('SELECT amount FROM payroll_adjustments WHERE id = ?').get(stored(id1).adjustment_id).amount === 250, own1.body);
+  check('the month being prepared has it, and comes back from the owner', (await mayLine()).deductionAmount === 250 && (await turn()) === 'finance');
+  const fresh = (name, who) => who.told().slice(counts[name]).filter((row) => row.type === 'deduction');
+  check('the owner is told, with the amount', fresh('owner', owner).length === 1 && fresh('owner', owner)[0].body_ar.includes('250 جنيه'), fresh('owner', owner));
+  check('HR is told, without it', fresh('hr', hr).length === 1 && fresh('hr', hr)[0].body_ar.includes('تلف جهاز') && !JSON.stringify(fresh('hr', hr)).includes('250'), fresh('hr', hr));
+  check('and so is the person, with the reason', fresh('employee', employee).length === 1 && fresh('employee', employee)[0].body_ar.includes('تلف جهاز') && fresh('employee', employee)[0].body_ar.includes('250 جنيه'), fresh('employee', employee));
+  const onPage = (await list(owner, `?year=${YEAR}&month=${may.month}`)).items.find((row) => row.id === id1);
+  check('the page marks it as made by finance, and nobody has to decide it', onPage.direct === true && onPage.directBy === 'finance_manager' && onPage.canDecide === false && onPage.canTakeBack === false, onPage);
+  check('HR reads it without the money', (await list(hr, `?year=${YEAR}&month=${may.month}`)).items.find((row) => row.id === id1).amount === null);
+  const onManager = await make(finance, { employee_id: manager.employeeId, kind: 'shift' });
+  check('on a manager too, by the shift at his own price', onManager.status === 200 && onManager.body.deduction.amount > 0 && (await mayLine(manager.employeeId)).deductionAmount === onManager.body.deduction.amount, onManager.body);
+  await finance.post('/api/penalties', { name_ar: 'جزاء له حد', kind: 'shift', max_amount: 120 });
+  const ceiling = db.prepare('SELECT MAX(id) AS id FROM penalty_catalogue').get().id;
+  const capped = await make(finance, { penalty_id: ceiling });
+  check('a penalty from the list is held to its ceiling', capped.body.deduction.amount === 120, capped.body);
+  const bySystem = await make(system, { amount: 10 });
+  check('the system manager does it in their place, under his own name', bySystem.status === 200 && bySystem.body.deduction.directBy === 'super_admin' && owner.told().at(-1).title_ar.startsWith('مدير النظام'), owner.told().at(-1));
+
+  const back = (id, body = { reason: 'اتصلح' }, who = finance) => who.post(`/api/deductions/${id}/take-back`, body);
+  withOwner();
+  check('taking it back needs a reason', (await back(id1, {})).status === 400);
+  for (const [name, who] of Object.entries({ owner, hr, manager, employee })) check(`${name} does not take it back`, (await back(id1, undefined, who)).status === 403);
+  const waitingOne = (await ask(manager, { month: 6, kind: 'fixed', amount: 5 })).body.deduction.id;
+  check("nor does finance a manager's request", (await back(waitingOne)).status === 409 && stored(waitingOne).status === 'pending');
+  await owner.post(`/api/deductions/${waitingOne}/approve`);
+  check('nor one the owner approved', (await back(waitingOne)).status === 409 && stored(waitingOne).status === 'approved' && stored(waitingOne).adjustment_id > 0);
+  const returned = await back(id1);
+  check('finance does, while the month is open: its line goes and the row says why', returned.status === 200 && returned.body.deduction.takenBack === true && stored(id1).decision_note === 'اتصلح' && stored(id1).adjustment_id === null && (await mayLine()).deductionAmount === 130, (await mayLine()).deductionAmount);
+  check('the month is priced again and back with finance', (await turn()) === 'finance');
+  check('the person, the owner and HR are told', employee.told().at(-1).body_ar.includes('اتصلح') && owner.told().at(-1).body_ar.includes('اتصلح') && hr.told().at(-1).body_ar.includes('اتصلح') && !/\d+ جنيه/.test(hr.told().at(-1).body_ar));
+  check('once only', (await back(id1)).status === 409);
+  check('both are in the log', ['deduction.direct', 'deduction.take_back'].every((action) => db.prepare('SELECT COUNT(*) AS n FROM audit_logs WHERE action = ?').get(action).n > 0));
+  db.prepare("UPDATE payroll_runs SET status = 'approved' WHERE id = ?").run(mayRun.id);
+  check('after the month is approved it stays, and no new one is made', (await back(capped.body.deduction.id)).status === 409 && (await make(finance)).status === 409 && (await list(finance, `?year=${YEAR}&month=${may.month}`)).items.every((row) => !row.canTakeBack));
+  check('a manager still goes through the owner', (await ask(manager, { month: 7, kind: 'fixed', amount: 9 })).body.deduction.status === 'pending');
 } finally {
   app.close();
 }

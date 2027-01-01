@@ -5,6 +5,7 @@ import { ApiError, sendJson, readJsonBody, parseCookies } from './http.js';
 import { pageForPath } from './pages.js';
 import { SESSION_COOKIE, userFromSession } from './auth.js';
 import { buildRoutes } from './api/index.js';
+import { closedPageReason } from './services/representatives.js';
 
 const PIN_EXEMPT = new Set([
   '/api/auth/pin',
@@ -72,7 +73,7 @@ function handleError(res, error) {
   }
   console.error('[hrm] unhandled error:', error);
   sendJson(res, 500, {
-    error: { code: 'internal_error', message: 'Something went wrong on the server' },
+    error: { code: 'internal_error', message: 'حصلت مشكلة عندنا. جرّب تاني، ولو اتكررت كلّم مدير النظام' },
   });
 }
 
@@ -101,7 +102,7 @@ export function createApi(db, { setupAllowed = true } = {}) {
     }
     if (!setupAllowed && url.pathname === '/api/setup' && req.method === 'POST') {
       sendJson(res, 403, {
-        error: { code: 'setup_disabled', message: 'Setup is switched off on this install.' },
+        error: { code: 'setup_disabled', message: 'التجهيز مقفول على النسخة دي' },
       });
       return;
     }
@@ -158,20 +159,20 @@ export function createApi(db, { setupAllowed = true } = {}) {
       url.pathname !== '/api/health' &&
       !url.pathname.startsWith('/api/setup')
     ) {
-      sendJson(res, 401, { error: { code: 'unauthorized', message: 'Authentication required' } });
+      sendJson(res, 401, { error: { code: 'unauthorized', message: 'سجّل دخولك الأول' } });
       return;
     }
 
     if (user && user.mustChangePin && !PIN_EXEMPT.has(url.pathname)) {
       sendJson(res, 403, {
-        error: { code: 'pin_change_required', message: 'Set a new PIN to continue' },
+        error: { code: 'pin_change_required', message: 'اختار رقم سري جديد عشان تكمل' },
       });
       return;
     }
 
     if (user && user.mustChangePassword && !PASSWORD_EXEMPT.has(url.pathname)) {
       sendJson(res, 403, {
-        error: { code: 'password_change_required', message: 'Set a new password to continue' },
+        error: { code: 'password_change_required', message: 'اختار كلمة سر جديدة عشان تكمل' },
       });
       return;
     }
@@ -180,7 +181,7 @@ export function createApi(db, { setupAllowed = true } = {}) {
     const readingOnly = gate && gate.writeOnly && req.method === 'GET';
     if (gate && !readingOnly && user && !canOpenPage(user, gate.page, url.pathname, req.method)) {
       sendJson(res, 403, {
-        error: { code: 'page_forbidden', message: 'هذه الصفحة غير مفعّلة لهذا الحساب' },
+        error: { code: 'page_forbidden', message: closedPageReason(user, gate.page.key) || 'هذه الصفحة غير مفعّلة لهذا الحساب' },
       });
       return;
     }

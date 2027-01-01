@@ -21,7 +21,7 @@ export function registerSetupRoutes(router) {
   }));
 
   router.post('/api/setup', async (ctx) => {
-    if (!needsSetup(ctx.db)) throw conflict('This installation is already set up');
+    if (!needsSetup(ctx.db)) throw conflict('النظام متجهز خلاص');
     const body = await ctx.body();
     const passwordError = validatePassword(body.password);
     if (passwordError) throw badRequest(passwordError);
@@ -45,7 +45,7 @@ export function registerSetupRoutes(router) {
         timezone: body.timezone || 'Africa/Cairo',
       });
     } catch (error) {
-      if (error.message === 'already_installed') throw conflict('This installation is already set up');
+      if (error.message === 'already_installed') throw conflict('النظام متجهز خلاص');
       throw badRequest(error.message);
     }
 

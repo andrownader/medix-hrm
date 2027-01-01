@@ -30,6 +30,8 @@ import { getApproval, inboxFor, requestsFor, stepsOf } from '../services/approva
 import { IN_PEOPLE, scopeFor } from '../services/managers.js';
 import { auditFor } from '../services/audit-view.js';
 import { unreadCount } from '../services/notify.js';
+import { REPRESENTATIVE, STAFF_ROLES, notRepresentative } from '../services/representatives.js';
+import { isHisDayOff, parseWeeklyOff } from '../services/weekly-off.js';
 import { addDays, minutesOfDay, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
 import { leaveBalancesFor } from '../leave-balances.js';
@@ -58,7 +60,7 @@ export function requirePerm(user, permission) {
 /** A locked account cannot go on guessing its current password or PIN from inside. */
 function refuseWhileLocked(user) {
   if (user?.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-    throw new ApiError(429, 'too_many_attempts', 'Too many failed attempts. Try again later.');
+    throw new ApiError(429, 'too_many_attempts', 'محاولات غلط كتير. جرّب تاني بعد شوية');
   }
 }
 
@@ -84,7 +86,7 @@ export function registerCoreRoutes(router) {
     let user;
     let accepts = (stored) => verifyPassword(password, stored.password_hash);
     if (employeeCode) {
-      if (!pin) throw badRequest('Employee code and PIN are required');
+      if (!pin) throw badRequest('اكتب الكود والرقم السري');
       user = get(
         ctx.db,
         `SELECT u.* FROM users u JOIN employees e ON e.id = u.employee_id
@@ -101,16 +103,16 @@ export function registerCoreRoutes(router) {
       // Codes are easy to guess, so a code opens only a staff account with a
       // password. Whoever manages others signs in with a name, as before.
       const role = user && get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
-      const mayUsePassword = user?.password_hash && (!byCode || role === 'employee');
+      const mayUsePassword = user?.password_hash && (!byCode || STAFF_ROLES.includes(role));
       // Nothing here can open. Answered as for a name nobody has: a reason of its
       // own would say that the code is a manager's.
       if (!user?.pin_hash && !mayUsePassword) {
         verifyPin(pin, DUMMY_PASSWORD_HASH);
-        throw unauthorized('Invalid email or password');
+        throw unauthorized('الاسم أو كلمة السر مش صح');
       }
       accepts = (stored) => (stored.pin_hash && verifyPin(pin, stored.pin_hash)) || (mayUsePassword && verifyPassword(secret, stored.password_hash));
     } else {
-      if (!email || !password) throw badRequest('Email and password are required');
+      if (!email || !password) throw badRequest('اكتب الاسم وكلمة السر');
       // A manager may sign in with a username such as "lab.manager", or with an email.
       user = get(
         ctx.db,
@@ -119,14 +121,15 @@ export function registerCoreRoutes(router) {
       );
       if (!user) {
         verifyPassword(password, DUMMY_PASSWORD_HASH);
-        throw unauthorized('Invalid email or password');
+        throw unauthorized('الاسم أو كلمة السر مش صح');
       }
     }
 
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-      throw unauthorized('Too many failed attempts. Try again later.');
+      // The code says why; the page that shows it never reads the words.
+      throw new ApiError(401, 'too_many_attempts', 'محاولات غلط كتير. جرّب تاني بعد شوية');
     }
-    if (!user.is_active) throw unauthorized('This account is disabled');
+    if (!user.is_active) throw unauthorized('الحساب ده موقوف. كلّم مدير النظام');
 
     const valid = accepts(user);
     if (!valid) {
@@ -138,7 +141,7 @@ export function registerCoreRoutes(router) {
         lockedUntil,
         user.id,
       ]);
-      throw unauthorized('Invalid email or password');
+      throw unauthorized('الاسم أو كلمة السر مش صح');
     }
 
     run(
@@ -164,16 +167,16 @@ export function registerCoreRoutes(router) {
     const currentPin = body.current_pin != null ? String(body.current_pin).trim() : '';
     const newPin = body.new_pin != null ? String(body.new_pin).trim() : '';
     if (!isValidPin(newPin)) {
-      throw badRequest('The PIN must be 4 to 6 digits and not a simple sequence', { field: 'new_pin' });
+      throw badRequest('الرقم السري من 4 لـ 6 أرقام، ومش متسلسل زي 1234', { field: 'new_pin' });
     }
     const row = get(ctx.db, 'SELECT * FROM users WHERE id = ?', [ctx.user.id]);
-    if (!row?.pin_hash) throw badRequest('This account has no PIN');
+    if (!row?.pin_hash) throw badRequest('الحساب ده مالوش رقم سري');
     refuseWhileLocked(row);
     if (!verifyPin(currentPin, row.pin_hash)) {
       recordFailedAttempt(ctx.db, row.id);
-      throw unauthorized('The current PIN is wrong');
+      throw unauthorized('الرقم السري الحالي غلط');
     }
-    if (currentPin === newPin) throw badRequest('Choose a PIN different from the current one');
+    if (currentPin === newPin) throw badRequest('اختار رقم سري غير الحالي');
     run(
       ctx.db,
       `UPDATE users SET pin_hash = ?, must_change_pin = 0, pin_updated_at = datetime('now'),
@@ -208,7 +211,7 @@ export function registerCoreRoutes(router) {
     const { locale, theme } = await ctx.body();
     const nextLocale = locale === 'en' || locale === 'ar' ? locale : null;
     const nextTheme = theme === 'light' || theme === 'dark' ? theme : null;
-    if (!nextLocale && !nextTheme) throw badRequest('Nothing to update');
+    if (!nextLocale && !nextTheme) throw badRequest('مفيش حاجة اتغيرت');
     if (nextLocale) run(ctx.db, 'UPDATE users SET locale = ? WHERE id = ?', [nextLocale, ctx.user.id]);
     if (nextTheme) run(ctx.db, 'UPDATE users SET theme = ? WHERE id = ?', [nextTheme, ctx.user.id]);
     return { ok: true, locale: nextLocale, theme: nextTheme };
@@ -217,18 +220,18 @@ export function registerCoreRoutes(router) {
   router.post('/api/auth/change-password', async (ctx) => {
     const { currentPassword, newPassword } = await ctx.body();
     const minLength = Number(getSetting(ctx.db, 'security.password_min_length', 8));
-    if (!currentPassword || !newPassword) throw badRequest('Current and new password are required');
+    if (!currentPassword || !newPassword) throw badRequest('اكتب كلمة السر الحالية والجديدة');
     if (String(newPassword).length < minLength) {
-      throw badRequest(`Password must be at least ${minLength} characters`);
+      throw badRequest(`كلمة السر لازم تكون ${minLength} حروف على الأقل`);
     }
     const row = get(ctx.db, 'SELECT password_hash, must_change_password, locked_until FROM users WHERE id = ?', [ctx.user.id]);
     refuseWhileLocked(row);
     if (!verifyPassword(currentPassword, row.password_hash)) {
       recordFailedAttempt(ctx.db, ctx.user.id);
-      throw badRequest('Current password is incorrect');
+      throw badRequest('كلمة السر الحالية غلط');
     }
     if (String(newPassword) === String(currentPassword)) {
-      throw badRequest('Choose a password different from the current one');
+      throw badRequest('اختار كلمة سر غير الحالية');
     }
     run(
       ctx.db,
@@ -309,13 +312,14 @@ export function registerCoreRoutes(router) {
     const tz = companyTimezone(ctx.db);
     const today = toDateString(new Date(), tz);
     const scope = scopeFor(ctx.db, ctx.user);
-    const teamFilter = scope.people ? `AND e.id ${IN_PEOPLE}` : '';
+    // These figures are about attendance, and a representative has none to be missing from.
+    const teamFilter = `${scope.people ? `AND e.id ${IN_PEOPLE}` : ''} AND ${notRepresentative()}`;
     const team = scope.people ? [scope.people] : [];
 
-    if (ctx.user.role === 'employee') return employeeDashboard(ctx, today);
+    if (STAFF_ROLES.includes(ctx.user.role)) return employeeDashboard(ctx, today);
 
     const params = [];
-    let where = 'ar.work_date = ?';
+    let where = `ar.work_date = ? AND ${notRepresentative()}`;
     params.push(today);
     if (scope.people) {
       where += ` AND e.id ${IN_PEOPLE}`;
@@ -339,9 +343,7 @@ export function registerCoreRoutes(router) {
 
     const employeeCount = get(
       ctx.db,
-      scope.people
-        ? `SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation') AND id ${IN_PEOPLE}`
-        : "SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation')",
+      `SELECT COUNT(*) AS c FROM employees e WHERE e.employment_status IN ('active','probation') ${teamFilter}`,
       team,
     );
 
@@ -361,7 +363,7 @@ export function registerCoreRoutes(router) {
            SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
            SUM(CASE WHEN ar.status = 'absent' THEN 1 ELSE 0 END) AS absent
          FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
-         WHERE ar.work_date = ? ${scope.people ? `AND e.id ${IN_PEOPLE}` : ''}`,
+         WHERE ar.work_date = ? ${teamFilter}`,
         scope.people ? [date, scope.people] : [date],
       );
       trend.push({
@@ -381,7 +383,7 @@ export function registerCoreRoutes(router) {
               COUNT(ar.id) AS total
        FROM departments d
        ${scope.people ? '' : 'LEFT '}JOIN employees e ON e.department_id = d.id AND e.employment_status IN ('active','probation')
-       ${scope.people ? `AND e.id ${IN_PEOPLE}` : ''}
+       ${teamFilter}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
        GROUP BY d.id ORDER BY d.id`,
       scope.people ? [scope.people, today] : [today],
@@ -422,15 +424,16 @@ export function registerCoreRoutes(router) {
     }));
 
     // Who has no record at all today and no approved leave covering it. They are
-    // "not recorded yet", which is not the same as absent.
+    // "not recorded yet", which is not the same as absent. His fixed day off is not waited for.
     const notRecorded = get(
       ctx.db,
       `SELECT COUNT(*) AS c FROM employees e
        WHERE e.employment_status IN ('active','probation') ${teamFilter}
          AND NOT EXISTS (SELECT 1 FROM attendance_records ar WHERE ar.employee_id = e.id AND ar.work_date = ?)
+         AND NOT ${isHisDayOff('?')}
          AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'approved'
                            AND ? BETWEEN lr.start_date AND lr.end_date)`,
-      [...team, today, today],
+      [...team, today, today, today],
     );
 
     // Today by shift: when it runs, how many belong to it, and the minute each
@@ -674,6 +677,9 @@ const waitingRow = (row) => ({
 
 function employeeDashboard(ctx, today) {
   const employeeId = ctx.user.employeeId;
+  // A representative's home is about his money and his messages. Days he worked before
+  // he became one stay on his file, and are not shown here as if they went on.
+  const outside = ctx.user.role === REPRESENTATIVE;
   // An account with no employee file behind it (an admin-only login, or a login
   // made before the record) has no figures to show. Say so instead of crashing.
   if (!employeeId) {
@@ -744,12 +750,20 @@ function employeeDashboard(ctx, today) {
   ).map((row) => getApproval(ctx.db, row.id));
   // One line per leave type, on the shift he is on: the same list the profile
   // shows, so the two screens cannot disagree.
-  const balances = leaveBalancesFor(
+  const balances = outside ? [] : leaveBalancesFor(
     ctx.db,
     employeeId,
     get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]),
   );
-  const recent = all(
+  const fund = outside
+    ? get(
+        ctx.db,
+        `SELECT amount, approved_amount, status, requested_at, paid_on FROM fellowship_requests
+         WHERE employee_id = ? ORDER BY id DESC LIMIT 1`,
+        [employeeId],
+      )
+    : null;
+  const recent = outside ? [] : all(
     ctx.db,
     `SELECT work_date, status, check_in_at, check_out_at, late_minutes, worked_minutes
      FROM attendance_records WHERE employee_id = ? ORDER BY work_date DESC LIMIT 7`,
@@ -779,8 +793,16 @@ function employeeDashboard(ctx, today) {
   return {
     date: today,
     scope: 'self',
+    representative: outside,
+    fund: fund && {
+      amount: Number(fund.approved_amount ?? fund.amount),
+      status: fund.status,
+      requestedAt: fund.requested_at,
+      paidOn: fund.paid_on,
+    },
     employee: {
       id: employee.id,
+      weeklyOffDays: parseWeeklyOff(employee.weekly_off_days),
       code: employee.employee_code,
       nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
       nameEn: `${employee.first_name_en} ${employee.last_name_en}`,

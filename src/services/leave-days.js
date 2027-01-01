@@ -14,9 +14,13 @@ import { leaveAdjustmentDays } from '../leave-balances.js';
 import { scopeMatches } from '../holiday-scope.js';
 import { addDays, eachDate, weekdayOf } from '../time.js';
 import { freeLeaveDays, leaveRules } from './leave-rules.js';
+import { weeklyOff, worksOn } from './weekly-off.js';
 
-/** Leave days = working days in the range, excluding weekends and official holidays. */
-export function countLeaveDays(db, startDate, endDate, religion = null) {
+/**
+ * Leave days = working days in the range, without weekends and official holidays. `off`
+ * is the person's own fixed days off (`weekly-off.js`), which replace the company's.
+ */
+export function countLeaveDays(db, startDate, endDate, religion = null, off = null) {
   const working = getSetting(db, 'work.working_days', [0, 1, 2, 3, 4]).map(Number);
   // A religious holiday is a working day for everybody else, so a leave that
   // falls on someone else's feast costs that person a day.
@@ -25,7 +29,7 @@ export function countLeaveDays(db, startDate, endDate, religion = null) {
       .filter((row) => scopeMatches(row.scope, religion))
       .map((row) => row.holiday_date),
   );
-  const dates = [...eachDate(startDate, endDate)].filter((date) => working.includes(weekdayOf(date)) && !holidays.has(date));
+  const dates = [...eachDate(startDate, endDate)].filter((date) => worksOn(off, date, working) && !holidays.has(date));
   return { days: dates.length, dates };
 }
 
@@ -38,9 +42,14 @@ function periodOf(date, period) {
 
 const costsNothing = (leaveType) => leaveType.key === 'sick' || !Number(leaveType.deducts_balance);
 
+/** The working days of somebody's leave, by his own religion and his own days off. */
+export function leaveDaysOf(db, employeeId, startDate, endDate) {
+  const religion = get(db, 'SELECT religion FROM employees WHERE id = ?', [Number(employeeId)])?.religion || null;
+  return countLeaveDays(db, startDate, endDate, religion, weeklyOff(db, employeeId));
+}
+
 /** The person's other leave that touches a stretch of time, sick leave aside, oldest first. */
 function otherLeave(db, employeeId, { from, to, exceptId = 0 }) {
-  const religion = get(db, 'SELECT religion FROM employees WHERE id = ?', [Number(employeeId)])?.religion || null;
   return all(
     db,
     `SELECT lr.id, lr.status, lr.start_date, lr.end_date FROM leave_requests lr JOIN leave_types lt ON lt.id = lr.leave_type_id
@@ -51,7 +60,7 @@ function otherLeave(db, employeeId, { from, to, exceptId = 0 }) {
     const written = all(db, 'SELECT DISTINCT work_date, charge FROM leave_request_days WHERE leave_request_id = ? ORDER BY work_date', [leave.id]);
     const days = written.length
       ? written.map((row) => ({ date: row.work_date, charge: row.charge }))
-      : countLeaveDays(db, leave.start_date, leave.end_date, religion).dates.map((date) => ({ date, charge: null }));
+      : leaveDaysOf(db, employeeId, leave.start_date, leave.end_date).dates.map((date) => ({ date, charge: null }));
     return { ...leave, days: days.filter((day) => day.date >= from && day.date <= to) };
   });
 }
@@ -89,8 +98,7 @@ export function leaveCharges(db, leave) {
   // A leave settled before days were written down has no answer to give.
   if (leave.status !== 'pending') return [];
   const leaveType = get(db, 'SELECT * FROM leave_types WHERE id = ?', [leave.leave_type_id]);
-  const religion = get(db, 'SELECT religion FROM employees WHERE id = ?', [leave.employee_id])?.religion || null;
-  const { dates } = countLeaveDays(db, leave.start_date, leave.end_date, religion);
+  const { dates } = leaveDaysOf(db, leave.employee_id, leave.start_date, leave.end_date);
   return chargeDays(db, { employeeId: leave.employee_id, leaveType, dates, leaveId: leave.id });
 }
 
@@ -194,7 +202,142 @@ export function fillFreePlaces(db, gone) {
   }
 }
 
-const monthIsClosed = (db, date) =>
+/* --------------- a day that stopped being a leave day, or is one again --------------- */
+
+const isCharged = (charge) => charge === 'balance' || charge === 'pay';
+
+/**
+ * Who holds the free places of one week or month once its days changed. `was` and `is` are
+ * its days in the order they were asked for; a day nobody wrote a charge for (it waits, or
+ * it is older than the charges) has null, and one that has just come back has undefined.
+ *
+ * The number of places is read from the days themselves, as they were given at the time:
+ * HR may have set another number since, and a holiday must not bring that up. `now` is
+ * today's number, for a week that never ran out.
+ */
+function sharePlaces(was, is, now, excessFrom) {
+  const atLeast = Math.max(0, ...was.map((day, i) => (day.charge === 'free' ? i + 1 : 0)));
+  const firstCharged = was.findIndex((day) => isCharged(day.charge));
+  const atMost = firstCharged < 0 ? Infinity : firstCharged;
+  if (atLeast <= atMost) {
+    const places = Math.min(Math.max(now, atLeast), atMost);
+    return is.map((day, i) => ({ ...day, charge: i < places ? 'free' : isCharged(day.charge) ? day.charge : excessFrom }));
+  }
+  // The number changed between two leaves of the same week, so no one number explains it.
+  // Whoever has a place keeps it: a place that is emptied goes to the first charged day, and
+  // a day that comes back takes the last place after it.
+  const out = is.map((day) => ({ ...day }));
+  const stay = new Set(is.map((day) => day.key));
+  let empty = was.filter((day) => day.charge === 'free' && !stay.has(day.key)).length;
+  out.forEach((day, i) => {
+    if (day.charge !== undefined) return;
+    const later = out.findLastIndex((other, j) => j > i && other.charge === 'free');
+    day.charge = empty > 0 || later >= 0 ? 'free' : excessFrom;
+    if (empty > 0) empty -= 1;
+    else if (later >= 0) out[later].charge = excessFrom;
+  });
+  for (const day of out) {
+    if (empty < 1 || !isCharged(day.charge)) continue;
+    day.charge = 'free';
+    empty -= 1;
+  }
+  return out;
+}
+
+/** The days of one leave before and after the change, each with what it costs. */
+function openBook(db, leave, flips) {
+  const rows = all(db, 'SELECT DISTINCT work_date, charge FROM leave_request_days WHERE leave_request_id = ?', [leave.id]);
+  const inside = [...flips].filter(([date]) => date >= leave.start_date && date <= leave.end_date);
+  // One approved before days were written down has none, and still has a number of days.
+  const written = leave.status === 'approved' && (rows.length > 0 || Number(leave.days) === 0);
+  const was = new Map(written ? rows.map((row) => [row.work_date, row.charge]) : leaveDaysOf(db, leave.employee_id, leave.start_date, leave.end_date).dates.map((date) => [date, null]));
+  if (!written) for (const [date, works] of inside) works ? was.delete(date) : was.set(date, null);
+  const is = new Map(was);
+  for (const [date, works] of inside) {
+    if (!works) is.delete(date);
+    else if (!is.has(date)) is.set(date, written ? undefined : null);
+  }
+  return { leave, written, was, is, counts: leave.type_key !== 'sick' };
+}
+
+/**
+ * Works a person's leave out again when some dates stopped being working days for him, or
+ * became working days again: a holiday was added, moved or deleted, or his card was put
+ * right. `before` and `after` say whether a date is a working day for him.
+ *
+ * A day that is not a leave day any more goes back to where it came from, and the days of
+ * the same week or month that were asked for after it are charged as if it had never been
+ * asked for. A day that is one again is taken again. What a leave took under older rules
+ * stays as it was. A request that still waits only has its number of days put right: what
+ * it costs is worked out when it is approved.
+ *
+ * Returns the leaves that changed, each with its days: what a day was charged to and is.
+ */
+export function reworkLeaves(db, employeeId, { dates, before, after }) {
+  const flips = new Map(dates.filter((date) => before(date) !== after(date)).map((date) => [date, after(date)]));
+  if (!flips.size) return [];
+  const rules = leaveRules(db);
+  const sorted = [...flips.keys()].sort();
+  const books = all(
+    db,
+    `SELECT lr.*, lt.key AS type_key, lt.deducts_balance FROM leave_requests lr JOIN leave_types lt ON lt.id = lr.leave_type_id
+     WHERE lr.employee_id = ? AND lr.status IN ('approved', 'pending') AND lr.start_date <= ? AND lr.end_date >= ? ORDER BY lr.id`,
+    [Number(employeeId), periodOf(sorted.at(-1), rules.period).to, periodOf(sorted[0], rules.period).from],
+  ).map((leave) => openBook(db, leave, flips));
+
+  const now = Math.floor(freeLeaveDays(db, employeeId, rules));
+  const periods = new Map();
+  for (const { was, is, counts } of books) {
+    if (!counts) continue;
+    for (const date of sorted) if (was.has(date) !== is.has(date)) periods.set(periodOf(date, rules.period).key, periodOf(date, rules.period));
+  }
+  for (const { from, to } of periods.values()) {
+    const inOrder = (side) =>
+      books.filter((book) => book.counts).flatMap((book) =>
+        [...book[side]].filter(([date]) => date >= from && date <= to).sort(([a], [b]) => a.localeCompare(b))
+          .map(([date, charge]) => ({ key: `${book.leave.id}|${date}`, date, charge, book })));
+    for (const day of sharePlaces(inOrder('was'), inOrder('is'), now, rules.excessFrom)) {
+      if (day.book.written) day.book.is.set(day.date, day.charge);
+    }
+  }
+  return books.map((book) => closeBook(db, book)).filter(Boolean);
+}
+
+/** Writes down what changed in one leave, and puts its balance right. */
+function closeBook(db, { leave, written, was, is }) {
+  // Sick leave costs nothing; an old leave took every one of its days from the balance.
+  const unwritten = costsNothing(leave) || leave.type_key === 'sick' ? 'free' : 'balance';
+  const cost = (side, date) => (side.has(date) ? (written ? side.get(date) ?? 'free' : unwritten) : null);
+  const days = [...new Set([...was.keys(), ...is.keys()])].sort()
+    .map((date) => ({ date, was: cost(was, date), is: cost(is, date) }))
+    .filter((day) => day.was !== day.is);
+  if (!days.length) return null;
+  const more = is.size - was.size;
+  const shifts = shiftsOfLeave(db, leave);
+  if (more) {
+    run(db, 'UPDATE leave_requests SET days = MAX(0, days + ?) WHERE id = ?', [more, leave.id]);
+    run(db, 'UPDATE leave_request_shifts SET days = MAX(0, days + ?) WHERE leave_request_id = ?', [more, leave.id]);
+  }
+  const result = { leave, days, daysBefore: Number(leave.days), daysAfter: Math.max(0, Number(leave.days) + more) };
+  if (leave.status !== 'approved') return result;
+  for (const day of written ? days : []) {
+    if (day.is === null) run(db, 'DELETE FROM leave_request_days WHERE leave_request_id = ? AND work_date = ?', [leave.id, day.date]);
+    else if (day.was !== null) run(db, 'UPDATE leave_request_days SET charge = ? WHERE leave_request_id = ? AND work_date = ?', [day.is, leave.id, day.date]);
+    else {
+      for (const { shift_id: shiftId } of shifts) {
+        run(db, 'INSERT OR IGNORE INTO leave_request_days (leave_request_id, employee_id, shift_id, work_date, charge) VALUES (?, ?, ?, ?, ?)', [
+          leave.id, leave.employee_id, shiftId, day.date, day.is,
+        ]);
+      }
+    }
+  }
+  const taken = days.filter((day) => day.is === 'balance').length - days.filter((day) => day.was === 'balance').length;
+  if (taken) moveBalance(db, leave, shifts.map((row) => ({ shiftId: row.shift_id, days: taken })), taken);
+  return result;
+}
+
+/** Whether the month of a date was approved or paid: its figures are history. */
+export const monthIsClosed = (db, date) =>
   Boolean(
     get(db, "SELECT id FROM payroll_runs WHERE period_year = ? AND period_month = ? AND status IN ('approved', 'paid') LIMIT 1", [
       Number(date.slice(0, 4)),

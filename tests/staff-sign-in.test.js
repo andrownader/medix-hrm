@@ -31,7 +31,7 @@ try {
   set({ password: 'Lab7kPq2x' });
   for (let i = 0; i < 5; i += 1) await staff(person.code, 'nothing');
   const locked = await staff(person.code, 'Lab7kPq2x');
-  check('five wrong tries lock the account', locked.status === 401 && /Too many/.test(locked.body.error.message), locked);
+  check('five wrong tries lock the account', locked.status === 401 && locked.body.error.code === 'too_many_attempts', locked);
   set({ password: 'Lab7kPq2x' });
 
   // A code is easy to guess, so it never leads to a manager's password.
@@ -52,7 +52,7 @@ try {
     const byName = await staff('mona.ali', 'Lab7kPq2x');
     check(`${role.key}: the username and the password`, byName.status === 200 && byName.body.user.role === role.key, byName);
     const byCode = await staff(person.code, 'Lab7kPq2x');
-    if (role.key === 'employee') check('employee: the code and the password', byCode.status === 200, byCode);
+    if (['employee', 'representative'].includes(role.key)) check(`${role.key}: the code and the password`, byCode.status === 200, byCode);
     else check(`${role.key}: the code and the password are refused, like an unknown name`, saysTheSame(byCode), byCode);
   }
   db.prepare("UPDATE users SET role_id = (SELECT id FROM roles WHERE key = 'employee') WHERE id = ?").run(person.id);
@@ -60,7 +60,7 @@ try {
   /* ---- the role filter of the directory ---- */
   const list = async (query) => (await owner.json('GET', `/api/employees?pageSize=200&${query}`)).body;
   const roles = (await owner.json('GET', '/api/meta')).body.roles;
-  check('the page is told the roles', roles.length === 8 && roles.every((role) => role.name_ar && role.name_en), roles);
+  check('the page is told the roles', roles.length === 9 && roles.every((role) => role.name_ar && role.name_en), roles);
   const managers = await list('role=department_manager');
   const expected = db.prepare("SELECT COUNT(*) AS n FROM employees e JOIN users u ON u.employee_id = e.id AND u.is_active = 1 JOIN roles r ON r.id = u.role_id WHERE r.key = 'department_manager' AND e.archived_at IS NULL").get().n;
   check('department managers only', managers.total === expected && expected > 0 && managers.items.length === expected, [managers.total, expected]);

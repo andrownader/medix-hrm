@@ -10,11 +10,15 @@
  */
 import { check, finish, startApp } from './helpers/app.js';
 import { ROLE_KEYS, signInRoles } from './helpers/roles.js';
+import { registerBonusRoutes } from '../src/api/bonuses.js';
 import { registerDeductionRoutes } from '../src/api/deductions.js';
+import { registerFellowshipRoutes } from '../src/api/fellowship.js';
 import { registerLoanRoutes } from '../src/api/loans.js';
+import { registerMonthWorkRoutes } from '../src/api/month-work.js';
 import { registerPayRuleRoutes } from '../src/api/pay-rules.js';
 import { registerPayrollReadinessRoutes } from '../src/api/payroll-readiness.js';
 import { registerPayrollRoutes } from '../src/api/payroll.js';
+import { registerPayrollSheetRoutes } from '../src/api/payroll-sheets.js';
 import { registerPenaltyRoutes } from '../src/api/penalties.js';
 import { registerReportRoutes } from '../src/api/reports.js';
 
@@ -32,6 +36,14 @@ const WHO = {
   'GET /api/payroll/runs': MONEY,
   'GET /api/payroll/runs/:id': MONEY,
   'GET /api/payroll/runs/:id/bank-file': MONEY,
+  'GET /api/payroll/runs/:id/sheet.pdf': MONEY,
+  'GET /api/payroll/cash': MONEY,
+  'GET /api/payroll/cash/sheet.pdf': MONEY,
+  'GET /api/payroll/cash/export.xlsx': MONEY,
+  'GET /api/payroll/work': MONEY,
+  // What the owner gives is his own page; finance reads it on the month, and nobody else knows.
+  'GET /api/bonuses': DECIDE,
+  'GET /api/bonuses/people': DECIDE,
   'GET /api/payroll/advances': PREPARE,
   'GET /api/payroll/bank-template': MONEY,
   'GET /api/payroll/bank-template/file': MONEY,
@@ -49,6 +61,11 @@ const WHO = {
   'GET /api/loans': LOANS,
   'GET /api/loans/mine': ROLE_KEYS,
   'GET /api/loans/:id': LOANS,
+  'GET /api/loans/:id/payments/:paymentId/receipt.pdf': LOANS,
+  'GET /api/fellowship': LOANS,
+  'GET /api/fellowship/mine': ROLE_KEYS,
+  'GET /api/fellowship/:id': LOANS,
+  'GET /api/fellowship/:id/receipt.pdf': LOANS,
   'GET /api/reports': null, 'GET /api/reports/employees': null, 'GET /api/reports/:type': null,
   'GET /api/reports/:type/export.pdf': null, 'GET /api/reports/:type/export.csv': null, 'GET /api/reports/:type/export.xlsx': null,
   'POST /api/payroll/runs': PREPARE,
@@ -56,6 +73,10 @@ const WHO = {
   'POST /api/payroll/runs/:id/submit': PREPARE,
   'POST /api/payroll/runs/:id/approve': DECIDE,
   'DELETE /api/payroll/runs/:id': PREPARE,
+  'POST /api/payroll/work': PREPARE,
+  'POST /api/bonuses': DECIDE,
+  'PATCH /api/bonuses/:id': DECIDE,
+  'POST /api/bonuses/take-back': DECIDE,
   'POST /api/payroll/advances': PREPARE,
   'PATCH /api/payroll/advances/:employeeId': PREPARE,
   'DELETE /api/payroll/advances/:employeeId': PREPARE,
@@ -65,6 +86,8 @@ const WHO = {
   'POST /api/payroll/incentives/bulk': PREPARE,
   'PATCH /api/payroll/incentives/bulk/:employeeId': PREPARE,
   'POST /api/deductions': ASK,
+  'POST /api/deductions/direct': PREPARE,
+  'POST /api/deductions/:id/take-back': PREPARE,
   'POST /api/deductions/:id/approve': DECIDE,
   'POST /api/deductions/:id/reject': DECIDE,
   'POST /api/penalties': MONEY,
@@ -74,9 +97,16 @@ const WHO = {
   'POST /api/loans': ROLE_KEYS,
   'POST /api/loans/:id/adjust': DECIDE,
   'POST /api/loans/:id/cancel': [],
+  'POST /api/loans/:id/schedule': PREPARE,
+  'POST /api/loans/:id/payments': [...PREPARE, 'accountant'],
+  'POST /api/loans/:id/payments/:paymentId/void': [...PREPARE, 'accountant'],
+  'POST /api/fellowship': ROLE_KEYS,
+  'POST /api/fellowship/:id/amount': ['accountant', 'super_admin'],
+  'POST /api/fellowship/:id/pay': ['accountant', 'super_admin'],
+  'POST /api/fellowship/:id/cancel': [],
 };
 
-const MONEY_KEY = /amount|salary|price(?!d)|gross|payable|bank|installment|remaining|insurance|(^|shift|hourly|assigned)rate$|^net|^was$/i;
+const MONEY_KEY = /amount|salary|percent|price(?!d)|gross|payable|bank|installment|remaining|insurance|(^|shift|hourly|assigned)rate$|^net|^was$/i;
 /** Every field of an answer that holds money, with its path. */
 function moneyIn(value, path = '') {
   if (Array.isArray(value)) return value.flatMap((item, i) => moneyIn(item, `${path}[${i}]`));
@@ -108,32 +138,42 @@ try {
   const draft = (await roles.finance_manager.post('/api/payroll/runs', { year: 2026, month: 11 })).body.run.id;
   db.prepare("INSERT INTO loans (company_id, employee_id, amount, months, installment, remaining_amount, status) VALUES (1, ?, 6111, 3, 2037, 6111, 'pending')").run(other);
   const loan = db.prepare('SELECT MAX(id) AS id FROM loans').get().id;
+  db.prepare("INSERT INTO loan_payments (loan_id, amount, paid_on) VALUES (?, 611, '2026-11-02')").run(loan);
+  db.prepare("INSERT INTO fellowship_requests (company_id, employee_id, reason, amount, status) VALUES (1, ?, 'death', 7222, 'pending')").run(other);
+  const fund = db.prepare('SELECT MAX(id) AS id FROM fellowship_requests').get().id;
   for (const kind of ['shift', 'half_shift']) await roles.department_manager.post('/api/deductions', { employee_id: target, kind, reason_ar: 'سبب للاختبار', year: 2026, month: 11 });
   await roles.department_manager.post('/api/deductions', { employee_id: target, kind: 'fixed', amount: 321, reason_ar: 'سبب للاختبار', year: 2026, month: 11 });
   const deduction = db.prepare('SELECT MIN(id) AS id FROM deduction_requests').get().id;
   await roles.finance_manager.post('/api/payroll/incentives', { employee_id: other, year: 2026, month: 11, amount: 500, reason_ar: 'حافز' });
   const bonus = db.prepare("SELECT id FROM payroll_adjustments WHERE kind = 'incentive'").get().id;
+  // And what the owner gave, for somebody paid a share of his work.
+  await roles.owner.post('/api/bonuses', { year: 2026, month: 11, kind: 'greeting', reason: 'عيد', items: [{ employee_id: other, amount: 640 }] });
+  const gift = db.prepare("SELECT id FROM payroll_adjustments WHERE source = 'greeting'").get().id;
+  db.prepare("UPDATE employees SET pay_basis = 'monthly', pay_by_percent = 1, work_percent = 12.5, pay_method = 'manual' WHERE id = ?").run(other);
+  await roles.finance_manager.post('/api/payroll/work', { year: 2026, month: 11, items: [{ employee_id: other, work_amount: 5000 }] });
   await roles.hr_manager.get('/api/penalties');
 
   const routes = [];
   const collect = Object.fromEntries(['get', 'post', 'patch', 'put', 'delete'].map((verb) => [verb, (path) => routes.push(`${verb.toUpperCase()} ${path}`)]));
-  for (const register of [registerPayrollRoutes, registerPayrollReadinessRoutes, registerDeductionRoutes, registerPenaltyRoutes, registerPayRuleRoutes, registerLoanRoutes, registerReportRoutes]) register(collect);
+  for (const register of [registerPayrollRoutes, registerPayrollSheetRoutes, registerMonthWorkRoutes, registerBonusRoutes, registerPayrollReadinessRoutes, registerDeductionRoutes, registerPenaltyRoutes, registerPayRuleRoutes, registerLoanRoutes, registerFellowshipRoutes, registerReportRoutes]) register(collect);
   const unplaced = routes.filter((route) => !(route in WHO));
   check('every route of the pay screens has a place in the table', unplaced.length === 0, unplaced);
 
   const line = db.prepare('SELECT id FROM payroll_lines WHERE run_id = ? AND employee_id = ?').get(approved, other).id;
   const ids = (route) => {
-    if (route.includes('/payslips/run/') || route.endsWith('bank-file') || route === 'GET /api/payroll/runs/:id') return approved;
+    if (route.includes('/payslips/run/') || route.endsWith('bank-file') || route.endsWith('/sheet.pdf') || route === 'GET /api/payroll/runs/:id') return approved;
     if (route.includes('payslips/')) return line;
     if (route.includes('/runs/')) return draft;
     if (route.includes('/loans/')) return loan;
+    if (route.includes('/fellowship/')) return fund;
     if (route.includes('/deductions/')) return deduction;
     if (route.includes('/incentives/')) return bonus;
+    if (route.includes('/bonuses/')) return gift;
     return 1;
   };
   const urlOf = (route, type = 'daily') =>
-    route.split(' ')[1].replace(':employeeId', other).replace(':type', type).replace(/:id/, ids(route))
-    + (route.startsWith('GET /api/payroll/advances') || route.includes('incentives') ? '?year=2026&month=11&percent=10' : route.includes('/reports/') ? '?from=2026-11-01&to=2026-11-30&year=2026&month=10' : route.includes('advances') ? '?year=2026&month=11' : '');
+    route.split(' ')[1].replace(':employeeId', other).replace(':type', type).replace(':paymentId', '1').replace(/:id/, ids(route))
+    + (route.startsWith('GET /api/payroll/advances') || route.includes('incentives') || /^GET .*\/(work|bonuses|cash.*)$/.test(route) ? '?year=2026&month=11&percent=10' : route.includes('/reports/') ? '?from=2026-11-01&to=2026-11-30&year=2026&month=10' : route.includes('advances') ? '?year=2026&month=11' : '');
 
   for (const key of ROLE_KEYS) {
     const me = roles[key];
@@ -157,8 +197,8 @@ try {
       if (prices.length) leaks.push(`${url}: ${prices[0]}`);
       if (response.status !== 200 || !String(response.headers.get('content-type')).includes('json')) return;
       let fields = moneyIn(JSON.parse(text));
-      // His own loan is his; the accountant signs loans.
-      if (route.endsWith('loans/mine') || (key === 'accountant' && route.includes('/loans'))) return;
+      // His own loan is his; the accountant signs loans and the fund, and reads their reports.
+      if (/(loans|fellowship)\/mine$/.test(route) || (key === 'accountant' && /\/(loans|fellowship)/.test(url))) return;
       // The fixed amount a manager typed himself, and the fixed amounts of the list he picks from.
       if (key === 'department_manager' && route === 'GET /api/deductions') fields = fields.filter((field) => !field.endsWith('.amount=321'));
       if (route === 'GET /api/penalties' && ASK.includes(key)) fields = [];
@@ -166,7 +206,7 @@ try {
     };
     for (const route of routes.filter((item) => item.startsWith('GET'))) {
       if (route.includes(':type')) {
-        for (const type of ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll']) await read(route, urlOf(route, type), type === 'payroll' ? MONEY : null);
+        for (const type of ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll', 'loans', 'fellowship']) await read(route, urlOf(route, type), { payroll: MONEY, loans: LOANS, fellowship: LOANS }[type] || null);
       } else if (route !== 'GET /api/reports') await read(route, urlOf(route), WHO[route]);
     }
     check(`${key}: every list and file answers him or refuses him as it should`, wrong.length === 0, wrong);
@@ -176,12 +216,12 @@ try {
   check('and the same search does find prices where they belong', (seen.match(PRICE) || []).length > 10 && moneyIn(JSON.parse(seen)).length > 100);
 
   // Writing. A refused role is tried on the real thing, so a missing check would show.
-  const before = () => ['payroll_runs', 'payroll_lines', 'payroll_adjustments', 'payroll_advances', 'deduction_requests', 'pay_rules', 'penalty_catalogue', 'bank_templates'].map((name) => db.prepare(`SELECT COUNT(*) AS c FROM ${name}`).get().c).join();
+  const before = () => ['payroll_runs', 'payroll_lines', 'payroll_adjustments', 'employee_month_work', 'payroll_advances', 'deduction_requests', 'pay_rules', 'penalty_catalogue', 'bank_templates', 'loan_month_changes', 'loan_payments', 'fellowship_requests'].map((name) => db.prepare(`SELECT COUNT(*) AS c FROM ${name}`).get().c).join();
   const counts = before();
-  const body = { year: 2026, month: 12, percent: 10, amount: 100, employee_id: target, reason_ar: 'سبب للاختبار', paid_on: '2026-12-01', values: { late: 9 }, name_ar: 'جديد', kind: 'fixed', max_amount: 5, months: 2 };
+  const body = { year: 2026, month: 12, percent: 10, amount: 100, employee_id: target, reason_ar: 'سبب للاختبار', paid_on: '2026-12-01', values: { late: 9 }, name_ar: 'جديد', kind: 'fixed', max_amount: 5, months: 2, reason: 'سبب للاختبار', items: [{ employee_id: target, amount: 5, work_amount: 5 }], ids: [1] };
   for (const key of ROLE_KEYS) {
     const wrong = [];
-    for (const route of routes.filter((item) => !item.startsWith('GET') && !item.startsWith('POST /api/loans'))) {
+    for (const route of routes.filter((item) => !item.startsWith('GET') && !/^POST \/api\/(loans|fellowship)(\/:id\/(adjust|cancel))?$/.test(item))) {
       const [method, path] = route.split(' ');
       if (WHO[route].includes(key)) continue;
       const answer = await roles[key].send(method, urlOf(route), method === 'DELETE' ? undefined : JSON.parse(JSON.stringify(body)));
@@ -199,11 +239,13 @@ try {
   }
   check('and every change that is his reaches him', reach.length === 0, reach);
 
-  console.log('\nA loan nobody else knows of');
+  console.log('\nA loan nobody else knows of, and a request to the fund');
   for (const key of ['hr_manager', 'admin_manager', 'department_manager', 'employee']) {
     const real = await roles[key].get(`/api/loans/${loan}`);
     const invented = await roles[key].get('/api/loans/999999');
     check(`${key}: a real loan answers exactly like one that never was`, real.status === 404 && JSON.stringify(real.body) === JSON.stringify(invented.body), [real.status, invented.status]);
+    const gift = await roles[key].get(`/api/fellowship/${fund}`);
+    check(`${key}: and so does a real request to the fund`, gift.status === 404 && JSON.stringify(gift.body) === JSON.stringify((await roles[key].get('/api/fellowship/999999')).body), gift);
   }
   const told = ['hr_manager', 'admin_manager', 'department_manager'].flatMap((key) => roles[key].told()).filter((row) => /سلف|loan/i.test(`${row.title_ar} ${row.body_ar} ${row.title_en}`));
   check('and no notification of theirs mentions one', told.length === 0, told);

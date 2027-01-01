@@ -97,7 +97,7 @@ export function savePolicy(db, companyId, requestType, levels) {
   // Moving the owner is refused, not put right in silence: the screen must not
   // believe it saved a chain that is not the one that runs.
   if (last.includes('owner') && roles.includes('owner') && roles.at(-1) !== 'owner') {
-    throw badRequest('The owner step is the last step and cannot be moved', { field: 'levels' });
+    throw badRequest('موافقة صاحب العمل هي الأخيرة، ومش بتتنقل', { field: 'levels' });
   }
   const chain = withFixed(requestType, roles).map((role, index) => ({ role, level: index + 1 }));
   run(

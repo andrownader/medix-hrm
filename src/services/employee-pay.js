@@ -8,9 +8,10 @@ import { forbidden } from '../http.js';
 import { can } from '../auth.js';
 import { accountsOf } from './seats.js';
 import { notifyUser } from './notify.js';
+import { representative } from './representatives.js';
 
 /** The columns of an employee's row that carry money, or how the money is paid. */
-export const PAY_COLUMNS = ['pay_basis', 'basic_salary', 'shift_rate', 'monthly_salary', 'hourly_rate', 'pay_method', 'bank_name', 'bank_account'];
+export const PAY_COLUMNS = ['pay_basis', 'basic_salary', 'shift_rate', 'monthly_salary', 'hourly_rate', 'pay_by_percent', 'work_percent', 'pay_method', 'bank_name', 'bank_account'];
 /** The same, with what is kept beside each price: the department a shift is worked in. */
 export const PAY_FIELDS = [...PAY_COLUMNS, 'shift_rates', 'shift_departments'];
 
@@ -32,14 +33,23 @@ export function withoutPay(row) {
 }
 
 /**
+ * True, in SQL over `employees e`, for somebody paid for his work and not for his
+ * time: no attendance, so no shift, absence, lateness or overtime ever prices him.
+ */
+export const OUTSIDE_ATTENDANCE = `(e.pay_by_percent = 1 OR ${representative('e.id')})`;
+
+/**
  * True, in SQL over `employees e`, for somebody whose pay is still to be written:
  * no hourly or monthly amount for a person paid that way, or a shift he works with
- * no price. The old single price counts for his main shift.
+ * no price. The old single price counts for his main shift. A share of his work has a
+ * fixed part that may be empty, so it is missing only when both are.
  */
 const PRICED = (shift) => `EXISTS (SELECT 1 FROM employee_shift_rates r WHERE r.employee_id = e.id AND r.shift_id = ${shift} AND r.rate > 0)`;
-export const PAY_MISSING = `(CASE e.pay_basis
-  WHEN 'hourly' THEN COALESCE(e.hourly_rate, 0) <= 0
-  WHEN 'monthly' THEN COALESCE(e.monthly_salary, 0) <= 0 AND COALESCE(e.shift_rate, 0) <= 0
+export const PAY_MISSING = `(CASE
+  WHEN e.pay_by_percent = 1 THEN COALESCE(e.monthly_salary, 0) <= 0 AND COALESCE(e.work_percent, 0) <= 0
+  WHEN ${representative('e.id')} THEN e.pay_basis <> 'monthly' OR COALESCE(e.monthly_salary, 0) <= 0
+  WHEN e.pay_basis = 'hourly' THEN COALESCE(e.hourly_rate, 0) <= 0
+  WHEN e.pay_basis = 'monthly' THEN COALESCE(e.monthly_salary, 0) <= 0 AND COALESCE(e.shift_rate, 0) <= 0
     AND NOT EXISTS (SELECT 1 FROM employee_shift_rates r WHERE r.employee_id = e.id AND r.rate > 0)
   ELSE CASE WHEN EXISTS (SELECT 1 FROM employee_shifts w WHERE w.employee_id = e.id)
     THEN EXISTS (SELECT 1 FROM employee_shifts w WHERE w.employee_id = e.id AND NOT ${PRICED('w.shift_id')}

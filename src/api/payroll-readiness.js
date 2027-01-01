@@ -1,8 +1,11 @@
 import { shiftForEmployee } from '../services/shift-times.js';
-import { all, get } from '../db.js';
+import { all, companyTimezone, get } from '../db.js';
 import { forbidden } from '../http.js';
 import { can } from '../auth.js';
 import { assignedShiftId, shiftDepartmentsFor, shiftRatesFor } from '../payroll.js';
+import { OUTSIDE_ATTENDANCE } from '../services/employee-pay.js';
+import { openDays } from '../services/open-days.js';
+import { addDays, toDateString } from '../time.js';
 
 /**
  * Payroll readiness: what would stop a correct run, per employee.
@@ -26,6 +29,7 @@ const BASIS_LABELS = {
   per_shift: ['بالشفت', 'Per shift'],
   monthly: ['بالشهر', 'Monthly'],
   hourly: ['بالساعة', 'Hourly'],
+  percent: ['نسبة من الشغل', 'Share of his work'],
 };
 
 function issue(code, severity, labelAr, labelEn, detail = null) {
@@ -35,9 +39,14 @@ function issue(code, severity, labelAr, labelEn, detail = null) {
 /** One employee's gaps, from the data the run actually reads. */
 function inspectEmployee(db, employee, { shifts }) {
   const issues = [];
-  const basis = ['per_shift', 'monthly', 'hourly'].includes(employee.pay_basis)
-    ? employee.pay_basis
-    : 'per_shift';
+  // Somebody who works outside has no shift to be assigned or priced.
+  const outside = Boolean(employee.outside_attendance);
+  const byPercent = Number(employee.pay_by_percent) === 1;
+  const basis = outside
+    ? 'monthly'
+    : ['per_shift', 'monthly', 'hourly'].includes(employee.pay_basis)
+      ? employee.pay_basis
+      : 'per_shift';
   if (!employee.pay_basis) {
     issues.push(issue('no_basis', 'block', 'أساس الأجر مش محدد', 'No pay basis'));
   }
@@ -49,7 +58,7 @@ function inspectEmployee(db, employee, { shifts }) {
   const rates = shiftRatesFor(db, employee.id);
   const shiftDepartments = shiftDepartmentsFor(db, employee.id);
   const assigned = assignedShiftId(db, employee);
-  const shiftRows = (enabled.length ? enabled : assigned ? [assigned] : []).map((shiftId) => {
+  const shiftRows = (outside ? [] : enabled.length ? enabled : assigned ? [assigned] : []).map((shiftId) => {
     const shift = shiftForEmployee(db, shifts.find((row) => Number(row.id) === Number(shiftId)) || null, employee.id);
     const rate = rates.has(Number(shiftId)) ? Number(rates.get(Number(shiftId))) : null;
     return {
@@ -65,7 +74,7 @@ function inspectEmployee(db, employee, { shifts }) {
     };
   });
 
-  if (!shiftRows.length) {
+  if (!shiftRows.length && !outside) {
     issues.push(issue('no_shift', 'block', 'مفيش شفت مسند', 'No shift assigned'));
   }
   const unpriced = shiftRows.filter((row) => row.rate == null || !(row.rate > 0));
@@ -83,7 +92,12 @@ function inspectEmployee(db, employee, { shifts }) {
   if (basis === 'hourly' && !(Number(employee.hourly_rate) > 0)) {
     issues.push(issue('no_hourly_rate', 'block', 'ناقص سعر الساعة', 'Hourly rate missing'));
   }
-  if (basis === 'monthly') {
+  if (outside) {
+    const fixed = employee.pay_basis === 'monthly' && Number(employee.monthly_salary) > 0;
+    if (!fixed && !(byPercent && Number(employee.work_percent) > 0)) {
+      issues.push(issue('no_outside_pay', 'block', 'ناقص المرتب الثابت أو النسبة', 'Fixed salary or percentage missing'));
+    }
+  } else if (basis === 'monthly') {
     const hasSalary = Number(employee.monthly_salary) > 0;
     const hasAssignedPrice = shiftRows.some((row) => Number(row.id) === Number(assigned) && row.rate > 0);
     if (!hasSalary && !hasAssignedPrice) {
@@ -95,8 +109,8 @@ function inspectEmployee(db, employee, { shifts }) {
 
   // The run prices absence and lateness from the assigned shift, so it is needed
   // even for an employee who is paid monthly.
-  if (!employee.shift_id && !enabled.length) {
-    // already reported as no_shift
+  if (outside || (!employee.shift_id && !enabled.length)) {
+    // no shift to have, or already reported as no_shift
   } else if (!employee.shift_id) {
     issues.push(issue('no_primary_shift', 'warn', 'مفيش شفت أساسي في الملف', 'No primary shift on the record'));
   }
@@ -135,8 +149,10 @@ function inspectEmployee(db, employee, { shifts }) {
     shiftAr: employee.shift_name_ar,
     shiftEn: employee.shift_name_en,
     payBasis: basis,
-    payBasisAr: BASIS_LABELS[basis][0],
-    payBasisEn: BASIS_LABELS[basis][1],
+    payBasisAr: BASIS_LABELS[byPercent ? 'percent' : basis][0],
+    payBasisEn: BASIS_LABELS[byPercent ? 'percent' : basis][1],
+    payByPercent: byPercent,
+    workPercent: employee.work_percent != null ? Number(employee.work_percent) : null,
     monthlySalary: employee.monthly_salary != null ? Number(employee.monthly_salary) : null,
     hourlyRate: employee.hourly_rate != null ? Number(employee.hourly_rate) : null,
     hireDate: employee.hire_date || null,
@@ -156,6 +172,8 @@ function withoutMoney(item) {
     payBasis: null,
     payBasisAr: null,
     payBasisEn: null,
+    payByPercent: null,
+    workPercent: null,
     monthlySalary: null,
     hourlyRate: null,
     bankName: null,
@@ -176,11 +194,25 @@ function access(user) {
   };
 }
 
+/**
+ * Days with one punch of two in the months whose pay is still open: last month and this
+ * one. They are not paid until somebody completes them, and they hold nothing back.
+ */
+function daysToComplete(db) {
+  const today = toDateString(new Date(), companyTimezone(db));
+  const from = `${addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7)}-01`;
+  const closed = new Set(
+    all(db, "SELECT period_year, period_month FROM payroll_runs WHERE status IN ('approved', 'paid')").map((row) => `${row.period_year}-${String(row.period_month).padStart(2, '0')}`),
+  );
+  const days = openDays(db, { from, to: today }).filter((day) => !closed.has(day.date.slice(0, 7)));
+  return { from, days: days.length, people: new Set(days.map((day) => day.employeeId)).size };
+}
+
 export function payrollReadiness(db, { companyId }) {
   const shifts = all(db, 'SELECT id, name_ar, name_en, start_time, end_time FROM shifts ORDER BY start_time, id');
   const employees = all(
     db,
-    `SELECT e.*, d.name_ar AS department_name_ar, d.name_en AS department_name_en,
+    `SELECT e.*, ${OUTSIDE_ATTENDANCE} AS outside_attendance, d.name_ar AS department_name_ar, d.name_en AS department_name_en,
             s.name_ar AS shift_name_ar, s.name_en AS shift_name_en
      FROM employees e
      LEFT JOIN departments d ON d.id = e.department_id
@@ -233,6 +265,7 @@ export function registerPayrollReadinessRoutes(router) {
       ...result,
       items: result.items.map(shape),
       ...flags,
+      openDays: { ...daysToComplete(ctx.db), canComplete: can(ctx.user, 'attendance.manage') },
       // The same list, in the shape the screen filters on.
       filters: result.issues.map((row) => row.code),
     };
@@ -244,7 +277,7 @@ export function registerPayrollReadinessRoutes(router) {
     const shifts = all(ctx.db, 'SELECT id, name_ar, name_en, start_time, end_time FROM shifts ORDER BY start_time, id');
     const employee = get(
       ctx.db,
-      `SELECT e.*, d.name_ar AS department_name_ar, d.name_en AS department_name_en,
+      `SELECT e.*, ${OUTSIDE_ATTENDANCE} AS outside_attendance, d.name_ar AS department_name_ar, d.name_en AS department_name_en,
               s.name_ar AS shift_name_ar, s.name_en AS shift_name_en
        FROM employees e
        LEFT JOIN departments d ON d.id = e.department_id

@@ -47,6 +47,9 @@ function isMark(cp) {
   );
 }
 
+/** Signs that open or close: in a line read from the right each is drawn as its mirror. */
+const MIRROR = new Map(['()', '[]', '«»'].flatMap(([open, close]) => [[open, close], [close, open]]));
+
 const ALEF_FAMILY = new Set([0x0622, 0x0623, 0x0625, 0x0627, 0x0671]);
 const LAM = 0x0644;
 
@@ -197,6 +200,16 @@ export class PdfFont {
         bufferRtl = null;
       };
       for (const character of word) {
+        // A bracket belongs to the line and not to the word it touches, so it stands on
+        // its own and the line decides which way it faces.
+        if (MIRROR.has(character)) {
+          flush();
+          tokens.push({
+            text: character, rtl: false, space: wordIndex > 0 && first, ...this.shapeLtr(character), mirrored: this.shapeLtr(MIRROR.get(character)).glyphs,
+          });
+          first = false;
+          continue;
+        }
         const code = character.codePointAt(0);
         const rtl = isRtlCode(code);
         if (bufferRtl !== null && rtl !== bufferRtl) flush();

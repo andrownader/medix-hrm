@@ -5,16 +5,19 @@
  * the leave is for; somebody on several shifts counts in each, and whoever works
  * all the shifts of the leave comes first. Not his own manager, who signs the next
  * step and would be agreeing with himself. For a manager of a team (PCR): another
- * manager of the same team. No other manager names a substitute.
+ * manager of the same team. No other manager names a substitute, and a
+ * representative, who works outside, is never one.
  */
 import { all } from '../db.js';
 import { IN_PEOPLE, managersFor, peopleParam, positionsOf, shiftsOf } from './managers.js';
 import { requesterKind } from './approval-policy.js';
+import { notRepresentative } from './representatives.js';
 
 const PERSON = `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
          e.job_title_ar, e.job_title_en,
          EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id AND u.is_active = 1) AS has_account
-  FROM employees e WHERE e.archived_at IS NULL AND e.employment_status IN ('active', 'probation')`;
+  FROM employees e WHERE e.archived_at IS NULL AND e.employment_status IN ('active', 'probation')
+    AND ${notRepresentative()}`;
 
 export function substitutesFor(db, employee, shiftIds) {
   const kind = requesterKind(db, employee.id);

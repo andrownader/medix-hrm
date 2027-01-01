@@ -30,10 +30,10 @@ try {
   const day = (date, { late = 0, early = 0, overtime = 0, status = 'present' } = {}) =>
     db
       .prepare(
-        `INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, late_minutes, early_departure_minutes, overtime_minutes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, check_out_at, late_minutes, early_departure_minutes, overtime_minutes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(person.id, date, shift.id, status, status === 'absent' ? null : `${date}T07:00:00.000Z`, late, early, overtime);
+      .run(person.id, date, shift.id, status, ...(status === 'absent' ? [null, null] : [`${date}T07:00:00.000Z`, `${date}T15:00:00.000Z`]), late, early, overtime);
   const priced = (from, to) => computePayFromDays({ payBasis: 'per_shift', pricing: dayPricing(db, person, from, to) }).breakdown;
   const rule = (key, value, from) => db.prepare('INSERT INTO pay_rules (key, value, effective_from) VALUES (?, ?, ?)').run(key, value, from);
 

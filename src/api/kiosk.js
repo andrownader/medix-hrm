@@ -39,10 +39,10 @@ export function registerKioskRoutes(router) {
     requireAdmin(ctx);
     const body = await ctx.body();
     const label = String(body.label || '').trim();
-    if (!label) throw badRequest('Give the device a name', { field: 'label' });
+    if (!label) throw badRequest('اكتب اسم للجهاز', { field: 'label' });
     const branchId = body.branch_id ? Number(body.branch_id) : null;
     const branch = branchId ? get(ctx.db, 'SELECT * FROM branches WHERE id = ?', [branchId]) : null;
-    if (!branch) throw badRequest('Choose the branch this device stands in', { field: 'branch_id' });
+    if (!branch) throw badRequest('اختار الفرع اللي الجهاز فيه', { field: 'branch_id' });
     const days = Math.min(365, Math.max(1, Number(body.days || 90)));
 
     const secret = newSecret();
@@ -69,7 +69,7 @@ export function registerKioskRoutes(router) {
     requireAdmin(ctx);
     const id = Number(ctx.params.id);
     const device = get(ctx.db, 'SELECT * FROM kiosk_devices WHERE id = ? AND company_id = ?', [id, ctx.user.companyId]);
-    if (!device) throw notFound('Device not found');
+    if (!device) throw notFound('الجهاز ده مش موجود');
     const secret = newSecret();
     run(ctx.db, 'UPDATE kiosk_devices SET secret_hash = ?, revoked_at = NULL WHERE id = ?', [hashSecret(secret), id]);
     const fresh = get(ctx.db, 'SELECT * FROM kiosk_devices WHERE id = ?', [id]);
@@ -80,7 +80,7 @@ export function registerKioskRoutes(router) {
     requireAdmin(ctx);
     const id = Number(ctx.params.id);
     const device = get(ctx.db, 'SELECT * FROM kiosk_devices WHERE id = ? AND company_id = ?', [id, ctx.user.companyId]);
-    if (!device) throw notFound('Device not found');
+    if (!device) throw notFound('الجهاز ده مش موجود');
     run(ctx.db, "UPDATE kiosk_devices SET revoked_at = datetime('now') WHERE id = ?", [id]);
     // Every token this device handed out stops working immediately.
     run(

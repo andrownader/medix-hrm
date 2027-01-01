@@ -1,22 +1,30 @@
 import { all, get, run, companyTimezone } from '../db.js';
 import { badRequest, forbidden, notFound } from '../http.js';
-import { getShift, isWorkingDay, refreshLateness } from '../services/attendance.js';
+import { getShift, refreshLateness, workingDays } from '../services/attendance.js';
+import { parseWeeklyOff, worksOn } from '../services/weekly-off.js';
 import { requirePerm } from './core.js';
 import {
   decideApproval,
   getApproval,
   inboxFor,
+  isPrivate,
   maySee,
   personOf,
+  refusalOf,
   requestsFor,
   signing,
   stepsOf,
   tellWaitingSigners,
 } from '../services/approvals.js';
 import { fillFreePlaces, leaveCharges, sumCharges, takeLeaveDays } from '../services/leave-days.js';
+import { reportFor } from '../services/photos.js';
 import { actsAsOwner } from '../services/seats.js';
 import { serializeRecord } from './attendance.js';
 import { eachDate, toDateString } from '../time.js';
+import { nextPeriod } from '../services/loan-table.js';
+import { priceLoansAgain } from './draft-months.js';
+import { fundDetail, settleFund } from './fellowship.js';
+import { loanOutlook } from './loans.js';
 import { fillRunLines } from './payroll.js';
 
 /** The database writes its own times in UTC without saying so; the screens read ISO. */
@@ -47,9 +55,20 @@ const shapeRow = (row) => ({
 /** A request the caller may read, or an answer that does not say whether it exists. */
 function readable(ctx) {
   const approval = getApproval(ctx.db, Number(ctx.params.id));
-  if (!approval) throw notFound('Approval request not found');
+  if (!approval || hiddenFrom(ctx, approval)) throw notFound('الطلب ده مش موجود');
   if (!maySee(ctx.db, ctx.user, approval.id)) throw forbidden();
   return approval;
+}
+
+/** A loan or a request to the fund that this account may not know of: it answers like a number never used. */
+const hiddenFrom = (ctx, approval) => isPrivate(approval) && !maySee(ctx.db, ctx.user, approval.id);
+
+/** For whoever signs a loan from the list: what the employee still owes, and when this one would start. */
+function owedBeside(db, row) {
+  if (row.request_type !== 'loan' || row.status !== 'pending') return {};
+  const loan = get(db, 'SELECT * FROM loans WHERE id = ?', [row.request_id]);
+  const outlook = loan && loanOutlook(db, loan);
+  return outlook?.openLeft ? { openLeft: outlook.openLeft, startsMonth: outlook.starts } : {};
 }
 
 /** What HR put right afterwards on the permit or the day a request was about: who, when and why. */
@@ -82,7 +101,7 @@ function rights(ctx, approval) {
 
 export function registerApprovalRoutes(router) {
   router.get('/api/approvals/inbox', (ctx) => {
-    const items = inboxFor(ctx.db, ctx.user).map((row) => ({ ...shapeRow(row), approverRole: row.approver_role }));
+    const items = inboxFor(ctx.db, ctx.user).map((row) => ({ ...shapeRow(row), approverRole: row.approver_role, ...owedBeside(ctx.db, row) }));
     return { items, count: items.length };
   });
 
@@ -93,7 +112,7 @@ export function registerApprovalRoutes(router) {
       items: items.map((row) => {
         if (row.status !== 'pending') return shapeRow(row);
         const approval = getApproval(ctx.db, row.id);
-        return { ...shapeRow(row), ...rights(ctx, approval), turn: stepsOf(ctx.db, approval).find((step) => step.state === 'now') || null };
+        return { ...shapeRow(row), ...owedBeside(ctx.db, row), ...rights(ctx, approval), turn: stepsOf(ctx.db, approval).find((step) => step.state === 'now') || null };
       }),
     };
   });
@@ -163,7 +182,7 @@ export function registerApprovalRoutes(router) {
               startTime: row.start_time,
               endTime: row.end_time,
             })),
-            attachmentNote: leave.attachment_path,
+            report: reportFor(ctx.db, ctx.user, leave),
             substitute: leave.substitute_employee_id
               ? {
                   id: leave.substitute_employee_id,
@@ -208,15 +227,9 @@ export function registerApprovalRoutes(router) {
            WHERE es.employee_id = ? ORDER BY es.is_primary DESC LIMIT 1`,
           [loan.employee_id],
         );
-        // Until the money is released, say which month the first installment will
-        // come from: the month after the release, as the owner decided.
-        const expectedMonth = (() => {
-          if (loan.first_deduction_month) return loan.first_deduction_month;
-          const today = toDateString(new Date(), companyTimezone(ctx.db));
-          const next = new Date(`${today}T00:00:00Z`);
-          next.setUTCMonth(next.getUTCMonth() + 1);
-          return next.toISOString().slice(0, 7);
-        })();
+        // What he still owes on other loans, and the months this one would run: the
+        // month after the release, or after the last instalment of the one before it.
+        const outlook = loanOutlook(ctx.db, loan);
         // The owner may change the amount or the months at his own step. When he
         // does, the number the employee asked for stays on the request, so the
         // finance and accounts steps see both figures instead of only the new one.
@@ -255,7 +268,10 @@ export function registerApprovalRoutes(router) {
         const firstCorrection = corrections[0] || null;
         detail = {
           kind: 'loan',
-          expectedFirstDeductionMonth: expectedMonth,
+          expectedFirstDeductionMonth: outlook.starts || loan.first_deduction_month,
+          expectedLastDeductionMonth: outlook.ends,
+          openLoans: outlook.openLoans,
+          openLeft: outlook.openLeft,
           id: loan.id,
           amount: loan.amount,
           months: loan.months,
@@ -268,7 +284,7 @@ export function registerApprovalRoutes(router) {
           remainingAmount: loan.remaining_amount,
           status: loan.status,
           reason: loan.reason,
-          firstDeductionMonth: loan.first_deduction_month,
+          firstDeductionMonth: loan.status === 'pending' ? null : outlook.starts || loan.first_deduction_month,
           requestedAt: loan.requested_at,
           approvedAt: loan.approved_at,
           shiftAr: currentShift?.name_ar ?? null,
@@ -286,6 +302,8 @@ export function registerApprovalRoutes(router) {
           })),
         };
       }
+    } else if (approval.request_type === 'fellowship') {
+      detail = fundDetail(ctx, approval);
     }
 
     return {
@@ -326,16 +344,16 @@ export function registerApprovalRoutes(router) {
    */
   router.post('/api/approvals/bulk', async (ctx) => {
     const body = await ctx.body();
-    if (body.decision !== 'approve') throw badRequest('Bulk decisions are limited to approve');
+    if (body.decision !== 'approve') throw badRequest('القرار الجماعي للموافقة بس. الرفض لكل طلب لوحده ومعاه السبب');
     const type = body.type ? String(body.type) : null;
-    if (type && !['permission', 'leave', 'loan', 'attendance'].includes(type)) {
+    if (type && !['permission', 'leave', 'loan', 'attendance', 'fellowship'].includes(type)) {
       throw badRequest('Unknown request type');
     }
     const ids = Array.isArray(body.ids)
       ? [...new Set(body.ids.map(Number).filter((value) => Number.isInteger(value) && value > 0))]
       : [];
-    if (!ids.length && !type) throw badRequest('Choose the requests or a request type');
-    if (ids.length > 200) throw badRequest('At most 200 requests in one action');
+    if (!ids.length && !type) throw badRequest('اختار الطلبات أو نوع الطلب');
+    if (ids.length > 200) throw badRequest('أقصى عدد في المرة الواحدة 200 طلب');
 
     const candidateIds = ids.length
       ? ids
@@ -345,7 +363,7 @@ export function registerApprovalRoutes(router) {
     const results = [];
     for (const approvalId of candidateIds) {
       const approval = getApproval(ctx.db, approvalId);
-      if (!approval) {
+      if (!approval || hiddenFrom(ctx, approval)) {
         results.push({ id: approvalId, ok: false, reason: 'not_found' });
         continue;
       }
@@ -405,6 +423,8 @@ export function registerApprovalRoutes(router) {
     const comment = body.comment ? String(body.comment).trim().slice(0, 500) : null;
     // Whoever asked reads why he was refused.
     if (decision === 'reject' && !comment) throw badRequest('اكتب سبب الرفض، صاحب الطلب هيقراه', { field: 'comment' });
+    const asked = getApproval(ctx.db, Number(ctx.params.id));
+    if (asked && hiddenFrom(ctx, asked)) throw notFound('الطلب ده مش موجود');
 
     return decideApproval(ctx.db, {
       approvalId: Number(ctx.params.id),
@@ -485,10 +505,11 @@ export function applyOutcome(ctx, approval, approved) {
     // Reflect the leave on the attendance calendar for today onwards.
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [leave.employee_id]);
     const shift = getShift(ctx.db, employee.shift_id);
+    const off = parseWeeklyOff(employee.weekly_off_days);
     const today = toDateString(new Date(), companyTimezone(ctx.db));
     for (const date of eachDate(leave.start_date, leave.end_date)) {
       if (date < today) continue;
-      if (shift && !isWorkingDay(shift, date)) continue;
+      if ((shift || off) && !worksOn(off, date, workingDays(shift))) continue;
       const exists = get(
         ctx.db,
         'SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ? ORDER BY id LIMIT 1',
@@ -527,27 +548,26 @@ export function applyOutcome(ctx, approval, approved) {
     const loan = get(ctx.db, 'SELECT * FROM loans WHERE id = ?', [approval.request_id]);
     if (!loan) return;
     if (!approved) {
-      const rejectedStep = approval.steps?.find((step) => step.status === 'rejected');
-      run(ctx.db, "UPDATE loans SET status = 'rejected', decision_note = ? WHERE id = ?", [
-        rejectedStep?.comment || null,
-        loan.id,
-      ]);
+      run(ctx.db, "UPDATE loans SET status = 'rejected', decision_note = ? WHERE id = ?", [refusalOf(ctx.db, approval), loan.id]);
       return;
     }
     // The last yes releases the money. The owner decided the first installment
     // comes from the month AFTER the release, so a November loan starts in the
     // December payroll.
-    const tz = companyTimezone(ctx.db);
-    const released = toDateString(new Date(), tz);
-    const next = new Date(`${released}T00:00:00Z`);
-    next.setUTCMonth(next.getUTCMonth() + 1);
+    const released = toDateString(new Date(), companyTimezone(ctx.db));
     // A start month already agreed with finance wins over the automatic one.
-    const month = loan.first_deduction_month || next.toISOString().slice(0, 7);
+    // Somebody still repaying another loan starts this one after it: the table moves
+    // it by itself, so the month kept here is only the earliest it may start.
+    const month = loan.first_deduction_month || nextPeriod(released.slice(0, 7));
     run(
       ctx.db,
       `UPDATE loans SET status = 'approved', approved_at = ?, first_deduction_month = ?, remaining_amount = ?
        WHERE id = ?`,
       [now, month, loan.amount, loan.id],
     );
+    priceLoansAgain(ctx, loan.employee_id, { reason: 'loan.approved', whyAr: 'اتصرفت سلفة جديدة', whyEn: 'A new loan was released' });
+    return;
   }
+
+  if (approval.request_type === 'fellowship') settleFund(ctx, approval, approved);
 }

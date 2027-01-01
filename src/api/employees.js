@@ -1,4 +1,4 @@
-import { IN_PEOPLE, allManagers, managedPeople, managersFor, scopeFor, shiftsOf, sitsAnywhere } from '../services/managers.js';
+import { IN_PEOPLE, allManagers, managedPeople, managersFor, scopeFor, shiftsToAnswerOn, sitsAnywhere } from '../services/managers.js';
 import { all, get, run, getSetting, transaction } from '../db.js';
 import fs from 'node:fs';
 import { badRequest, conflict, forbidden, notFound, readJsonBody } from '../http.js';
@@ -15,6 +15,10 @@ import {
 import { requirePerm } from './core.js';
 import { can, canAny, generatePin, hashPassword, hashPin, isValidPin, revokeSessions, temporaryPassword } from '../auth.js';
 import { LEAVE_TYPES } from '../leave-types.js';
+import { openBalances } from '../services/shift-balances.js';
+import { REPRESENTATIVE, STAFF_ROLES, isRepresentative, representative } from '../services/representatives.js';
+import { parseWeeklyOff, readWeeklyOff, weeklyOffNames } from '../services/weekly-off.js';
+import { notifyEmployee } from '../services/notify.js';
 import { config } from '../config.js';
 import { currentEmployee } from './attendance.js';
 import {
@@ -30,6 +34,8 @@ import { accountProblem, normalizeAccount } from '../bank.js';
 import { employeeEmailProblem } from '../payslip-access.js';
 import { isRealDate } from '../time.js';
 import { freeLeaveDays, leaveRules } from '../services/leave-rules.js';
+import { changeCard } from '../services/leave-rework.js';
+import { repriceDrafts } from './holidays.js';
 import {
   PAY_COLUMNS, PAY_FIELDS, PAY_MISSING, askForPay, payIsMissing, refusePayFields, seesPay, waitingForPay, withoutPay, writesPay,
 } from '../services/employee-pay.js';
@@ -37,8 +43,16 @@ import { accountOf, freeUsername, givePosition, otherSystemManagers, positionOf,
 import { accountsOf } from '../services/seats.js';
 import { leaveAllSeats } from '../services/managers.js';
 
-function employeeRole(db) {
-  return get(db, "SELECT id FROM roles WHERE key = 'employee'");
+const roleId = (db, key = 'employee') => get(db, 'SELECT id FROM roles WHERE key = ?', [key])?.id;
+
+/**
+ * What somebody is when his file is made. HR adds employees and representatives; every
+ * other position is chosen on the card, by whoever holds `positions.manage`.
+ */
+function readNewRole(value) {
+  const role = value || 'employee';
+  if (!STAFF_ROLES.includes(role)) throw badRequest('الإضافة لموظف أو مندوب. أي منصب تاني بيتحدد من «المنصب» في كارته بعد الحفظ.', { field: 'role' });
+  return role;
 }
 
 /** The next free EMP number. */
@@ -60,7 +74,7 @@ function accountRoleKey(db, userRow) {
  */
 function assertMayManageLinkedAccount(ctx, userRow, employeeId) {
   const roleKey = userRow ? accountRoleKey(ctx.db, userRow) : 'employee';
-  if (roleKey === 'employee' && !sitsAnywhere(ctx.db, employeeId)) return;
+  if (STAFF_ROLES.includes(roleKey) && !sitsAnywhere(ctx.db, employeeId)) return;
   if (!can(ctx.user, 'users.manage')) throw forbidden();
   if (roleKey === 'super_admin' && otherSystemManagers(ctx.db, userRow.id) === 0) {
     throw forbidden();
@@ -120,6 +134,9 @@ function shapeEmployee(row, { personal, pay, payState }) {
     archivedAt: row.archived_at,
     // Cleared by the owner to punch in and out from anywhere, not just the branch.
     allowAnyLocation: Number(row.allow_any_location) === 1,
+    // His fixed days off in the week; null follows his shift and the company.
+    weeklyOffDays: parseWeeklyOff(row.weekly_off_days),
+    isRepresentative: Boolean(row.is_representative),
     // Personal data: HR, the owner, the system manager and the person himself.
     ...(personal
       ? { nationalId: row.national_id, birthDate: row.birth_date, address: row.address, religion: row.religion || null }
@@ -133,6 +150,9 @@ function shapeEmployee(row, { personal, pay, payState }) {
           shiftRate: row.shift_rate,
           monthlySalary: row.monthly_salary,
           hourlyRate: row.hourly_rate,
+          // A share of his own work, beside a monthly part that may be empty.
+          payByPercent: Number(row.pay_by_percent) === 1,
+          workPercent: row.work_percent,
           // Bank transfer or cash: the bank file only carries the bank ones.
           payMethod: row.pay_method === 'manual' ? 'manual' : 'bank',
           bankName: row.bank_name,
@@ -146,7 +166,7 @@ function shapeEmployee(row, { personal, pay, payState }) {
 const BASE_SELECT = `
   SELECT e.*, d.name_ar AS department_ar, d.name_en AS department_en,
          b.name_ar AS branch_ar, b.name_en AS branch_en,
-         s.name_ar AS shift_ar, s.name_en AS shift_en, ${PAY_MISSING} AS pay_missing
+         s.name_ar AS shift_ar, s.name_en AS shift_en, ${PAY_MISSING} AS pay_missing, ${representative()} AS is_representative
   FROM employees e
   JOIN departments d ON d.id = e.department_id
   JOIN branches b ON b.id = e.branch_id
@@ -166,7 +186,7 @@ function managersOf(db, employee) {
   if (above) {
     for (const holder of accountsOf(db, above)) if (holder.employeeId) found.set(Number(holder.employeeId), []);
   } else {
-    const shifts = shiftsOf(db, employee.id);
+    const shifts = shiftsToAnswerOn(db, employee.id);
     for (const shiftId of shifts.length ? shifts : [null]) {
       for (const id of managersFor(db, { departmentId: employee.department_id, shiftId })) {
         if (id === Number(employee.id)) continue;
@@ -391,7 +411,7 @@ export function registerEmployeeRoutes(router) {
       ownTimes: ownTimes.get(Number(shift.id)) || null,
       isPrimary: Boolean(shift.is_primary),
     }));
-    const balances = seesWork ? leaveBalancesFor(ctx.db, id, row) : [];
+    const balances = seesWork && !row.is_representative ? leaveBalancesFor(ctx.db, id, row) : [];
     // The name this person signs in with, for the account line on their file.
     // It is not a secret the way a PIN or a password is, but it belongs to the
     // account rather than the employee record, so it is only handed to someone
@@ -688,19 +708,17 @@ export function registerEmployeeRoutes(router) {
     const body = await ctx.body();
     const pin = body.pin != null ? String(body.pin).trim() : generatePin();
     if (!isValidPin(pin)) {
-      throw badRequest('The PIN must be 4 to 6 digits and not a simple sequence', { field: 'pin' });
+      throw badRequest('الرقم السري من 4 لـ 6 أرقام، ومش متسلسل زي 1234', { field: 'pin' });
     }
 
     let user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
     assertMayManageLinkedAccount(ctx, user, id);
     if (!user) {
-      const role = employeeRole(ctx.db);
-      if (!role) throw badRequest('Unknown role');
       run(
         ctx.db,
         `INSERT INTO users (company_id, email, phone, pin_hash, must_change_pin, role_id, employee_id)
          VALUES (?, ?, ?, ?, 1, ?, ?)`,
-        [ctx.user.companyId, employee.email || null, employee.phone || null, hashPin(pin), role.id, id],
+        [ctx.user.companyId, employee.email || null, employee.phone || null, hashPin(pin), roleId(ctx.db), id],
       );
       user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
       settleAccount(ctx.db, id);
@@ -736,8 +754,8 @@ export function registerEmployeeRoutes(router) {
     const id = Number(ctx.params.id);
     const body = await ctx.body();
     const user = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
-    if (!user) throw notFound('This employee has no account');
-    if (user.id === ctx.user.id) throw badRequest('You cannot disable your own account');
+    if (!user) throw notFound('الموظف ده مالوش حساب');
+    if (user.id === ctx.user.id) throw badRequest('ما ينفعش توقف حسابك انت');
     assertMayManageLinkedAccount(ctx, user, id);
     run(ctx.db, 'UPDATE users SET is_active = ? WHERE id = ?', [body.is_active ? 1 : 0, user.id]);
     if (!body.is_active) revokeSessions(ctx.db, user.id);
@@ -858,8 +876,8 @@ export function registerEmployeeRoutes(router) {
     if (!existing) throw notFound('الموظف غير موجود');
     const body = await ctx.body();
     const reason = String(body.reason || '').trim();
-    if (reason.length < 5) throw badRequest('An archive reason is required');
-    if (existing.id === ctx.user.employeeId) throw badRequest('You cannot archive your own record');
+    if (reason.length < 5) throw badRequest('اكتب سبب الأرشفة');
+    if (existing.id === ctx.user.employeeId) throw badRequest('ما ينفعش تأرشف ملفك انت');
     const linked = get(ctx.db, 'SELECT * FROM users WHERE employee_id = ?', [id]);
     assertMayManageLinkedAccount(ctx, linked, id);
 
@@ -909,6 +927,23 @@ function readPay(body) {
   body.shift_rate = readAmount(body.shift_rate, 'سعر الشفت', 'shift_rate');
   body.monthly_salary = readAmount(body.monthly_salary, 'الراتب الشهري', 'monthly_salary');
   body.hourly_rate = readAmount(body.hourly_rate, 'سعر الساعة', 'hourly_rate');
+  // A share of his work is paid by the month: its fixed part is the monthly salary.
+  // Any other way of paying him ends the share, and the percentage stays on file.
+  body.work_percent = readAmount(body.work_percent, 'النسبة', 'work_percent');
+  if (body.work_percent != null && !(body.work_percent > 0 && body.work_percent <= 100)) {
+    throw badRequest('النسبة لازم تكون أكبر من صفر ولحد 100', { field: 'work_percent' });
+  }
+  if (body.pay_by_percent !== undefined) {
+    body.pay_by_percent = [true, 1, '1'].includes(body.pay_by_percent) ? 1 : 0;
+    if (body.pay_by_percent) {
+      if (body.pay_basis !== undefined && body.pay_basis !== 'monthly') {
+        throw badRequest('النسبة من الشغل بتتحسب بالشهر، مش بالشفت ولا بالساعة', { field: 'pay_basis' });
+      }
+      body.pay_basis = 'monthly';
+    }
+  } else if (body.pay_basis !== undefined && body.pay_basis !== 'monthly') {
+    body.pay_by_percent = 0;
+  }
   // A price for each shift, as { shiftId: price } or as a list; one shape from here on.
   if (body.shift_rates !== undefined) {
     const rows = Array.isArray(body.shift_rates)
@@ -953,8 +988,8 @@ function readFile(db, body, { isNew = false } = {}) {
   for (const [key, [table, message]] of Object.entries(PLACES)) {
     if (body[key] !== undefined && !get(db, `SELECT id FROM ${table} WHERE id = ?`, [Number(body[key]) || 0])) throw badRequest(message, { field: key });
   }
-  if (body.hire_date !== undefined && !isRealDate(String(body.hire_date))) throw badRequest('hire_date (YYYY-MM-DD) is required', { field: 'hire_date' });
-  if (body.birth_date && !isRealDate(String(body.birth_date))) throw badRequest('birth_date must be a real YYYY-MM-DD date', { field: 'birth_date' });
+  if (body.hire_date !== undefined && !isRealDate(String(body.hire_date))) throw badRequest('اكتب تاريخ التعيين', { field: 'hire_date' });
+  if (body.birth_date && !isRealDate(String(body.birth_date))) throw badRequest('تاريخ الميلاد مش صحيح', { field: 'birth_date' });
   const shifts = body.shift_ids !== undefined ? body.shift_ids : body.shift_id ? [body.shift_id] : isNew ? [] : undefined;
   if (shifts === undefined) return null;
   if (!Array.isArray(shifts)) throw badRequest('الشفتات لازم تكون قايمة', { field: 'shift_ids' });
@@ -963,7 +998,19 @@ function readFile(db, body, { isNew = false } = {}) {
   return ids;
 }
 
+/** The person's own number of leave days without a deduction. Empty: he follows the general one. */
+function readFreeDays(db, value) {
+  if (value === null || value === '') return null;
+  const days = Number(value);
+  const most = leaveRules(db).period === 'month' ? 31 : 7;
+  if (!(Number.isInteger(days) && days >= 0 && days <= most)) {
+    throw badRequest(`اكتب عدد أيام من 0 لـ ${most}، أو سيبها فاضية عشان يمشي على القاعدة العامة`, { field: 'free_leave_days' });
+  }
+  return days;
+}
+
 const FILE_COLUMNS = [
+  'weekly_off_days',
   'first_name_ar', 'last_name_ar', 'first_name_en', 'last_name_en', 'email', 'phone', 'address', 'national_id', 'birth_date',
   'gender', 'religion', 'branch_id', 'department_id', 'job_title_ar', 'job_title_en', 'hire_date', 'employment_status',
   'contract_type', 'shift_id', 'annual_leave_balance', 'sick_leave_balance', 'emergency_contact_name', 'emergency_contact_phone',
@@ -1013,6 +1060,11 @@ export function updateEmployeeRecord(ctx, id, input) {
     }
     body.email = email || null;
   }
+  // None ticked is null: his shift and the company decide.
+  if (body.weekly_off_days !== undefined) body.weekly_off_days = readWeeklyOff(body.weekly_off_days);
+  if ((body.weekly_off_days || body.shift_ids?.length || body.shift_times) && isRepresentative(db, id)) {
+    throw badRequest('المندوب مالوش شفت ولا إجازة أسبوعية، لأنه مالوش حضور', { field: body.weekly_off_days ? 'weekly_off_days' : 'shift_ids' });
+  }
   // Religion is a choice between two, or empty - never free text.
   if (body.religion !== undefined) {
     const raw = String(body.religion || '').trim();
@@ -1022,17 +1074,17 @@ export function updateEmployeeRecord(ctx, id, input) {
     body.religion = raw || null;
   }
   readPay(body);
+  // He works outside and has no attendance, so a shift or an hour can never price him.
+  if (body.pay_basis !== undefined && body.pay_basis !== 'monthly' && isRepresentative(db, id)) {
+    throw badRequest('المندوب بيقبض مرتب شهري، أو نسبة من شغله، أو الاتنين. مالوش حضور يتحسب بالشفت أو الساعة.', { field: 'pay_basis' });
+  }
   // Shift membership is many-to-many: shift_ids replaces it when present.
   const listed = readFile(db, body);
   const shiftIds = body.shift_ids === undefined ? null : listed;
 
-  let freeDays;
-  if (body.free_leave_days !== undefined) {
-    freeDays = body.free_leave_days === null || body.free_leave_days === '' ? null : Number(body.free_leave_days);
-    const most = leaveRules(db).period === 'month' ? 31 : 7;
-    if (freeDays !== null && !(Number.isInteger(freeDays) && freeDays >= 0 && freeDays <= most)) {
-      throw badRequest(`اكتب عدد أيام من 0 لـ ${most}، أو سيبها فاضية عشان يمشي على القاعدة العامة`, { field: 'free_leave_days' });
-    }
+  const freeDays = body.free_leave_days === undefined ? undefined : readFreeDays(db, body.free_leave_days);
+  if (freeDays != null && isRepresentative(db, id)) {
+    throw badRequest('المندوب مالوش إجازات، فمالوش أيام من غير خصم', { field: 'free_leave_days' });
   }
 
   // His own hours on a shift: a pair keeps them, null goes back to the shift's.
@@ -1089,7 +1141,7 @@ export function updateEmployeeRecord(ctx, id, input) {
   const columns = [...FILE_COLUMNS, ...PAY_COLUMNS].filter((key) => body[key] !== undefined);
   const hasRates = ['shift_rates', 'shift_departments'].some((key) => body[key] !== undefined);
   if (!columns.length && !hasRates && !shiftIds && !['shift_times', 'free_leave_days', 'allow_any_location'].some((key) => body[key] !== undefined)) {
-    throw badRequest('Nothing to update');
+    throw badRequest('مفيش حاجة اتغيرت');
   }
 
   /* ------------------------------- writing ------------------------------- */
@@ -1139,6 +1191,19 @@ export function updateEmployeeRecord(ctx, id, input) {
       const shifts = (names) => (shiftsBefore === shiftsAfter ? {} : { shifts: names });
       log('employee.update', { ...only(existing, file), ...shifts(shiftsBefore) }, { ...only(after, file), ...shifts(shiftsAfter) });
     }
+    // Which days are his leave days follows both, so leave already approved does too.
+    const { effect, payDates } = changeCard(ctx, id, existing, after);
+    if (payDates.length) repriceDrafts(ctx, payDates);
+    if (file.includes('weekly_off_days')) {
+      const days = weeklyOffNames(parseWeeklyOff(after.weekly_off_days));
+      const also = (text, more) => (more ? `${text}. ${more}.` : text);
+      notifyEmployee(db, id, {
+        type: 'weekly_off', titleAr: 'إجازتك الأسبوعية اتغيّرت', titleEn: 'Your weekly day off changed',
+        bodyAr: also(days.ar || 'بقت حسب الشفت والشركة', effect && `وإجازتك اتحسبت من جديد، ف${effect.ar}`),
+        bodyEn: also(days.en || 'It follows your shift and the company now', effect && `Your leave was worked out again, so ${effect.en}`),
+        link: '#/profile',
+      });
+    }
     const pay = changed(PAY_COLUMNS);
     const pricesAfter = shiftPrices(db, id);
     if (pay.length || pricesBefore !== pricesAfter) {
@@ -1167,20 +1232,37 @@ export function updateEmployeeRecord(ctx, id, input) {
   return { ratesTouched, ignored };
 }
 
+/** What a file cannot be without, in the words of the form. */
+const NEEDED = {
+  first_name_ar: 'الاسم الأول بالعربي',
+  last_name_ar: 'اسم العائلة بالعربي',
+  first_name_en: 'الاسم الأول بالإنجليزي',
+  last_name_en: 'اسم العائلة بالإنجليزي',
+  department_id: 'القسم',
+  branch_id: 'الفرع',
+  hire_date: 'تاريخ التعيين',
+};
+
 /* The one place an employee record is created. The single-employee form and
    the bulk import both come through here, so balances, shifts, the audit
    entry and the code sequence cannot drift apart between the two. */
 export async function createEmployeeRecord(ctx, body) {
-  const required = ['first_name_ar', 'last_name_ar', 'first_name_en', 'last_name_en', 'department_id', 'branch_id', 'hire_date'];
-  const missing = required.filter((f) => !body[f]);
-  if (missing.length) throw badRequest(`Missing fields: ${missing.join(', ')}`);
+  const missing = Object.keys(NEEDED).filter((name) => !body[name]);
+  if (missing.length) throw badRequest(`ناقص: ${missing.map((name) => NEEDED[name]).join('، ')}`, { missing });
   // Whoever adds him may not be allowed to write his pay: then none is accepted.
   refusePayFields(ctx.user, body);
   body = { ...body };
+  if (body.free_leave_days !== undefined && !can(ctx.user, 'leave_days.manage')) {
+    throw forbidden('أيام الإجازة من غير خصم بتكتبها الموارد البشرية أو صاحب العمل');
+  }
+  const role = readNewRole(body.role);
   readPay(body);
   // Shifts are many-to-many: an employee can work more than one, and the first is
-  // the one his file shows.
-  const shiftIds = readFile(ctx.db, body, { isNew: true });
+  // the one his file shows. A representative works none, and has no day off to fix.
+  const shiftIds = role === REPRESENTATIVE ? [] : readFile(ctx.db, body, { isNew: true });
+  if (role === REPRESENTATIVE) readFile(ctx.db, { ...body, shift_id: undefined, shift_ids: undefined }, { isNew: true });
+  body.weekly_off_days = role === REPRESENTATIVE ? null : readWeeklyOff(body.weekly_off_days ?? null);
+  body.free_leave_days = role === REPRESENTATIVE ? null : readFreeDays(ctx.db, body.free_leave_days ?? null);
 
   // An email is not required: people sign in with a username, and the owner does
   // not have an address for everyone. Nothing is stored in its place.
@@ -1189,7 +1271,7 @@ export async function createEmployeeRecord(ctx, body) {
     const problem = employeeEmailProblem(ctx.db, email);
     if (problem) throw badRequest(problem, { field: 'email' });
     const emailTaken = get(ctx.db, 'SELECT id FROM employees WHERE lower(email) = lower(?)', [email]);
-    if (emailTaken) throw conflict('An employee with this email already exists');
+    if (emailTaken) throw conflict('فيه موظف تاني بنفس الإيميل');
   }
 
   // A code signs somebody in, so it may be neither another person's nor somebody's name.
@@ -1203,25 +1285,30 @@ export async function createEmployeeRecord(ctx, body) {
   const makesAccount = body.create_user !== false;
   const pin = !makesAccount ? null : body.pin ? String(body.pin).trim() : generatePin();
   if (makesAccount) {
-    if (!isValidPin(pin)) throw badRequest('The PIN must be 4 to 6 digits and not a simple sequence', { field: 'pin' });
-    if (email && get(ctx.db, 'SELECT id FROM users WHERE lower(email) = lower(?)', [email])) throw conflict('الإيميل مستخدم في حساب تاني', { field: 'email' });
+    if (!isValidPin(pin)) throw badRequest('الرقم السري من 4 لـ 6 أرقام، ومش متسلسل زي 1234', { field: 'pin' });
+  }
+  if ((makesAccount || role === REPRESENTATIVE) && email && get(ctx.db, 'SELECT id FROM users WHERE lower(email) = lower(?)', [email])) {
+    throw conflict('الإيميل مستخدم في حساب تاني', { field: 'email' });
   }
 
   // Everything is checked: from here it is all written, or none of it.
-  return transaction(ctx.db, () => writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin }));
+  return transaction(ctx.db, () => writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin, role }));
 }
 
-function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin }) {
+function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin, role }) {
+  const outside = role === REPRESENTATIVE;
+  // A fixed part, a percentage or both: never by the shift, which he does not work.
+  if (outside && !body.pay_basis) body.pay_basis = 'monthly';
   const inserted = run(
     ctx.db,
     `INSERT INTO employees
        (company_id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en, email, phone,
         address, national_id, birth_date, gender, religion, branch_id, department_id, job_title_ar, job_title_en,
         hire_date, employment_status, contract_type, basic_salary, shift_rate, shift_id,
-        pay_basis, monthly_salary, hourly_rate,
+        pay_basis, monthly_salary, hourly_rate, pay_by_percent, work_percent,
         annual_leave_balance, sick_leave_balance, emergency_contact_name, emergency_contact_phone,
         bank_name, bank_account, pay_method)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       ctx.user.companyId, code, body.first_name_ar, body.last_name_ar, body.first_name_en, body.last_name_en,
       email, body.phone || null, body.address || null, body.national_id || null, body.birth_date || null,
@@ -1236,6 +1323,8 @@ function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin 
       ['monthly', 'hourly'].includes(body.pay_basis) ? body.pay_basis : 'per_shift',
       body.monthly_salary ?? null,
       body.hourly_rate ?? null,
+      body.pay_by_percent ?? 0,
+      body.work_percent ?? null,
       Number(getSetting(ctx.db, 'leave.annual_entitlement', 15)),
       Number(getSetting(ctx.db, 'leave.sick_entitlement', 14)),
       body.emergency_contact_name || null, body.emergency_contact_phone || null,
@@ -1244,18 +1333,10 @@ function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin 
     ],
   );
   const employeeId = inserted.lastInsertRowid;
-  const year = new Date().getFullYear();
-  for (const leaveType of all(ctx.db, 'SELECT * FROM leave_types WHERE is_active = 1')) {
-    const definition = LEAVE_TYPES.find((type) => type.key === leaveType.key);
-    const entitled = definition
-      ? Number(getSetting(ctx.db, definition.entitlementSetting, definition.defaultEntitlement))
-      : 0;
-    run(
-      ctx.db,
-      'INSERT INTO leave_balances (employee_id, leave_type_id, year, entitled_days) VALUES (?, ?, ?, ?)',
-      [employeeId, leaveType.id, year, entitled],
-    );
-  }
+  if (body.weekly_off_days) run(ctx.db, 'UPDATE employees SET weekly_off_days = ? WHERE id = ?', [body.weekly_off_days, employeeId]);
+  if (body.free_leave_days != null) run(ctx.db, 'UPDATE employees SET free_leave_days = ? WHERE id = ?', [body.free_leave_days, employeeId]);
+  if (outside) run(ctx.db, 'UPDATE employees SET shift_id = NULL, annual_leave_balance = 0, sick_leave_balance = 0 WHERE id = ?', [employeeId]);
+  else openBalances(ctx.db, employeeId);
 
   for (const shiftId of shiftIds) {
     run(ctx.db, 'INSERT OR IGNORE INTO employee_shifts (employee_id, shift_id, is_primary) VALUES (?, ?, ?)', [
@@ -1271,18 +1352,21 @@ function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin 
   // Every employee gets a code + PIN account; email and password are the
   // owner/HR way in, not the employee way in.
   let userId = null;
-  if (pin) {
+  // His account is what makes somebody a representative, so it is there from the start.
+  // From a sheet it opens with nothing to sign in with until the accounts step.
+  if (pin || outside) {
     userId = run(
       ctx.db,
       `INSERT INTO users (company_id, email, phone, password_hash, pin_hash, must_change_pin, role_id, employee_id)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         ctx.user.companyId,
         email,
         body.phone || null,
         body.temporary_password ? hashPassword(body.temporary_password) : null,
-        hashPin(pin),
-        employeeRole(ctx.db).id,
+        pin ? hashPin(pin) : null,
+        pin ? 1 : 0,
+        roleId(ctx.db, role),
         employeeId,
       ],
     ).lastInsertRowid;
@@ -1292,10 +1376,10 @@ function writeNewEmployee(ctx, body, { code, email, shiftIds, defaultShift, pin 
     ctx.db,
     `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
      VALUES (?, ?, 'employee.create', 'employee', ?, ?, ?)`,
-    [ctx.user.companyId, ctx.user.id, String(employeeId), JSON.stringify({ code, email: body.email }), ctx.ip],
+    [ctx.user.companyId, ctx.user.id, String(employeeId), JSON.stringify({ code, email: body.email, ...(outside ? { role } : {}), ...(body.free_leave_days != null ? { free_leave_days: body.free_leave_days } : {}) }), ctx.ip],
   );
 
   // The PIN is shown once, to the admin who created the account, and is never
   // stored or returned in plain text again.
-  return { id: employeeId, code, userId, shiftIds, account: userId ? { userId, pin } : null };
+  return { id: employeeId, code, userId, shiftIds, account: pin ? { userId, pin } : null };
 }

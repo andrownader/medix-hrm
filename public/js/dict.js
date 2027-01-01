@@ -7,11 +7,15 @@
 import { WORDS as LEAVE } from './words/leave.js';
 import { WORDS as PAY } from './words/pay.js';
 import { WORDS as PEOPLE } from './words/people.js';
+import { WORDS as LOANS } from './words/loans.js';
+import { WORDS as CALENDAR } from './words/calendar.js';
 
 export const DICT = {
   ...LEAVE,
   ...PAY,
   ...PEOPLE,
+  ...LOANS,
+  ...CALENDAR,
   'app.name': ['MEDIX', 'MEDIX'],
   'app.tagline': ['نظام إدارة الموارد البشرية', 'Human Resources Management'],
   'app.company': ['الشركة', 'Company'],
@@ -1088,7 +1092,6 @@ export const DICT = {
     'A colleague with no login cannot approve, so their step is skipped and the request goes straight to the manager.',
   ],
   'leave.attachmentNote': ['بيانات التقرير الطبي', 'Medical report reference'],
-  'leave.attachmentRequired': ['الإجازة المرضية تحتاج رقم التقرير الطبي', 'Sick leave needs the medical report reference'],
   'leave.substituteCol': ['البديل', 'Substitute'],
   'leave.shifts': ['الشيفتات التي ستغيب عنها', 'Shifts you will miss'],
   'leave.pickShifts': ['اختر شيفتاً واحداً على الأقل', 'Choose at least one shift'],
@@ -1126,7 +1129,6 @@ export const DICT = {
   'rep.pdfHint': ['الشيت المطبوع بيطلع بالاسم والكود والفترة في الترويسة', 'The printed sheet carries the name, code and period in its header'],
   'rep.rows': ['صفوف', 'rows'],
   'rep.employees': ['موظف', 'employees'],
-  'set.holidays': ['الأعياد الرسمية', 'Public holidays'],
   'set.notify': ['الإشعارات', 'Notifications'],
   'set.notifySub': ['قواعد جاهزة: موافقة مستنية، بصمة ناقصة، آخر الشهر. الإشعار جوه النظام شغال، والإيميل والواتساب مستنيين حساب إرسال.', 'Three rules: an approval waiting, a missing punch, month end. In-app works; email and WhatsApp wait for a sending account.'],
   'set.notifyInApp': ['جوه النظام', 'In-app'],
@@ -1189,18 +1191,6 @@ export const DICT = {
   'pay.bankSaved': ['الملف نزل على جهازك', 'The file was saved'],
   'pay.bankMissingTitle': ['ملف البنك مش هيتعمل', 'The bank file cannot be made'],
   'pay.bankMissingLead': ['ناقص رقم حساب لـ {n} موظف. املأه في ملف الموظف وبعدها اعمل الملف.', 'No account number for {n} employees. Fill it in on the employee record, then make the file again.'],
-  'set.holidaysSub': [
-    'اليوم اللي هنا مش بيتحسب غياب ولا بيتخصم منه شفت. الأعياد الدينية بتتحدد بالرؤية، ضيفها بنفسك.',
-    'A day here is never an absence and never costs a shift. Religious holidays follow the moon; add them yourself.',
-  ],
-  'set.holidayName': ['اسم العيد', 'Holiday name'],
-  'set.holidayAdded': ['العيد اتضاف', 'Holiday added'],
-  'set.holidayDeleted': ['العيد اتشال', 'Holiday removed'],
-  'set.scopeAll': ['للكل', 'Everyone'],
-  'set.scopeMuslim': ['للمسلمين', 'Muslims'],
-  'set.scopeChristian': ['للمسيحيين', 'Christians'],
-  'set.holidayScopeChanged': ['نطاق العيد اتغير', 'Holiday scope changed'],
-  'set.noHolidays': ['مفيش أعياد مسجلة', 'No holidays yet'],
 
   'pay.currency': ['ج.م', 'EGP'],
   'rep.range': ['الفترة', 'Range'],

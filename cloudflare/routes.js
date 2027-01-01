@@ -83,9 +83,9 @@ export async function handleCloudRoutes(request, { db, env, api, ctx }) {
   if (path === '/api/admin/backup' && request.method === 'GET') {
     const token = parseCookies({ headers: { cookie: request.headers.get('cookie') || '' } })[SESSION_COOKIE];
     const user = userFromSession(db, token);
-    if (!user) return json(401, { error: { code: 'unauthorized', message: 'Authentication required' } });
+    if (!user) return json(401, { error: { code: 'unauthorized', message: 'سجّل دخولك الأول' } });
     if (user.role !== 'super_admin') {
-      return json(403, { error: { code: 'forbidden', message: 'Only the super admin can download a backup' } });
+      return json(403, { error: { code: 'forbidden', message: 'النسخة الاحتياطية بينزّلها مدير النظام بس' } });
     }
     const dump = exportDatabase(db);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);

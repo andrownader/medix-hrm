@@ -7,6 +7,7 @@
 import { all, get, run, setSetting, transaction } from '../db.js';
 import { badRequest, notFound } from '../http.js';
 import { freeLeaveDays, leaveRules } from '../services/leave-rules.js';
+import { notRepresentative } from '../services/representatives.js';
 import { requirePerm } from './core.js';
 
 /** No period is longer than a month. */
@@ -31,7 +32,7 @@ function audit(ctx, action, entityType, entityId, before, after) {
 
 const PERSON = `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en, e.free_leave_days,
          d.name_ar AS department_ar, d.name_en AS department_en, d.is_chemists
-  FROM employees e JOIN departments d ON d.id = e.department_id WHERE e.archived_at IS NULL`;
+  FROM employees e JOIN departments d ON d.id = e.department_id WHERE e.archived_at IS NULL AND ${notRepresentative()}`;
 
 const shapePerson = (row) => ({
   id: row.id,
@@ -49,6 +50,8 @@ export function registerLeaveRuleRoutes(router) {
     requirePerm(ctx.user, 'leave_days.manage');
     return {
       rules: leaveRules(ctx.db),
+      // Whose people follow the chemists' number, for a form that has no person yet.
+      chemistDepartments: all(ctx.db, 'SELECT id FROM departments WHERE is_chemists = 1 ORDER BY id').map((row) => row.id),
       people: all(ctx.db, `${PERSON} ORDER BY e.first_name_ar, e.id`).map(shapePerson),
     };
   });

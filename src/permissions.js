@@ -48,6 +48,13 @@ export const PERMISSIONS = [
   ['loans.view_self', 'عرض سلفي', 'View own loans'],
   ['loans.view_all', 'عرض كل السلف', 'View all loans'],
   ['loans.approve', 'اعتماد السلف', 'Approve loans'],
+  ['loans.reschedule', 'ترحيل السلف وتعديل جدول السداد', 'Postpone loans and change their schedule'],
+  ['loans.record_payment', 'تسجيل سداد جزء من سلفة', 'Record a part payment of a loan'],
+  ['fellowship.request', 'تقديم طلب من صندوق الزمالة', 'Ask the fellowship fund'],
+  ['fellowship.view_all', 'عرض كل طلبات صندوق الزمالة', 'View all fellowship fund requests'],
+  ['fellowship.approve', 'اعتماد وصرف صندوق الزمالة', 'Approve and pay from the fellowship fund'],
+  ['deductions.any', 'عمل خصم على أي موظف', 'Make a deduction on any employee'],
+  ['bonuses.manage', 'إضافة مكافآت ومعايدات', 'Add bonuses and holiday gifts'],
 ];
 
 /** The owner decides; the system manager runs the system. Two roles, never one. */
@@ -60,6 +67,8 @@ export const ROLES = [
   ['hr_manager', 'مدير الموارد البشرية', 'HR Manager', 30],
   ['department_manager', 'مدير قسم', 'Department Manager', 20],
   ['employee', 'موظف', 'Employee', 10],
+  // Works outside the lab: pay and loans, and no attendance, leave or permits.
+  ['representative', 'مندوب', 'Representative', 9],
 ];
 
 export const ROLE_PERMISSIONS = {
@@ -94,6 +103,9 @@ export const ROLE_PERMISSIONS = {
     'loans.view_self',
     'loans.view_all',
     'loans.approve',
+    'fellowship.request',
+    'fellowship.view_all',
+    'bonuses.manage',
   ],
   // Every manager in every branch answers to him; he sees them, not their teams.
   admin_manager: [
@@ -115,6 +127,7 @@ export const ROLE_PERMISSIONS = {
     'deductions.request',
     'loans.request',
     'loans.view_self',
+    'fellowship.request',
   ],
   // HR runs everything about people and never sees money: no pay, no bank account, no loans.
   hr_manager: [
@@ -143,6 +156,7 @@ export const ROLE_PERMISSIONS = {
     'notifications.view',
     'loans.request',
     'loans.view_self',
+    'fellowship.request',
   ],
   finance_manager: [
     'employees.view_all',
@@ -165,6 +179,11 @@ export const ROLE_PERMISSIONS = {
     'loans.view_self',
     'loans.view_all',
     'loans.approve',
+    'loans.reschedule',
+    'loans.record_payment',
+    'deductions.any',
+    'fellowship.request',
+    'fellowship.view_all',
   ],
   accountant: [
     'employees.view_all',
@@ -181,6 +200,10 @@ export const ROLE_PERMISSIONS = {
     'loans.view_self',
     'loans.view_all',
     'loans.approve',
+    'loans.record_payment',
+    'fellowship.request',
+    'fellowship.view_all',
+    'fellowship.approve',
   ],
   department_manager: [
     'employees.view_department',
@@ -201,6 +224,7 @@ export const ROLE_PERMISSIONS = {
     'deductions.request',
     'loans.request',
     'loans.view_self',
+    'fellowship.request',
   ],
   employee: [
     'employees.view_self',
@@ -213,5 +237,13 @@ export const ROLE_PERMISSIONS = {
     'notifications.view',
     'loans.request',
     'loans.view_self',
+    'fellowship.request',
+  ],
+  representative: [
+    'employees.view_self',
+    'notifications.view',
+    'loans.request',
+    'loans.view_self',
+    'fellowship.request',
   ],
 };

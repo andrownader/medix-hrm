@@ -16,6 +16,7 @@
 import { all, get, run, companyTimezone } from '../db.js';
 import { badRequest } from '../http.js';
 import { toDateString } from '../time.js';
+import { isRepresentative, representative } from './representatives.js';
 
 export const MANAGER_SCOPES = ['shift', 'department', 'department_shift', 'team'];
 
@@ -34,6 +35,16 @@ export function shiftsOf(db, employeeId) {
   if (listed.length) return listed;
   const own = get(db, 'SELECT shift_id FROM employees WHERE id = ?', [Number(employeeId)])?.shift_id;
   return own ? [Number(own)] : [];
+}
+
+/**
+ * The shifts that say who somebody's managers are. A representative has no shift, so
+ * every shift of his department counts for him.
+ */
+export function shiftsToAnswerOn(db, employeeId) {
+  const own = shiftsOf(db, employeeId);
+  if (own.length || !isRepresentative(db, employeeId)) return own;
+  return all(db, 'SELECT id FROM shifts WHERE is_active = 1 ORDER BY id').map((row) => Number(row.id));
 }
 
 /** Everybody who manages a department on a shift, on paper: leave is not looked at. */
@@ -134,7 +145,8 @@ export function positionsOf(db, employeeId) {
 export const managesAnything = (db, employeeId) => positionsOf(db, employeeId).length > 0;
 
 const WORKS = `(EXISTS (SELECT 1 FROM employee_shifts es WHERE es.employee_id = e.id AND es.shift_id = ?)
-  OR (e.shift_id = ? AND NOT EXISTS (SELECT 1 FROM employee_shifts es WHERE es.employee_id = e.id)))`;
+  OR (e.shift_id = ? AND NOT EXISTS (SELECT 1 FROM employee_shifts es WHERE es.employee_id = e.id))
+  OR (e.shift_id IS NULL AND NOT EXISTS (SELECT 1 FROM employee_shifts es WHERE es.employee_id = e.id) AND ${representative()}))`;
 
 /** The people under a manager, himself left out. */
 export function teamOf(db, employeeId) {

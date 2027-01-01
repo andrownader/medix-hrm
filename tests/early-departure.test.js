@@ -20,8 +20,8 @@ try {
   const month = (status, early, late) => {
     db.prepare('DELETE FROM attendance_records WHERE employee_id = ?').run(employee.id);
     db.prepare(
-      `INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, early_departure_minutes, late_minutes, approval_status)
-       VALUES (?, '2026-12-08', ?, 'early_departure', '2026-12-08T07:00:00.000Z', ?, ?, ?)`,
+      `INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, check_out_at, early_departure_minutes, late_minutes, approval_status)
+       VALUES (?, '2026-12-08', ?, 'early_departure', '2026-12-08T07:00:00.000Z', '2026-12-08T13:00:00.000Z', ?, ?, ?)`,
     ).run(employee.id, shift.id, early, late, status);
     return dayPricing(db, employee, '2026-12-01', '2026-12-31').shiftBreakdown[0];
   };

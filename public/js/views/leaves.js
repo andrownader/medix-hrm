@@ -1,9 +1,10 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, textarea, toast, modal, employeePicker, confirmDialog } from '../ui.js';
+import { h, card, pageHead, table, statusBadge, toneBadge, emptyState, field, input, select, textarea, toast, modal, icon, employeePicker, confirmDialog } from '../ui.js';
 import { can } from '../app.js';
 import { chargesText, daysText } from '../leave-days.js';
 import { ownRequest, seatText, stepsButton, turnText } from '../request-steps.js';
+import { photoField, reportView } from '../photo-field.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -103,6 +104,32 @@ export async function renderLeaves(ctx) {
     }
   }
 
+  /** The report came after the request: its photos are added while it waits. */
+  function addPhotos(row) {
+    const photos = photoField({ max: row.photosLeft, label: t('report.add'), hint: t('report.hint') });
+    const send = h('button', { class: 'btn primary', type: 'button' }, t('report.send'));
+    const dialog = modal({
+      title: t('report.addLater'),
+      sub: `${i18n.pick(row, 'leaveType')} · ${range(row)}`,
+      content: photos.el,
+      footer: [h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, t('common.cancel')), send],
+    });
+    send.addEventListener('click', async () => {
+      send.disabled = true;
+      try {
+        await photos.ready();
+        await api.post(`/api/leaves/${row.id}/photos`, { photos: photos.value() });
+        dialog.close();
+        toast(t('report.added'), 'success');
+        ctx.refresh();
+      } catch (error) {
+        toast(error.message, 'error', 5000);
+        send.disabled = false;
+      }
+    });
+  }
+  const openReport = (row) => modal({ title: t('report.report'), sub: `${i18n.pick(row.employee, 'name')} · ${range(row)}`, content: reportView(row.report) });
+
   const range = (row) => (row.startDate === row.endDate ? i18n.fmtDate(row.startDate) : `${i18n.fmtDate(row.startDate)} — ${i18n.fmtDate(row.endDate)}`);
   const mine = leaves.items.filter((r) => r.employee.id === ctx.user.employeeId);
   const myList = card({
@@ -115,11 +142,15 @@ export async function renderLeaves(ctx) {
             details: [
               [daysText(row.days), chargesText(row.charges)].filter(Boolean).join(': '),
               row.substitute ? `${t('leave.substitute')}: ${i18n.pick(row.substitute, 'name')}` : '',
+              row.report ? reportView(row.report) : '',
             ],
             status: row.status,
             turn: row.turn,
             approvalId: row.approvalRequestId,
-            actions: ['pending', 'approved'].includes(row.status) ? [h('button', { class: 'btn sm ghost', onclick: () => cancel(row) }, t('leave.cancel'))] : [],
+            actions: [
+              row.photosLeft ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => addPhotos(row) }, icon('plus'), t('report.addLater')) : null,
+              ['pending', 'approved'].includes(row.status) ? h('button', { class: 'btn sm ghost', onclick: () => cancel(row) }, t('leave.cancel')) : null,
+            ],
           }),
         )
       : emptyState(t('leaveAsk.none'), t('leaveAsk.noneHint'), 'calendar'),
@@ -133,7 +164,13 @@ export async function renderLeaves(ctx) {
           columns: [
             { label: t('common.employee'), render: (r) => i18n.pick(r.employee, 'name') },
             { label: t('common.department'), render: (r) => i18n.pick(r.employee, 'department') },
-            { label: t('leave.type'), render: (r) => i18n.pick(r, 'leaveType') },
+            {
+              label: t('leave.type'),
+              render: (r) =>
+                r.report
+                  ? h('div', {}, i18n.pick(r, 'leaveType'), h('div', { class: 'cell-sub' }, h('button', { class: 'btn sm ghost', type: 'button', onclick: () => openReport(r) }, t('report.open'))))
+                  : i18n.pick(r, 'leaveType'),
+            },
             { label: t('leave.start'), render: (r) => i18n.fmtDate(r.startDate) },
             { label: t('leave.end'), render: (r) => i18n.fmtDate(r.endDate) },
             { label: t('leave.days'), render: daysCell },
@@ -172,7 +209,8 @@ function requestCard(ctx, shifts) {
   const reasonInput = textarea({ placeholder: t('leave.reason'), rows: 3 });
   const contactInput = input({ placeholder: t('leave.contact') });
   const attachmentInput = input({ placeholder: t('leave.attachmentNote') });
-  const attachmentField = field(t('leave.attachmentNote'), attachmentInput);
+  const photos = photoField({ label: t('report.add'), hint: t('report.hint') });
+  const attachmentField = h('div', {}, field(t('report.photos'), photos.el), field(t('leave.attachmentNote'), attachmentInput));
   const pickedType = () => ctx.meta.leaveTypes.find((lt) => Number(lt.id) === Number(typeSelect.value));
 
   // A request names the shifts it takes the employee away from. With one shift
@@ -251,7 +289,7 @@ function requestCard(ctx, shifts) {
     });
     try {
       const answer = await api.get(`/api/leaves/preview?${query}`);
-      if (turn === asked) previewBox.replaceChildren(...countLines(answer, mustName && !substitute.value()));
+      if (turn === asked) previewBox.replaceChildren(...countLines(answer, mustName && !substitute.value()).filter(Boolean));
     } catch (error) {
       if (turn === asked) previewBox.replaceChildren(h('div', { class: 'error-text' }, error.message));
     }
@@ -271,11 +309,12 @@ function requestCard(ctx, shifts) {
   }
 
   async function send() {
+    await photos.ready();
     const missing =
       (!startInput.value && 'err.required') ||
       (!shiftIds().length && 'leave.pickShifts') ||
       (mustName && !substitute.value() && 'leaveAsk.pickSub') ||
-      (pickedType()?.requiresAttachment && !attachmentInput.value.trim() && 'leave.attachmentRequired');
+      (pickedType()?.requiresAttachment && !attachmentInput.value.trim() && !photos.value().length && 'report.needed');
     if (missing) {
       toast(t(missing), 'error', 5000);
       return;
@@ -289,7 +328,8 @@ function requestCard(ctx, shifts) {
         contact_during_leave: contactInput.value,
         substitute_employee_id: Number(substitute.value()) || undefined,
         shift_ids: shiftIds(),
-        attachment_note: attachmentInput.value.trim() || undefined,
+        // Typed or chosen for a sick leave, then the type was changed: it is not this leave's.
+        ...(pickedType()?.requiresAttachment ? { attachment_note: attachmentInput.value.trim() || undefined, photos: photos.value() } : {}),
       });
       toast(`${t('leaveAsk.sent')} · ${chargesText(result)}`, 'success', 5000);
       ctx.refresh();
@@ -332,6 +372,9 @@ function countLines(answer, unnamed) {
       { class: 'hint' },
       answer.isSick ? t('leaveAsk.sickFree') : `${t(`leaveAsk.allowed.${answer.period}`)}: ${daysText(answer.allowed)}`,
     ),
+    answer.holidays.length
+      ? h('div', { class: 'hint' }, `${t('cal.inLeave')}: ${answer.holidays.map((day) => `${i18n.pick(day, 'name')} (${i18n.fmtDate(day.date, { year: undefined })}${day.isExpected ? `${i18n.lang === 'ar' ? '،' : ','} ${t('cal.expected')}` : ''})`).join(i18n.lang === 'ar' ? '، ' : ', ')}`)
+      : null,
     ...answer.short.map((row) =>
       h(
         'div',

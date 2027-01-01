@@ -124,7 +124,7 @@ try {
 
   const departments = await owner.get('/api/departments');
   const department = (departments.body.items || [])[0];
-  const created = await hr.post('/api/employees', {
+  const newcomer = {
     first_name_ar: 'موظف',
     last_name_ar: 'دور',
     first_name_en: 'Role',
@@ -132,11 +132,17 @@ try {
     department_id: department.id,
     branch_id: 1,
     hire_date: '2026-12-01',
-    role: 'super_admin',
     pin: '482915',
+  };
+  const raised = await hr.post('/api/employees', { ...newcomer, role: 'super_admin' });
+  const added = await hr.get('/api/employees?search=Sample');
+  check('HR sending a role that is not hers to give is refused, and nobody is added', raised.status === 400 && added.body.total === 0, {
+    status: raised.status,
+    added: added.body.total,
   });
+  const created = await hr.post('/api/employees', newcomer);
   const account = created.body?.id ? await hr.get(`/api/employees/${created.body.id}/account`) : { body: {} };
-  check('HR sending a role gets an employee', account.body?.account?.role === 'employee', {
+  check('and whoever HR adds is an employee', account.body?.account?.role === 'employee', {
     status: created.status,
     role: account.body?.account?.role,
   });

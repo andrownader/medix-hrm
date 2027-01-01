@@ -199,6 +199,7 @@ export function punchPanel(ctx, data) {
       h('i', { style: { insetInlineStart: `${place.start}%`, width: `${place.width}%` } }),
       h('span', { class: 'now', style: { insetInlineStart: `${place.now}%` } }),
     ),
+    data.dayOff && !record ? h('div', { class: 'punch-note day-off' }, t('weeklyOff.today')) : null,
     h('div', { class: 'punch-actions', id: 'punch-actions' }, next),
     h(
       'div',
@@ -303,6 +304,10 @@ export async function renderMyAttendance(ctx) {
 
   const history = await api.attendance({ from: monthStart(), to: data.date, pageSize: '60' });
 
+  // A day nobody wrote anything on, because it is his day off, is shown as one.
+  const days = [...history.rows, ...(history.daysOff || []).map((workDate) => ({ workDate, status: 'weekend', workedMinutes: 0, lateMinutes: 0 }))]
+    .sort((a, b) => b.workDate.localeCompare(a.workDate));
+
   const historyCard = card({
     title: t('att.history'),
     flush: true,
@@ -316,10 +321,10 @@ export async function renderMyAttendance(ctx) {
         { label: t('common.status'), render: (r) => statusBadge(r.isCancelled ? 'cancelled' : r.status) },
         {
           label: t('att.approvalStatus'),
-          render: (r) => h('div', { class: 'btn-row nowrap-row' }, statusBadge(r.approvalStatus), stepsButton(r.approvalRequestId)),
+          render: (r) => (r.approvalStatus ? h('div', { class: 'btn-row nowrap-row' }, statusBadge(r.approvalStatus), stepsButton(r.approvalRequestId)) : '—'),
         },
       ],
-      rows: history.rows,
+      rows: days,
       pageSize: 10,
       empty: emptyState(t('common.noData'), ''),
     }),
@@ -360,7 +365,14 @@ export async function renderAttendanceRecords(ctx) {
     if (state.shiftId) params.shift_id = state.shiftId;
     if (state.status) params.status = state.status;
     if (state.search) params.search = state.search;
-    const data = await api.attendance(params);
+    let data;
+    try {
+      data = await api.attendance(params);
+    } catch (error) {
+      // Dates the wrong way round, mostly while the second one is still being chosen.
+      toast(error.message || t('err.generic'), 'error', 5000);
+      return;
+    }
     const holidays = await api.holidays().catch(() => ({ items: [] }));
     holidaySet = new Set((holidays.items || []).map((item) => item.date).filter(Boolean));
     draw(data);

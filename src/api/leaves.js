@@ -1,28 +1,38 @@
 import { IN_PEOPLE } from '../services/managers.js';
+import { isRepresentative, refuseRepresentative } from '../services/representatives.js';
 import { all, get, run, transaction } from '../db.js';
-import { badRequest, conflict, forbidden, notFound } from '../http.js';
+import { badRequest, conflict, forbidden, notFound, readJsonBody } from '../http.js';
 import { can } from '../auth.js';
 import { requirePerm, scopeFor } from './core.js';
 import { currentEmployee } from './attendance.js';
 import { recomputeDraftMonth } from './approvals.js';
-import { closeApproval, getApproval, openApproval, previewSteps, stepsOf, tellWaitingSigners } from '../services/approvals.js';
+import { closeApproval, currentStep, getApproval, openApproval, previewSteps, stepsOf, tellWaitingSigners, whoSigns } from '../services/approvals.js';
 import { refreshLateness } from '../services/attendance.js';
 import { ensureBalancesForEmployee } from '../services/shift-balances.js';
 import { cancelLeave } from '../services/leave-cancel.js';
-import { chargeDays, countLeaveDays, leaveCharges, shortBalances, sumCharges } from '../services/leave-days.js';
+import { chargeDays, leaveCharges, leaveDaysOf, shortBalances, sumCharges } from '../services/leave-days.js';
 import { leaveBalanceDrift } from '../services/leave-reconcile.js';
 import { freeLeaveDays, leaveRules } from '../services/leave-rules.js';
 import { substitutesFor } from '../services/leave-substitutes.js';
+import { holidaysBetween } from '../services/holidays.js';
+import { MAX_PHOTOS, keepPhotos, photosOf, readPhotos, reportFor } from '../services/photos.js';
 import { overAllowanceMode, permissionBalanceFor, requestMinutes } from '../services/permission-balance.js';
-import { notifyEmployee } from '../services/notify.js';
+import { notifyEmployee, tellOnce } from '../services/notify.js';
 import { isRealDate, rangeProblem } from '../time.js';
 import { isShiftTime } from '../services/shift-times.js';
+import { scopeMatches } from '../holiday-scope.js';
 
 /** Whose turn it is on an open request, for the lists. */
 function turnOf(db, approvalId) {
   const approval = approvalId ? getApproval(db, approvalId) : null;
   return approval?.status === 'pending' ? stepsOf(db, approval).find((step) => step.state === 'now') || null : null;
 }
+
+/** Three photos made small by the browser, and the form around them. */
+const PHOTO_BODY = 3_000_000;
+
+/** Only a leave that asks for a medical report takes photos of one. */
+const takesReport = (leaveType) => Boolean(leaveType.requires_attachment) || leaveType.key === 'sick';
 
 /** The shifts a person works, in the order of the day. */
 const workedShifts = (db, employeeId) =>
@@ -38,10 +48,10 @@ const idList = (value) => [...new Set((Array.isArray(value) ? value : String(val
 /** The shifts a request names, or all of his when it names none. */
 function askedShifts(db, employee, value) {
   const worked = workedShifts(db, employee.id);
-  if (!worked.length) throw badRequest('You are not assigned to a shift yet. Ask HR to assign you first.');
+  if (!worked.length) throw badRequest('لسه مالكش شفت. كلّم الموارد البشرية تحدده الأول');
   const asked = idList(value);
   const outside = asked.filter((id) => !worked.includes(id));
-  if (outside.length) throw badRequest('You can only take leave from a shift you work', { field: 'shift_ids', outside });
+  if (outside.length) throw badRequest('الإجازة بتكون من شفت انت شغال فيه بس', { field: 'shift_ids', outside });
   return asked.length ? asked : worked;
 }
 
@@ -50,21 +60,22 @@ function askedShifts(db, employee, value) {
  * the shifts whose balance cannot carry it. The form shows it, and sending uses it.
  */
 function readLeave(db, employee, ask) {
+  refuseRepresentative(db, employee.id, 'leave');
   const leaveTypeId = Number(ask.leave_type_id);
   const startDate = String(ask.start_date || '');
   const endDate = String(ask.end_date || startDate);
   if (!leaveTypeId || !isRealDate(startDate) || !isRealDate(endDate)) {
-    throw badRequest('leave_type_id and start_date (YYYY-MM-DD) are required');
+    throw badRequest('اختار نوع الإجازة وتاريخ البداية');
   }
   const problem = rangeProblem(startDate, endDate);
   if (problem) throw badRequest(problem);
   const leaveType = get(db, 'SELECT * FROM leave_types WHERE id = ? AND is_active = 1', [leaveTypeId]);
-  if (!leaveType) throw notFound('Leave type not found');
+  if (!leaveType) throw notFound('نوع الإجازة ده مش موجود');
   const shiftIds = askedShifts(db, employee, ask.shift_ids);
-  const { days, dates } = countLeaveDays(db, startDate, endDate, employee.religion || null);
-  if (days === 0) throw badRequest('The selected range contains no working days');
+  const { days, dates } = leaveDaysOf(db, employee.id, startDate, endDate);
+  if (days === 0) throw badRequest('مفيش أيام شغل في المدة دي: كلها إجازة أسبوعية أو عطلات رسمية');
   if (leaveType.max_days_per_request && days > leaveType.max_days_per_request) {
-    throw badRequest(`This leave type allows at most ${leaveType.max_days_per_request} days per request`);
+    throw badRequest(`أقصى مدة في النوع ده ${leaveType.max_days_per_request} يوم في الطلب الواحد`);
   }
   const charges = chargeDays(db, { employeeId: employee.id, leaveType, dates });
   const year = Number(startDate.slice(0, 4));
@@ -74,7 +85,7 @@ function readLeave(db, employee, ask) {
 }
 
 function requireEntitlementAdmin(user) {
-  if (!can(user, 'leave_days.manage')) throw forbidden('Only the owner or HR can change leave entitlements');
+  if (!can(user, 'leave_days.manage')) throw forbidden('أرصدة الإجازات بيغيّرها صاحب العمل أو الموارد البشرية بس');
 }
 
 export function registerLeaveRoutes(router) {
@@ -101,7 +112,7 @@ export function registerLeaveRoutes(router) {
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
     const items = all(
       ctx.db,
-      `SELECT lr.*, lt.name_ar AS type_ar, lt.name_en AS type_en, lt.color,
+      `SELECT lr.*, lt.name_ar AS type_ar, lt.name_en AS type_en, lt.color, lt.key AS type_key, lt.requires_attachment AS type_report,
               e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
               d.name_ar AS department_ar, d.name_en AS department_en,
               s.first_name_ar AS sub_first_ar, s.last_name_ar AS sub_last_ar,
@@ -150,6 +161,12 @@ export function registerLeaveRoutes(router) {
         approvalRequestId: row.approval_request_id,
         charges: sumCharges(leaveCharges(ctx.db, row)),
         turn: row.status === 'pending' ? turnOf(ctx.db, row.approval_request_id) : null,
+        report: reportFor(ctx.db, ctx.user, row),
+        // The person may still add photos of the report while the request waits.
+        photosLeft:
+          row.employee_id === ctx.user.employeeId && row.status === 'pending' && takesReport({ key: row.type_key, requires_attachment: row.type_report })
+            ? MAX_PHOTOS - photosOf(ctx.db, 'leave', row.id).length
+            : 0,
         employee: {
           id: row.employee_id,
           code: row.employee_code,
@@ -203,6 +220,8 @@ export function registerLeaveRoutes(router) {
       period: rules.period,
       allowed: freeLeaveDays(ctx.db, employee.id, rules),
       isSick: leave.leaveType.key === 'sick',
+      // His official holidays inside the leave: they are not counted, and the form says which.
+      holidays: holidaysBetween(ctx.db, leave.startDate, leave.endDate).filter((day) => scopeMatches(day.scope, employee.religion)),
       short: leave.short.map((row) => {
         const shift = get(ctx.db, 'SELECT name_ar, name_en FROM shifts WHERE id = ?', [row.shiftId]);
         return { ...row, nameAr: shift?.name_ar, nameEn: shift?.name_en };
@@ -280,10 +299,10 @@ export function registerLeaveRoutes(router) {
         throw badRequest('Each entry needs shiftId, leaveTypeId and a non-negative entitledDays');
       }
       if (!get(ctx.db, 'SELECT id FROM shifts WHERE id = ?', [shiftId])) {
-        throw badRequest('Unknown shift', { field: 'shiftId' });
+        throw badRequest('الشفت ده مش موجود', { field: 'shiftId' });
       }
       if (!get(ctx.db, 'SELECT id FROM leave_types WHERE id = ?', [leaveTypeId])) {
-        throw badRequest('Unknown leave type', { field: 'leaveTypeId' });
+        throw badRequest('نوع الإجازة ده مش موجود', { field: 'leaveTypeId' });
       }
       const before = get(
         ctx.db,
@@ -392,6 +411,7 @@ export function registerLeaveRoutes(router) {
     const employeeId = Number(ctx.params.id);
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ? AND archived_at IS NULL', [employeeId]);
     if (!employee) throw notFound('الموظف مش موجود');
+    refuseRepresentative(ctx.db, employeeId, 'leave');
     const body = await ctx.body();
     const leaveTypeId = Number(body.leaveTypeId ?? body.leave_type_id);
     const year = Number(body.year || new Date().getFullYear());
@@ -456,10 +476,11 @@ export function registerLeaveRoutes(router) {
 
   router.get('/api/leaves/balances', (ctx) => {
     const employeeId = Number(ctx.query.get('employee_id') || ctx.user.employeeId);
-    if (!employeeId) throw badRequest('employee_id is required');
+    if (!employeeId) throw badRequest('اختار الموظف');
     const scope = scopeFor(ctx.db, ctx.user);
     if (employeeId !== ctx.user.employeeId && !scope.all && !scope.peopleIds?.includes(employeeId)) throw forbidden();
     const year = Number(ctx.query.get('year') || new Date().getFullYear());
+    if (isRepresentative(ctx.db, employeeId)) return { year, balances: [] };
     ensureBalancesForEmployee(ctx.db, employeeId, year);
 
     // Capped types carry a balance per shift: اعتيادي and عارضة.
@@ -540,13 +561,17 @@ export function registerLeaveRoutes(router) {
   });
 
   router.post('/api/leaves', async (ctx) => {
+    refuseRepresentative(ctx.db, ctx.user.employeeId, 'leave');
     requirePerm(ctx.user, 'leaves.request');
     const employee = currentEmployee(ctx.db, ctx.user);
-    const body = await ctx.body();
+    const body = await readJsonBody(ctx.req, PHOTO_BODY);
     const { leaveType, startDate, endDate, shiftIds, days, dates, charges, short, year } = readLeave(ctx.db, employee, body);
-    if (leaveType.requires_attachment && !body.attachment_note) {
-      // File upload is not implemented yet; the note is the placeholder the API records.
-      throw badRequest(`${leaveType.name_en} requires a supporting document`);
+    const photos = readPhotos(body.photos);
+    if (photos.length && !takesReport(leaveType)) throw badRequest('الصور للإجازة المرضية بس', { field: 'photos' });
+    const note = String(body.attachment_note || '').trim().slice(0, 200);
+    // A photo of the report is as good as its number.
+    if (leaveType.requires_attachment && !note && !photos.length) {
+      throw badRequest(`${leaveType.name_ar} محتاجة التقرير الطبي: صوّره أو اكتب بياناته`, { field: 'photos' });
     }
 
     // Whoever has nobody to name sends the request without a substitute, and it
@@ -576,7 +601,7 @@ export function registerLeaveRoutes(router) {
     );
     if (overlap) throw conflict('عندك طلب إجازة بالفعل في نفس الفترة دي');
     if (short.length) {
-      throw badRequest('Not enough leave balance on one of the shifts for this request', short[0]);
+      throw badRequest('رصيد الإجازات مش مكفي الأيام دي', short[0]);
     }
 
     return transaction(ctx.db, () => {
@@ -590,7 +615,7 @@ export function registerLeaveRoutes(router) {
           employee.id, leaveType.id, startDate, endDate, days,
           body.reason ? String(body.reason).slice(0, 500) : null,
           body.contact_during_leave ? String(body.contact_during_leave).slice(0, 100) : null,
-          body.attachment_note ? String(body.attachment_note).slice(0, 200) : null,
+          note || null,
           substituteId,
         ],
       ).lastInsertRowid;
@@ -601,6 +626,7 @@ export function registerLeaveRoutes(router) {
           [leaveId, shiftId, days],
         );
       }
+      keepPhotos(ctx.db, { kind: 'leave', requestId: leaveId, employeeId: employee.id, photos, userId: ctx.user.id });
       const approvalId = openApproval(ctx.db, {
         companyId: ctx.user.companyId,
         requestType: 'leave',
@@ -637,9 +663,49 @@ export function registerLeaveRoutes(router) {
     });
   });
 
+  /** Photos of the report the person took after he sent the request, while it still waits. */
+  router.post('/api/leaves/:id/photos', async (ctx) => {
+    const leave = get(
+      ctx.db,
+      `SELECT lr.*, lt.key, lt.requires_attachment, lt.name_ar AS type_ar, lt.name_en AS type_en
+       FROM leave_requests lr JOIN leave_types lt ON lt.id = lr.leave_type_id WHERE lr.id = ?`,
+      [Number(ctx.params.id)],
+    );
+    if (!leave || leave.employee_id !== ctx.user.employeeId) throw notFound('طلب الإجازة مش موجود');
+    const photos = readPhotos((await readJsonBody(ctx.req, PHOTO_BODY)).photos);
+    if (!photos.length) throw badRequest('اختار صورة الأول', { field: 'photos' });
+    if (leave.status !== 'pending') throw conflict('الطلب خلص، مش هينفع تضيف له صور');
+    if (!takesReport(leave)) throw badRequest('الصور للإجازة المرضية بس', { field: 'photos' });
+    const there = photosOf(ctx.db, 'leave', leave.id).length;
+    if (there + photos.length > MAX_PHOTOS) throw badRequest(`أقصى عدد للصور ${MAX_PHOTOS}، وعندك ${there}`, { field: 'photos' });
+    return transaction(ctx.db, () => {
+      keepPhotos(ctx.db, { kind: 'leave', requestId: leave.id, employeeId: leave.employee_id, photos, userId: ctx.user.id });
+      run(
+        ctx.db,
+        `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+         VALUES (?, ?, 'leave.photo.add', 'leave_request', ?, ?, ?)`,
+        [ctx.user.companyId, ctx.user.id, String(leave.id), JSON.stringify({ photos: photos.length }), ctx.ip || null],
+      );
+      // Whoever the request waits on may have been waiting for the report. Never the substitute.
+      const step = currentStep(getApproval(ctx.db, leave.approval_request_id));
+      if (step && step.approver_role !== 'substitute') {
+        const signers = whoSigns(ctx.db, step, currentEmployee(ctx.db, ctx.user)).accounts.map((account) => account.userId);
+        tellOnce(ctx.db, ctx.user.companyId, `report:${leave.id}:${there + photos.length}`, signers, {
+          type: 'leave_report',
+          titleAr: 'اتضافت صورة التقرير الطبي لطلب مستني موافقتك',
+          titleEn: 'A photo of the medical report was added to a request waiting for you',
+          bodyAr: `${leave.type_ar}: ${leave.start_date}`,
+          bodyEn: `${leave.type_en}: ${leave.start_date}`,
+          link: `#/approvals/${leave.approval_request_id}`,
+        });
+      }
+      return { photos: photosOf(ctx.db, 'leave', leave.id) };
+    });
+  });
+
   router.post('/api/leaves/:id/cancel', async (ctx) => {
     const leave = get(ctx.db, 'SELECT * FROM leave_requests WHERE id = ?', [Number(ctx.params.id)]);
-    if (!leave) throw notFound('Leave request not found');
+    if (!leave) throw notFound('طلب الإجازة ده مش موجود');
     const canCancel =
       leave.employee_id === ctx.user.employeeId || ['super_admin', 'hr_manager'].includes(ctx.user.role);
     if (!canCancel) throw forbidden();
@@ -716,6 +782,7 @@ export function registerLeaveRoutes(router) {
   });
 
   router.post('/api/permission-requests', async (ctx) => {
+    refuseRepresentative(ctx.db, ctx.user.employeeId, 'permit');
     requirePerm(ctx.user, 'permissions.request');
     const body = await ctx.body();
     // HR and the system manager raise permits for other people. Everybody else
@@ -728,6 +795,7 @@ export function registerLeaveRoutes(router) {
       ? get(ctx.db, 'SELECT * FROM employees WHERE id = ? AND archived_at IS NULL', [target])
       : currentEmployee(ctx.db, ctx.user);
     if (!employee) throw notFound('الموظف مش موجود');
+    refuseRepresentative(ctx.db, employee.id, 'permit');
     // Written down as already agreed: no signature is asked for, so it says why.
     const settled = body.status === 'approved';
     if (settled && !forOther) throw forbidden('إذنك لازم يوافق عليه حد غيرك');
@@ -845,11 +913,11 @@ function correctionReason(value) {
  */
 function readPermit(db, employee, body, { before = null, counts = true } = {}) {
   if (!PERMIT_KINDS.includes(body.kind)) throw badRequest(`kind must be one of: ${PERMIT_KINDS.join(', ')}`, { field: 'kind' });
-  if (!isRealDate(String(body.request_date || ''))) throw badRequest('request_date (YYYY-MM-DD) is required', { field: 'request_date' });
+  if (!isRealDate(String(body.request_date || ''))) throw badRequest('اكتب تاريخ الإذن', { field: 'request_date' });
   const worked = all(db, 'SELECT shift_id FROM employee_shifts WHERE employee_id = ?', [employee.id]).map((row) => Number(row.shift_id));
   const shiftId = body.shift_id ? Number(body.shift_id) : worked[0] ?? null;
   if (shiftId && !worked.includes(shiftId) && shiftId !== Number(before?.shift_id)) {
-    throw badRequest('You can only request a permission on a shift you work', { field: 'shift_id' });
+    throw badRequest('الإذن بيكون على شفت انت شغال فيه بس', { field: 'shift_id' });
   }
   for (const field of ['start_time', 'end_time']) {
     if (body[field] && !isShiftTime(body[field])) throw badRequest('اكتب الوقت بالشكل ده 09:30', { field });

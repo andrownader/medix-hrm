@@ -4,7 +4,8 @@ import { can, hashPassword, revokeSessions, temporaryPassword } from '../auth.js
 import { PAGES, PAGE_KEYS, defaultPagesForRole } from '../pages.js';
 import { employeeEmailProblem } from '../payslip-access.js';
 import { leaveAllSeats, managesAnything } from '../services/managers.js';
-import { ROLES_WITHOUT_A_PERSON, ROLES_WITH_SEATS, assertMayLeaveRole, otherSystemManagers, setAccountRole, settleAccount } from '../services/positions.js';
+import { REPRESENTATIVE, STAFF_ROLES } from '../services/representatives.js';
+import { ROLES_WITHOUT_A_PERSON, ROLES_WITH_SEATS, afterRoleChange, assertMayLeaveRole, otherSystemManagers, setAccountRole, settleAccount } from '../services/positions.js';
 
 /**
  * Accounts.
@@ -24,6 +25,8 @@ function requireAccounts(user) {
 }
 
 const NEEDS_SEAT = 'حدد الأول هو مدير إيه من «المنصب» في كارته، والحساب بياخد المنصب معاه.';
+const HAS_SEAT = 'ده مدير دلوقتي. لو بقى مندوب، غيّر «المنصب» من كارته، وهو هيسيب مكانه.';
+const OWN_ROLE = 'حساب المندوب هو اللي بيقول إنه مندوب. غيّر «المنصب» من كارته الأول.';
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/;
 
 function shapeUser(row) {
@@ -62,7 +65,7 @@ function savePages(db, userId, keys) {
 
 function mismatchOf(roleKey, manages) {
   if (roleKey === 'department_manager' && !manages) return 'manages_nothing';
-  return roleKey === 'employee' && manages ? 'no_role' : null;
+  return STAFF_ROLES.includes(roleKey) && manages ? 'no_role' : null;
 }
 
 /** What a role opens by itself. */
@@ -142,6 +145,7 @@ export function registerUserRoutes(router) {
       throw badRequest('الحساب ده لازم يكون لموظف: افتح كارته، ومن «المنصب» اختار هو إيه، والحساب بيتعمل معاه.', { field: 'employee_id' });
     }
     if (roleKey === 'department_manager' && !managesAnything(ctx.db, employeeId)) throw badRequest(NEEDS_SEAT, { field: 'role' });
+    if (roleKey === REPRESENTATIVE && managesAnything(ctx.db, employeeId)) throw badRequest(HAS_SEAT, { field: 'role' });
     if (!username && !email) throw badRequest('اسم الدخول أو الإيميل مطلوب', { field: 'username' });
     if (username && !USERNAME_RE.test(username)) {
       throw badRequest('اسم الدخول حروف إنجليزي وأرقام ونقطة وشرطة، من ٣ لـ ٣٢ حرف', { field: 'username' });
@@ -164,7 +168,7 @@ export function registerUserRoutes(router) {
     if (email) {
       const taken = get(ctx.db, 'SELECT id FROM users WHERE lower(email) = ?', [email]);
       if (taken) throw conflict('الإيميل مستخدم بالفعل', { field: 'email' });
-      if (roleKey === 'employee') {
+      if (STAFF_ROLES.includes(roleKey)) {
         const problem = employeeEmailProblem(ctx.db, email);
         if (problem) throw badRequest(problem, { field: 'email' });
       }
@@ -199,6 +203,7 @@ export function registerUserRoutes(router) {
     );
 
     if (employeeId && roleKey === 'employee') settleAccount(ctx.db, employeeId);
+    if (employeeId) afterRoleChange(ctx, employeeId, 'employee', roleKey);
     // The role brings the pages. Only pages chosen by hand are written down.
     if (Array.isArray(body.pages)) savePages(ctx.db, id, body.pages);
 
@@ -220,7 +225,7 @@ export function registerUserRoutes(router) {
     requireAccounts(ctx.user);
     const id = Number(ctx.params.id);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [id]);
-    if (!row) throw notFound('Account not found');
+    if (!row) throw notFound('الحساب ده مش موجود');
     const body = await ctx.body();
     // `role: true` takes the exception back: the account follows its role again.
     const followRole = body.role === true;
@@ -265,7 +270,7 @@ export function registerUserRoutes(router) {
   router.post('/api/users/:id/reset-password', async (ctx) => {
     requireAccounts(ctx.user);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [Number(ctx.params.id)]);
-    if (!row) throw notFound('Account not found');
+    if (!row) throw notFound('الحساب ده مش موجود');
     const password = temporaryPassword();
     run(
       ctx.db,
@@ -318,7 +323,7 @@ export function registerUserRoutes(router) {
          -- Staff only: the owner's, the finance and the system accounts keep the
          -- password they have. Rotating one of those from a sheet would lock the
          -- person running the lab out of his own account.
-         AND r.key IN ('employee', 'department_manager')
+         AND r.key IN ('employee', 'representative', 'department_manager')
        ORDER BY e.employee_code`,
     );
     if (!rows.length) return { items: [], generatedAt: new Date().toISOString() };
@@ -368,6 +373,7 @@ export function registerUserRoutes(router) {
     if (!row) throw notFound('الحساب غير موجود');
     if (id === Number(ctx.user.id)) throw conflict('ما ينفعش تحذف حسابك أنت');
     if (row.is_active) throw conflict('الحساب شغّال. عطّله الأول وبعدين امسحه.');
+    if (row.role_key === REPRESENTATIVE && row.employee_id) throw conflict(OWN_ROLE);
     const acted = get(ctx.db, 'SELECT COUNT(*) AS c FROM audit_logs WHERE actor_user_id = ?', [id]);
     if (Number(acted?.c || 0) > 0) {
       throw conflict('الحساب ده عمل عمليات مسجلة في السجل، فبيتعطّل ومش بيتمسح');
@@ -397,7 +403,7 @@ export function registerUserRoutes(router) {
   router.patch('/api/users/:id', async (ctx) => {
     requireAccounts(ctx.user);
     const row = get(ctx.db, `${USER_SELECT} WHERE u.id = ?`, [Number(ctx.params.id)]);
-    if (!row) throw notFound('Account not found');
+    if (!row) throw notFound('الحساب ده مش موجود');
     const body = await ctx.body();
     const changes = {};
 
@@ -421,13 +427,14 @@ export function registerUserRoutes(router) {
         throw conflict('الموظف ده مربوط بحساب تاني', { field: 'employee_id' });
       }
     }
+    if (nextRole === REPRESENTATIVE && row.employee_id && linkedTo !== Number(row.employee_id)) throw conflict(OWN_ROLE, { field: 'employee_id' });
     if ((role || body.employee_id !== undefined) && !linkedTo && !ROLES_WITHOUT_A_PERSON.includes(nextRole)) {
       throw badRequest('الحساب ده لازم يفضل مربوط بموظف. صاحب العمل ومدير النظام بس اللي ينفع يكونوا من غير موظف.', { field: 'employee_id' });
     }
     if (role) {
       assertMayLeaveRole(ctx, { id: row.id, role: row.role_key, is_active: row.is_active }, role.key);
       if (role.key === 'department_manager' && !managesAnything(ctx.db, linkedTo)) throw badRequest(NEEDS_SEAT, { field: 'role' });
-      if (role.key === 'employee' && row.email) {
+      if (STAFF_ROLES.includes(role.key) && row.email) {
         const problem = employeeEmailProblem(ctx.db, row.email);
         if (problem) throw badRequest(problem, { field: 'email' });
       }
@@ -464,6 +471,8 @@ export function registerUserRoutes(router) {
         changes.password = 'changed';
       }
     });
+
+    if (role) afterRoleChange(ctx, linkedTo, row.role_key, role.key);
 
     if (!Object.keys(changes).length) throw badRequest('لا يوجد تغيير');
     run(

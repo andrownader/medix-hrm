@@ -10,6 +10,10 @@
  * asks reads «شفت» or «نص شفت» before and after, never the money, and HR reads the
  * reason and the kind. Only the holders of `employees.view_sensitive` get amounts,
  * with one exception: the fixed amount a person typed himself.
+ *
+ * Finance (`deductions.any`) makes one of its own on anybody but himself and the owner.
+ * It waits for nobody: it is on the month at once, the owner, HR and the employee are
+ * told, and until the month is approved finance can take it back.
  */
 import { all, get, run, transaction } from '../db.js';
 import { can } from '../auth.js';
@@ -18,9 +22,10 @@ import { IN_PEOPLE, managedPeople, peopleParam } from '../services/managers.js';
 import { notifyEmployee, notifyUser } from '../services/notify.js';
 import { accountsOf, actsAsOwner, isSystemManager } from '../services/seats.js';
 import { MONTHLY_DAYS, assignedShiftHours, assignedShiftId } from '../payroll.js';
-import { requirePerm } from './core.js';
+import { priceAgain, runOf } from './draft-months.js';
 import { rebuildDraft } from './payroll.js';
 
+const WHO_ASKS = 'الخصم بيطلبه المدير على فريقه، أو يعمله المدير المالي على أي موظف';
 const KINDS = { fixed: ['مبلغ ثابت', 'a fixed amount'], shift: ['شفت', 'a shift'], half_shift: ['نص شفت', 'half a shift'] };
 
 const round = (value) => Math.round(Number(value || 0) * 100) / 100;
@@ -29,6 +34,9 @@ const round = (value) => Math.round(Number(value || 0) * 100) / 100;
 export function canDecideDeduction(db, user) {
   return actsAsOwner(user);
 }
+
+/** Makes one of his own, on anybody, that counts at once. */
+const makesDirect = (user) => can(user, 'deductions.any');
 
 const seesMoney = (user) => can(user, 'employees.view_sensitive');
 /** HR is told of every deduction, without its money. */
@@ -58,6 +66,8 @@ export function resolveDeductionAmount(db, employee, kind, amount, shiftId) {
   return { amount: round(kind === 'half_shift' ? rate / 2 : rate), shiftId: target, source };
 }
 
+const isAbout = (row, user) => Boolean(user.employeeId) && Number(row.employee_id) === Number(user.employeeId);
+
 function serialize(row, user) {
   const kind = row.kind || 'fixed';
   const own = kind === 'fixed' && Number(row.requested_by_user_id) === Number(user.id);
@@ -84,23 +94,31 @@ function serialize(row, user) {
     standIn: Boolean(row.stand_in),
     decisionNote: row.decision_note,
     createdAt: row.created_at,
+    // Made by finance. One that was refused afterwards was taken back by finance.
+    direct: Boolean(row.direct),
+    // The seat it was made from: finance, or the system manager in its place.
+    directBy: row.direct ? row.requested_by_role : null,
+    takenBack: Boolean(row.direct) && row.status === 'rejected',
+    canTakeBack: Boolean(row.direct) && row.status === 'approved' && row.run_status !== 'closed' && makesDirect(user) && !isAbout(row, user),
     canDecide: actsAsOwner(user) && row.status === 'pending' && !decidesForHimself(row, user),
   };
 }
 
 /** Nobody decides a deduction he asked for, or one on himself. */
 const decidesForHimself = (row, user) =>
-  Number(row.requested_by_user_id) === Number(user.id) || (user.employeeId && Number(row.employee_id) === Number(user.employeeId));
+  Number(row.requested_by_user_id) === Number(user.id) || isAbout(row, user);
 
 const SELECT = `
   SELECT d.*, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
          s.name_ar AS shift_ar, s.name_en AS shift_en,
          (rq.first_name_ar || ' ' || rq.last_name_ar) AS requested_by_ar,
          (rq.first_name_en || ' ' || rq.last_name_en) AS requested_by_en,
-         rr.name_ar AS requested_by_role_ar, rr.name_en AS requested_by_role_en,
+         rr.key AS requested_by_role, rr.name_ar AS requested_by_role_ar, rr.name_en AS requested_by_role_en,
          (de.first_name_ar || ' ' || de.last_name_ar) AS decided_by_ar,
          (de.first_name_en || ' ' || de.last_name_en) AS decided_by_en,
-         dr.name_ar AS decided_by_role_ar, dr.name_en AS decided_by_role_en
+         dr.name_ar AS decided_by_role_ar, dr.name_en AS decided_by_role_en,
+         (SELECT 'closed' FROM payroll_runs pr WHERE pr.period_year = d.period_year AND pr.period_month = d.period_month
+            AND pr.status IN ('approved','paid')) AS run_status
   FROM deduction_requests d
   JOIN employees e ON e.id = d.employee_id
   LEFT JOIN shifts s ON s.id = d.shift_id
@@ -112,9 +130,20 @@ const SELECT = `
   LEFT JOIN employees de ON de.id = du.employee_id
 `;
 
-/** The people this account may ask for, with the shifts each one works. */
+/** Whoever finance may deduct from: everybody at work, managers included, but himself and the owner. */
+const anybodyBut = (db, user) =>
+  new Set(
+    all(
+      db,
+      `SELECT e.id FROM employees e WHERE e.archived_at IS NULL AND e.employment_status <> 'terminated' AND e.id <> ?
+         AND NOT EXISTS (SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id WHERE u.employee_id = e.id AND r.key = 'owner')`,
+      [user.employeeId ?? -1],
+    ).map((row) => Number(row.id)),
+  );
+
+/** The people this account may deduct from or ask for, with the shifts each one works. */
 function peopleFor(db, user) {
-  const ids = can(user, 'deductions.request') ? managedPeople(db, user) : new Set();
+  const ids = makesDirect(user) ? anybodyBut(db, user) : can(user, 'deductions.request') ? managedPeople(db, user) : new Set();
   if (!ids.size) return [];
   const shifts = new Map();
   for (const row of all(
@@ -167,11 +196,60 @@ function log(ctx, action, id, after) {
   );
 }
 
-const lockedRun = (db, year, month) => {
-  const row = get(db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
-  if (row && ['approved', 'paid'].includes(row.status)) throw conflict('مرتب الشهر ده معتمد خلاص، فمينفعش يتضاف عليه خصم');
+const lockedRun = (db, year, month, refusal = 'مرتب الشهر ده معتمد خلاص، فمينفعش يتضاف عليه خصم') => {
+  const row = runOf(db, year, month);
+  if (row && ['approved', 'paid'].includes(row.status)) throw conflict(refusal);
   return row;
 };
+
+/** What the form says, before anybody is named: who, why and which month. */
+function readForm(body) {
+  const form = { employeeId: Number(body.employee_id), reason: String(body.reason_ar || '').trim().slice(0, 300), year: Number(body.year), month: Number(body.month) };
+  if (!form.employeeId) throw badRequest('اختار الموظف', { field: 'employee_id' });
+  if (form.reason.length < 5) throw badRequest('اكتب سبب الخصم', { field: 'reason_ar' });
+  if (!Number.isInteger(form.year) || form.year < 2000 || form.year > 2100 || !Number.isInteger(form.month) || form.month < 1 || form.month > 12) {
+    throw badRequest('حدد شهر الخصم', { field: 'period' });
+  }
+  return form;
+}
+
+/**
+ * What it comes to. A penalty from the list names the kind and the most it may take;
+ * one with no amount of its own leaves the amount to whoever fills the form.
+ */
+function readAmount(db, body, employee) {
+  const penalty = body.penalty_id
+    ? get(db, 'SELECT * FROM penalty_catalogue WHERE id = ? AND is_active = 1', [Number(body.penalty_id)])
+    : null;
+  if (body.penalty_id && !penalty) throw badRequest('الجزاء المختار غير موجود', { field: 'penalty_id' });
+  const kind = penalty ? penalty.kind : KINDS[body.kind] ? String(body.kind) : 'fixed';
+  const ceiling = Number(penalty?.max_amount || 0);
+  const typed = Number(penalty?.amount) > 0 ? Number(penalty.amount) : Number(body.amount || 0);
+  const warningOnly = penalty && kind === 'fixed' && !(ceiling > 0) && !typed;
+  if (kind === 'fixed' && !warningOnly && !(Number.isFinite(typed) && typed > 0)) {
+    throw badRequest('اكتب مبلغ الخصم', { field: 'amount' });
+  }
+  // He typed this one, so it may be said back to him. A shift above the ceiling is
+  // held to it when the owner decides: saying so here would give the price away.
+  if (kind === 'fixed' && ceiling > 0 && typed > ceiling) {
+    throw badRequest(`الجزاء أقصاه ${ceiling} جنيه`, { field: 'amount', ceiling });
+  }
+  const worksShift = body.shift_id && get(db, 'SELECT 1 AS yes FROM employee_shifts WHERE employee_id = ? AND shift_id = ?', [employee.id, Number(body.shift_id)]);
+  if (kind !== 'fixed' && body.shift_id && !worksShift) throw badRequest('الموظف مش شغال في الشفت ده', { field: 'shift_id' });
+  const resolved = resolveDeductionAmount(db, employee, kind, typed, body.shift_id ? Number(body.shift_id) : null);
+  return { kind, ceiling, shiftId: resolved.shiftId, amount: ceiling > 0 ? Math.min(resolved.amount, ceiling) : resolved.amount };
+}
+
+/** The line it makes in the month's pay. */
+const addToMonth = (ctx, row) =>
+  Number(run(
+    ctx.db,
+    `INSERT INTO payroll_adjustments (company_id, employee_id, period_year, period_month, kind, amount, reason_ar, created_by_user_id)
+     VALUES (?, ?, ?, ?, 'deduction', ?, ?, ?)`,
+    [row.company_id, row.employee_id, row.period_year, row.period_month, row.amount, row.reason_ar, ctx.user.id],
+  ).lastInsertRowid);
+
+const monthOf = (row) => `${row.period_year}-${String(row.period_month).padStart(2, '0')}`;
 
 export function registerDeductionRoutes(router) {
   /** Everything for the deciders, finance and HR; what he asked for himself for a manager. */
@@ -197,6 +275,8 @@ export function registerDeductionRoutes(router) {
       items,
       people,
       canRequest: people.length > 0,
+      // His own count at once, and he picks from everybody.
+      direct: makesDirect(ctx.user),
       canApprove: canDecideDeduction(ctx.db, ctx.user),
       showsMoney: seesMoney(ctx.user),
       pendingCount: items.filter((row) => row.status === 'pending').length,
@@ -204,45 +284,15 @@ export function registerDeductionRoutes(router) {
   });
 
   router.post('/api/deductions', async (ctx) => {
-    requirePerm(ctx.user, 'deductions.request');
+    if (!can(ctx.user, 'deductions.request')) throw forbidden(WHO_ASKS);
     const body = await ctx.body();
-    const employeeId = Number(body.employee_id);
-    const reason = String(body.reason_ar || '').trim().slice(0, 300);
-    const year = Number(body.year);
-    const month = Number(body.month);
-    if (!employeeId) throw badRequest('اختار الموظف', { field: 'employee_id' });
-    if (reason.length < 5) throw badRequest('اكتب سبب الخصم', { field: 'reason_ar' });
-    if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
-      throw badRequest('حدد شهر الخصم', { field: 'period' });
-    }
+    const { employeeId, reason, year, month } = readForm(body);
     if (!managedPeople(ctx.db, ctx.user).has(employeeId)) {
       throw forbidden('الموظف ده مش تحت مسؤوليتك، فمينفعش تطلب عليه خصم');
     }
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]);
     lockedRun(ctx.db, year, month);
-
-    // A penalty from the list names the kind and the most it may take. One with no
-    // amount of its own leaves the amount to whoever asks.
-    const penalty = body.penalty_id
-      ? get(ctx.db, 'SELECT * FROM penalty_catalogue WHERE id = ? AND is_active = 1', [Number(body.penalty_id)])
-      : null;
-    if (body.penalty_id && !penalty) throw badRequest('الجزاء المختار غير موجود', { field: 'penalty_id' });
-    const kind = penalty ? penalty.kind : KINDS[body.kind] ? String(body.kind) : 'fixed';
-    const ceiling = Number(penalty?.max_amount || 0);
-    const typed = Number(penalty?.amount) > 0 ? Number(penalty.amount) : Number(body.amount || 0);
-    const warningOnly = penalty && kind === 'fixed' && !(ceiling > 0) && !typed;
-    if (kind === 'fixed' && !warningOnly && !(Number.isFinite(typed) && typed > 0)) {
-      throw badRequest('اكتب مبلغ الخصم', { field: 'amount' });
-    }
-    // He typed this one, so it may be said back to him. A shift above the ceiling is
-    // held to it when the owner decides: saying so here would give the price away.
-    if (kind === 'fixed' && ceiling > 0 && typed > ceiling) {
-      throw badRequest(`الجزاء أقصاه ${ceiling} جنيه`, { field: 'amount', ceiling });
-    }
-    const worksShift = body.shift_id && get(ctx.db, 'SELECT 1 AS yes FROM employee_shifts WHERE employee_id = ? AND shift_id = ?', [employeeId, Number(body.shift_id)]);
-    if (kind !== 'fixed' && body.shift_id && !worksShift) throw badRequest('الموظف مش شغال في الشفت ده', { field: 'shift_id' });
-    const resolved = resolveDeductionAmount(ctx.db, employee, kind, typed, body.shift_id ? Number(body.shift_id) : null);
-    const amount = ceiling > 0 ? Math.min(resolved.amount, ceiling) : resolved.amount;
+    const { kind, ceiling, shiftId, amount } = readAmount(ctx.db, body, employee);
 
     const id = run(
       ctx.db,
@@ -250,7 +300,7 @@ export function registerDeductionRoutes(router) {
          (company_id, employee_id, requested_by_user_id, requested_by_employee_id, kind, shift_id, amount, max_amount, reason_ar,
           period_year, period_month, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-      [ctx.user.companyId, employeeId, ctx.user.id, ctx.user.employeeId || null, kind, resolved.shiftId, amount, ceiling || null, reason, year, month],
+      [ctx.user.companyId, employeeId, ctx.user.id, ctx.user.employeeId || null, kind, shiftId, amount, ceiling || null, reason, year, month],
     ).lastInsertRowid;
     const row = get(ctx.db, `${SELECT} WHERE d.id = ?`, [id]);
     log(ctx, 'deduction.create', id, {
@@ -331,12 +381,7 @@ export function registerDeductionRoutes(router) {
     // all happen or none of them does, so pay never carries a deduction nobody
     // approved.
     const adjustmentId = transaction(ctx.db, () => {
-      const adjustment = run(
-        ctx.db,
-        `INSERT INTO payroll_adjustments (company_id, employee_id, period_year, period_month, kind, amount, reason_ar, created_by_user_id)
-         VALUES (?, ?, ?, ?, 'deduction', ?, ?, ?)`,
-        [row.company_id, row.employee_id, row.period_year, row.period_month, amount, row.reason_ar, ctx.user.id],
-      ).lastInsertRowid;
+      const adjustment = addToMonth(ctx, { ...row, amount });
       run(
         ctx.db,
         `UPDATE deduction_requests
@@ -375,5 +420,107 @@ export function registerDeductionRoutes(router) {
     log(ctx, 'deduction.reject', row.id, { employeeId: row.employee_id, amount: row.amount, note, inPlaceOfOwner: standIn });
     tellDecision(ctx, row, false, note);
     return { ok: true, status: 'rejected' };
+  });
+
+  /* --------------------------- finance's own deduction --------------------------- */
+
+  /** The system manager does it in finance's place, under his own name. */
+  const maker = (user) => (isSystemManager(user) ? { ar: 'مدير النظام', en: 'The system manager' } : { ar: 'المدير المالي', en: 'Finance' });
+  /** A warning from the list carries no money. */
+  const worth = (amount) => (Number(amount) > 0 ? { ar: ` (${amount} جنيه)`, en: ` (${amount} EGP)` } : { ar: '', en: '' });
+
+  /** Tells the owner with the money, and HR without it. */
+  function tellDirect(ctx, row, { didAr, didEn, tailAr = '', tailEn = '' }) {
+    const words = describe(row);
+    const who = maker(ctx.user);
+    const titleAr = `${who.ar} ${didAr}`;
+    const titleEn = `${who.en} ${didEn}`;
+    const sum = worth(row.amount);
+    const byAr = row.requested_by_ar || row.requested_by_role_ar || '';
+    const byEn = row.requested_by_en || row.requested_by_role_en || '';
+    const body = (moneyAr = '', moneyEn = '') => ({
+      bodyAr: `${words.ar}${moneyAr}، في مرتب ${row.period_month}/${row.period_year}. عمله: ${byAr}.${tailAr}`,
+      bodyEn: `${words.en}${moneyEn}, in the pay of ${row.period_month}/${row.period_year}. Made by ${byEn}.${tailEn}`,
+    });
+    tell(ctx.db, 'owner', ctx.user, row, { titleAr, titleEn, ...body(sum.ar, sum.en) });
+    tell(ctx.db, 'hr_manager', ctx.user, row, { titleAr: `للعلم: ${titleAr}`, titleEn: `For your information: ${titleEn}`, ...body() });
+  }
+
+  /** On anybody, and it counts at once: the request, its line in the pay and the log, all of them or none. */
+  router.post('/api/deductions/direct', async (ctx) => {
+    if (!makesDirect(ctx.user)) throw forbidden(WHO_ASKS);
+    const body = await ctx.body();
+    const form = readForm(body);
+    if (!anybodyBut(ctx.db, ctx.user).has(form.employeeId)) {
+      throw forbidden(form.employeeId === Number(ctx.user.employeeId) ? 'محدش يعمل خصم على نفسه' : 'مينفعش خصم على الشخص ده: صاحب العمل، أو موظف ساب الشغل');
+    }
+    const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [form.employeeId]);
+    const payrollRun = lockedRun(ctx.db, form.year, form.month);
+    const { kind, ceiling, shiftId, amount } = readAmount(ctx.db, body, employee);
+    const id = transaction(ctx.db, () => {
+      const row = {
+        company_id: ctx.user.companyId, employee_id: employee.id, period_year: form.year, period_month: form.month, amount, reason_ar: form.reason,
+      };
+      const adjustment = addToMonth(ctx, row);
+      const requestId = run(
+        ctx.db,
+        `INSERT INTO deduction_requests
+           (company_id, employee_id, requested_by_user_id, requested_by_employee_id, kind, shift_id, amount, max_amount, reason_ar,
+            period_year, period_month, status, direct, decided_by_user_id, decided_at, adjustment_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 1, ?, ?, ?)`,
+        [
+          ctx.user.companyId, employee.id, ctx.user.id, ctx.user.employeeId || null, kind, shiftId, amount, ceiling || null, form.reason,
+          form.year, form.month, ctx.user.id, new Date().toISOString(), adjustment,
+        ],
+      ).lastInsertRowid;
+      log(ctx, 'deduction.direct', requestId, { employeeId: employee.id, employeeCode: employee.employee_code, amount, kind, period: monthOf(row), reason: form.reason, adjustmentId: adjustment });
+      if (payrollRun) priceAgain(ctx, payrollRun, { reason: 'deduction.direct', whyAr: 'اتعمل خصم جديد', whyEn: 'A new deduction was made' });
+      return Number(requestId);
+    });
+    const row = get(ctx.db, `${SELECT} WHERE d.id = ?`, [id]);
+    tellDirect(ctx, row, { didAr: 'عمل خصم', didEn: 'made a deduction' });
+    notifyEmployee(ctx.db, row.employee_id, {
+      type: 'deduction',
+      titleAr: 'اتسجل عليك خصم',
+      titleEn: 'A deduction was recorded on your pay',
+      bodyAr: `خصم ${KINDS[kind][0]}${worth(amount).ar} في مرتب شهر ${form.month}/${form.year}. السبب: ${form.reason}`,
+      bodyEn: `A deduction of ${KINDS[kind][1]}${worth(amount).en} in the pay of ${form.month}/${form.year}. Reason: ${form.reason}`,
+      link: '#/my-payslips',
+    });
+    return { deduction: serialize(row, ctx.user), refreshedDraftRun: payrollRun?.status === 'draft' };
+  });
+
+  /** Finance changes its mind while the month is still open. The row stays, and says who and why. */
+  router.post('/api/deductions/:id/take-back', async (ctx) => {
+    if (!makesDirect(ctx.user)) throw forbidden('الخصم ده يرجّعه المدير المالي بس');
+    const row = get(ctx.db, `${SELECT} WHERE d.id = ?`, [Number(ctx.params.id)]);
+    if (!row) throw notFound('الخصم غير موجود');
+    if (!row.direct) throw conflict('ده طلب من مدير، وقراره لصاحب العمل. اللي بيرجع هو الخصم اللي المدير المالي عمله بنفسه.');
+    if (isAbout(row, ctx.user)) throw forbidden('محدش يرجّع خصم عليه هو');
+    if (row.status !== 'approved') throw conflict('الخصم ده رجع قبل كده');
+    const payrollRun = lockedRun(ctx.db, row.period_year, row.period_month, 'مرتب الشهر ده معتمد خلاص، فالخصم مش بيرجع');
+    const reason = String((await ctx.body()).reason || '').trim().slice(0, 300);
+    if (reason.length < 3) throw badRequest('اكتب سبب رجوع الخصم', { field: 'reason' });
+    transaction(ctx.db, () => {
+      run(ctx.db, 'DELETE FROM payroll_adjustments WHERE id = ?', [row.adjustment_id]);
+      // The table on the live site knows three states, so one taken back is a direct one that is refused.
+      run(
+        ctx.db,
+        "UPDATE deduction_requests SET status = 'rejected', decision_note = ?, decided_by_user_id = ?, decided_at = ?, adjustment_id = NULL WHERE id = ?",
+        [reason, ctx.user.id, new Date().toISOString(), row.id],
+      );
+      log(ctx, 'deduction.take_back', row.id, { employeeId: row.employee_id, amount: row.amount, period: monthOf(row), reason });
+      if (payrollRun) priceAgain(ctx, payrollRun, { reason: 'deduction.take_back', whyAr: 'خصم اترجع', whyEn: 'A deduction was taken back' });
+    });
+    tellDirect(ctx, row, { didAr: 'رجّع خصم', didEn: 'took a deduction back', tailAr: ` رجع عشان: ${reason}`, tailEn: ` Taken back: ${reason}` });
+    notifyEmployee(ctx.db, row.employee_id, {
+      type: 'deduction',
+      titleAr: 'خصم كان عليك اترجع',
+      titleEn: 'A deduction on your pay was taken back',
+      bodyAr: `الخصم اللي كان في مرتب شهر ${row.period_month}/${row.period_year}${worth(row.amount).ar} اترجع. السبب: ${reason}`,
+      bodyEn: `The deduction in the pay of ${row.period_month}/${row.period_year}${worth(row.amount).en} was taken back. Reason: ${reason}`,
+      link: '#/my-payslips',
+    });
+    return { deduction: serialize(get(ctx.db, `${SELECT} WHERE d.id = ?`, [row.id]), ctx.user) };
   });
 }

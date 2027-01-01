@@ -17,8 +17,11 @@ import {
 } from '../ui.js';
 import { canOpenPage } from '../app.js';
 import { chargesText, daysText } from '../leave-days.js';
+import { photoStrip } from '../photo-field.js';
 import { askRefusal, requestSteps, seatText, turnText } from '../request-steps.js';
+import { egp, fill, monthText } from './loan-page.js';
 import { kindLabel, windowText } from './permits.js';
+import { reportView } from '../photo-field.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -193,6 +196,7 @@ export async function renderApprovals(ctx) {
         { class: 'body' },
         h('div', { class: 'title' }, i18n.pick(item, 'title')),
         h('div', { class: 'meta' }, meta),
+        item.openLeft ? h('div', { class: 'meta owes' }, fill('loan.owesOther', { left: egp(item.openLeft), month: monthText(item.startsMonth) })) : null,
         item.turn ? h('div', { class: 'meta turn' }, turnText(item.turn)) : null,
       ),
       badge,
@@ -230,7 +234,7 @@ export async function renderApprovals(ctx) {
       // One quick action per type, counted from what is actually waiting.
       const typeCounts = {};
       for (const item of mine) typeCounts[item.requestType] = (typeCounts[item.requestType] || 0) + 1;
-      const quickActions = ['permission', 'leave', 'attendance', 'loan']
+      const quickActions = ['permission', 'leave', 'attendance', 'loan', 'fellowship']
         .filter((type) => typeCounts[type])
         .map((type) =>
           h(
@@ -349,6 +353,8 @@ export async function renderApprovalDetail(ctx) {
         (data.detail.shifts || []).map((shift) => i18n.pick(shift, 'name')).join(' · ') || '—',
       ],
       [t('leave.reason'), data.detail.reason || '—'],
+      // Only for whoever may see it: the others are not told there is one.
+      ...(data.detail.report ? [[t('report.report'), reportView(data.detail.report)]] : []),
     );
   } else if (data.detail?.kind === 'loan') {
     const loan = data.detail;
@@ -365,12 +371,18 @@ export async function renderApprovalDetail(ctx) {
       [t('loan.amount'), `${i18n.fmtNumber(loan.amount)} ${t('common.egp')}`],
       [t('loan.months'), `${i18n.fmtNumber(loan.months)} ${t('loan.monthUnit')}`],
       [t('loan.installment'), `${i18n.fmtNumber(loan.installment)} ${t('common.egp')}`],
+      // Whoever signs sees what he still owes before he adds to it.
+      ...(loan.openLoans || []).map((open) => [
+        t('loan.otherLeft'),
+        fill('loan.otherLeftValue', { left: egp(open.left), total: egp(open.amount), month: monthText(open.ends) }),
+      ]),
       [
         t('loan.firstDeduction'),
         loan.firstDeductionMonth
-          ? monthLabel(loan.firstDeductionMonth)
-          : `${monthLabel(loan.expectedFirstDeductionMonth)} (${t('loan.afterRelease')})`,
+          ? monthText(loan.firstDeductionMonth)
+          : `${monthText(loan.expectedFirstDeductionMonth)} (${t(loan.openLoans?.length ? 'loan.afterOther' : 'loan.afterRelease')})`,
       ],
+      ...(loan.expectedLastDeductionMonth ? [[t('loan.lastDeduction'), monthText(loan.expectedLastDeductionMonth)]] : []),
       [t('leave.reason'), loan.reason || '—'],
       [t('common.status'), statusBadge(loan.status)],
     );
@@ -378,6 +390,16 @@ export async function renderApprovalDetail(ctx) {
       const last = loan.corrections?.[loan.corrections.length - 1];
       if (last) detailRows.push([t('loan.adjustedBy'), `${last.by || '—'} · ${String(last.at || '').slice(0, 10)}`]);
     }
+  } else if (data.detail?.kind === 'fellowship') {
+    const fund = data.detail;
+    detailRows.push(
+      [t('fund.reason'), t(`fund.reason.${fund.reason}`)],
+      [t('fund.asked'), egp(fund.amount)],
+      ...(fund.approvedAmount != null && fund.approvedAmount !== fund.amount ? [[t('fund.approved'), egp(fund.approvedAmount)]] : []),
+      [t('common.comment'), fund.note || '—'],
+      ...(fund.photos.length ? [[t('fund.photosLabel'), photoStrip(fund.photos)]] : []),
+      ...(fund.paidOn ? [[t('fund.payDate'), i18n.fmtDate(fund.paidOn)]] : []),
+    );
   } else if (data.detail?.kind === 'permission') {
     const permit = data.detail;
     detailRows.push(
@@ -402,8 +424,10 @@ export async function renderApprovalDetail(ctx) {
     );
   }
 
-  // The lab owner may change the amount or the months before he approves.
+  // The lab owner may change the amount or the months before he approves. `unsaved`
+  // saves what was typed and not saved, so he never approves the old figures by mistake.
   let adjustBlock = null;
+  let unsaved = async () => {};
   if (data.detail?.kind === 'loan' && data.detail.canAdjust) {
     const amount = input({ type: 'number', value: data.detail.amount, min: 1 });
     const months = input({ type: 'number', value: data.detail.months, min: 1, max: 120 });
@@ -420,6 +444,10 @@ export async function renderApprovalDetail(ctx) {
     amount.addEventListener('input', paint);
     months.addEventListener('input', paint);
     paint();
+    unsaved = async () => {
+      if (Number(amount.value) === Number(data.detail.amount) && Number(months.value) === Number(data.detail.months)) return;
+      await api.adjustLoan(data.detail.id, { amount: Number(amount.value), months: Number(months.value) });
+    };
     adjustBlock = h(
       'div',
       { style: { marginBlockStart: '14px', paddingBlockStart: '14px', borderTop: '1px solid var(--line)' } },
@@ -454,6 +482,16 @@ export async function renderApprovalDetail(ctx) {
     );
   }
 
+  // The accounts manager says what the fund gives: the amount goes with his signature.
+  if (data.detail?.kind === 'fellowship' && data.detail.canAdjust) {
+    const now = data.detail.approvedAmount ?? data.detail.amount;
+    const amount = input({ type: 'number', value: now, min: 1, step: '0.01', inputmode: 'decimal' });
+    unsaved = async () => {
+      if (Number(amount.value) !== Number(now)) await api.post(`/api/fellowship/${data.detail.id}/amount`, { amount: amount.value });
+    };
+    adjustBlock = h('div', { class: 'fund-give' }, field(t('fund.give'), amount, t('fund.adjustHint')));
+  }
+
   const comment = textarea({ placeholder: t('appr.commentOptional'), rows: 2 });
 
   async function decide(decision) {
@@ -464,6 +502,7 @@ export async function renderApprovalDetail(ctx) {
       comment.value = why;
     }
     try {
+      if (decision === 'approve') await unsaved();
       const result = await api.decide(id, { decision, comment: comment.value.trim() || null });
       toast(
         decision === 'approve'
@@ -529,19 +568,6 @@ export async function renderApprovalDetail(ctx) {
       }),
     ),
   );
-}
-
-/** 2027-01 reads as "يناير 2027" in Arabic and "January 2027" in English. */
-function monthLabel(value) {
-  if (!value) return '—';
-  const [year, month] = String(value).split('-').map(Number);
-  if (!year || !month) return String(value);
-  const date = new Date(Date.UTC(year, month - 1, 1));
-  return new Intl.DateTimeFormat(i18n.lang === 'ar' ? 'ar-EG' : 'en-GB', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date);
 }
 
 export { modal, clear };

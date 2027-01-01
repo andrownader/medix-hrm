@@ -76,6 +76,30 @@ export function shiftWindow(shift) {
 /** How long before a shift a punch is still an early arrival for it. */
 const EARLY_ARRIVAL_MS = 2 * 60 * 60 * 1000;
 
+/** The moment the shift of a day starts, as an instant: a punch belongs to the start nearest to it. */
+function shiftStart({ geo, workDate, checkInAt, timeZone }) {
+  const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
+  let shiftDate = baseDate;
+  if (checkInAt) {
+    // A shift that crosses midnight may have started the evening before; a shift that
+    // starts just after midnight may be punched just before it.
+    const away = (date) => new Date(checkInAt).getTime() - new Date(zonedToUtc(date, geo.startMin, timeZone)).getTime();
+    if (geo.crossesMidnight) {
+      const before = addDays(baseDate, -1);
+      if (Math.abs(away(before)) < Math.abs(away(baseDate))) shiftDate = before;
+    }
+    const next = addDays(baseDate, 1);
+    if (away(next) < 0 && away(next) >= -EARLY_ARRIVAL_MS && away(baseDate) > 0) shiftDate = next;
+  }
+  return new Date(zonedToUtc(shiftDate, geo.startMin, timeZone));
+}
+
+/** The moment the shift of a day is over. */
+export function shiftEnd({ shift, workDate, checkInAt = null, timeZone }) {
+  const geo = shiftWindow(shift);
+  return new Date(shiftStart({ geo, workDate, checkInAt, timeZone }).getTime() + geo.endDelta * 60000);
+}
+
 /**
  * Computes lateness, early departure, worked time and overtime for one record.
  *
@@ -100,26 +124,13 @@ export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZon
   };
   if (!checkInAt) return result;
 
-  const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
-  // The start this punch belongs to is the nearest one. A shift that crosses
-  // midnight may have started the evening before; a shift that starts just after
-  // midnight may be punched just before it.
-  const away = (date) => new Date(checkInAt).getTime() - new Date(zonedToUtc(date, geo.startMin, timeZone)).getTime();
-  let shiftDate = baseDate;
-  if (geo.crossesMidnight) {
-    const before = addDays(baseDate, -1);
-    if (Math.abs(away(before)) < Math.abs(away(baseDate))) shiftDate = before;
-  }
-  const next = addDays(baseDate, 1);
-  if (away(next) < 0 && away(next) >= -EARLY_ARRIVAL_MS && away(baseDate) > 0) shiftDate = next;
-
-  const startInstant = zonedToUtc(shiftDate, geo.startMin, timeZone);
-  const inDelta = (new Date(checkInAt).getTime() - new Date(startInstant).getTime()) / 60000;
+  const startInstant = shiftStart({ geo, workDate, checkInAt, timeZone }).getTime();
+  const inDelta = (new Date(checkInAt).getTime() - startInstant) / 60000;
   const allowedLate = geo.graceMinutes + geo.flexibleWindow;
   result.lateMinutes = Math.max(0, Math.round(inDelta - allowedLate));
 
   if (checkOutAt) {
-    const outDelta = (new Date(checkOutAt).getTime() - new Date(startInstant).getTime()) / 60000;
+    const outDelta = (new Date(checkOutAt).getTime() - startInstant) / 60000;
     result.earlyDepartureMinutes = Math.max(0, Math.round(geo.endDelta - outDelta));
     const gross = minutesBetween(checkInAt, checkOutAt);
     result.workedMinutes = Math.max(0, gross - geo.breakMinutes);

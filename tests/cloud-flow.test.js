@@ -212,6 +212,15 @@ try {
     { step1: step1.body, step2: step2.body, step3: step3.body },
   );
 
+  // A holiday on the first day of that leave: tried and taken back, then really added and deleted.
+  const leaveDays = async () => (await employee.get('/api/leaves')).body.items.find((item) => item.id === leave.body.id).days;
+  const tried = await owner.post('/api/holidays/preview', { action: 'add', date: leaveDates.start, scope: 'all' });
+  check('a holiday is tried without being written', tried.body.approved?.length === 1 && (await leaveDays()) === 2, tried.body);
+  const feast = await owner.post('/api/holidays', { date: leaveDates.start, name_ar: 'عيد', name_en: 'Feast' });
+  check('added, it gives the day of leave back', feast.status === 200 && (await leaveDays()) === 1, feast.body);
+  const gone = await owner.request('DELETE', `/api/holidays/${feast.body.holiday?.id}`);
+  check('deleted, it takes the day again', gone.status === 200 && (await leaveDays()) === 2);
+
   const now = new Date();
   const year = now.getFullYear();
   const month = now.getMonth() + 1;

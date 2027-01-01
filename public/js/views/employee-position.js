@@ -7,8 +7,8 @@ const t = (key, fallback) => i18n.t(key, fallback);
 /** What a person can be. The three kinds of manager can be ticked together; an office stands alone. */
 const MANAGER_KINDS = ['unit', 'chemists', 'team'];
 const MAY_ALSO_MANAGE = ['owner', 'super_admin'];
-const OFFICES = ['employee', 'admin_manager', 'hr_manager', 'finance_manager', 'accountant'];
-const CHOICES = ['employee', ...MANAGER_KINDS, 'admin_manager', 'hr_manager', 'finance_manager', 'accountant', 'owner', 'super_admin'];
+const OFFICES = ['employee', 'representative', 'admin_manager', 'hr_manager', 'finance_manager', 'accountant'];
+const CHOICES = ['employee', 'representative', ...MANAGER_KINDS, 'admin_manager', 'hr_manager', 'finance_manager', 'accountant', 'owner', 'super_admin'];
 
 const kindOfSeat = (seat) => ({ shift: 'chemists', team: 'team' })[seat.scope] || 'unit';
 const seatKey = (seat) => `${seat.departmentId || 0}:${seat.shiftId || 0}`;
@@ -98,7 +98,14 @@ export async function positionCard(ctx, employee) {
 
   function paint() {
     for (const [key, box] of boxes) box.checked = chosen.has(key);
-    detail.replaceChildren(...MANAGER_KINDS.filter((kind) => chosen.has(kind)).map((kind) => pickers[kind]()));
+    // Becoming a representative, or stopping, changes more than the pages: say what.
+    const was = data.position.role === 'representative';
+    const is = chosen.has('representative');
+    const lines = [is && 'position.representativeNote', is && !was && 'position.becomesRepresentative', was && !is && 'position.leavesRepresentative'].filter(Boolean);
+    detail.replaceChildren(
+      ...MANAGER_KINDS.filter((kind) => chosen.has(kind)).map((kind) => pickers[kind]()),
+      ...lines.map((key) => h('div', { class: 'people-note' }, icon('user', { size: 18 }), h('span', {}, t(key)))),
+    );
     const plain = chosen.has('employee');
     note.textContent = !data.position.hasAccount && !plain ? t('position.willMakeAccount') : t('position.effect');
   }

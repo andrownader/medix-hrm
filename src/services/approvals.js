@@ -13,6 +13,7 @@ import { can } from '../auth.js';
 import { notifyEmployee, notifyUser, tellOnce } from './notify.js';
 import { SEATS, chainFor } from './approval-policy.js';
 import { IN_PEOPLE, answeringManagers, leaveOn, managersFor, peopleParam, scopeFor, shiftsOf } from './managers.js';
+import { leaveSignedBy } from './photos.js';
 import { accountsOf, isSystemManager } from './seats.js';
 
 /** The two names a manager's step has been saved under. */
@@ -95,6 +96,22 @@ export function signing(db, user, approval) {
 
 export const canDecide = (db, user, approval) => Boolean(signing(db, user, approval));
 
+/**
+ * Whoever signs a leave, or signed it, sees its medical report. The colleague who stands
+ * in signs that he will, not the leave, and he never does.
+ */
+leaveSignedBy((db, user, leaveId) => {
+  const row = get(db, "SELECT id FROM approval_requests WHERE request_type = 'leave' AND request_id = ? ORDER BY id DESC LIMIT 1", [Number(leaveId)]);
+  const approval = row && getApproval(db, row.id);
+  if (!approval) return false;
+  const requester = requesterOf(db, approval);
+  return approval.steps.some((step) => {
+    if (step.approver_role === 'substitute') return false;
+    if (['approved', 'rejected'].includes(step.status)) return same(step.approver_user_id, user.id);
+    return step.status === 'pending' && approval.status === 'pending' && whoSigns(db, step, requester).accounts.some((account) => same(account.userId, user.id));
+  });
+});
+
 export function getApproval(db, approvalId) {
   const request = get(db, 'SELECT * FROM approval_requests WHERE id = ?', [approvalId]);
   if (!request) return null;
@@ -120,9 +137,14 @@ export function inboxFor(db, user) {
 
 /* ------------------------------- who reads ------------------------------- */
 
+/** Between the employee and whoever holds the permission, whoever manages him: to anybody else they do not exist. */
+const PRIVATE_KINDS = { loan: 'loans.view_all', fellowship: 'fellowship.view_all' };
+export const isPrivate = (approval) => approval?.request_type in PRIVATE_KINDS;
+
 /**
  * The requests a user may see: his own, his people's, and any he signed or must
- * sign. A loan is between the employee and the money seats, whoever manages him.
+ * sign. Of a loan and of a request to the fund, only his own and what he signs, and
+ * whatever its own permission opens.
  */
 function visibleTo(db, user) {
   const scope = scopeFor(db, user);
@@ -133,11 +155,14 @@ function visibleTo(db, user) {
   const filters = [];
   const params = [];
   if (!scope.all) {
-    filters.push(`(ar.requester_employee_id = ? OR ${took} OR ar.id ${IN_PEOPLE}${scope.people ? ` OR e.id ${IN_PEOPLE}` : ''})`);
+    // The money seats sign every loan, so each is already theirs to read. Finance reads the fund and signs nothing of it.
+    const fund = can(user, PRIVATE_KINDS.fellowship) ? " OR ar.request_type = 'fellowship'" : '';
+    filters.push(`(ar.requester_employee_id = ? OR ${took} OR ar.id ${IN_PEOPLE}${scope.people ? ` OR e.id ${IN_PEOPLE}` : ''}${fund})`);
     params.push(...me, waiting, ...(scope.people ? [scope.people] : []));
   }
-  if (!can(user, 'loans.view_all')) {
-    filters.push(`(ar.request_type <> 'loan' OR ar.requester_employee_id = ? OR ${took} OR ar.id ${IN_PEOPLE})`);
+  for (const [kind, permission] of Object.entries(PRIVATE_KINDS)) {
+    if (can(user, permission)) continue;
+    filters.push(`(ar.request_type <> '${kind}' OR ar.requester_employee_id = ? OR ${took} OR ar.id ${IN_PEOPLE})`);
     params.push(...me, waiting);
   }
   return { filters, params };
@@ -218,6 +243,11 @@ export function stepsOf(db, approval) {
   });
 }
 
+/** Why a request was refused, as the signature that refused it says. */
+export const refusalOf = (db, approval) =>
+  get(db, "SELECT comment FROM approval_steps WHERE approval_request_id = ? AND status = 'rejected' ORDER BY level DESC LIMIT 1", [approval.id])
+    ?.comment || null;
+
 /* ---------------------------------- open ---------------------------------- */
 
 /** Two seats in a row held by one person: he is asked once, in the higher seat. */
@@ -276,7 +306,7 @@ export function previewSteps(db, { companyId, requestType, requester, context })
 /**
  * Opens a request with its steps and tells whoever is concerned. Returns its id.
  * `context` carries what only the request knows: the shifts it is about and the
- * substitute it names. A loan brings its own `levels`.
+ * substitute it names. A loan and a request to the fund bring their own `levels`.
  */
 export function openApproval(db, { companyId, requestType, requestId, requester, titleAr, titleEn, context = {}, levels }) {
   const steps = stepsFor(db, { companyId, requestType, requester, context, levels });
@@ -330,10 +360,10 @@ export function openApproval(db, { companyId, requestType, requestId, requester,
 export function decideApproval(db, { approvalId, user, decision, comment, onFinal, ip, batchId }) {
   return transaction(db, () => {
     const approval = getApproval(db, approvalId);
-    if (!approval) throw notFound('Approval request not found');
-    if (approval.status !== 'pending') throw badRequest('This request has already been decided');
+    if (!approval) throw notFound('الطلب ده مش موجود');
+    if (approval.status !== 'pending') throw badRequest('الطلب ده اتاخد فيه قرار خلاص');
     const may = signing(db, user, approval);
-    if (!may) throw forbidden('You are not the approver for this step');
+    if (!may) throw forbidden('الخطوة دي مش عليك');
 
     const current = currentStep(approval);
     const approved = decision === 'approve';
@@ -476,7 +506,7 @@ export function tellWaitingSigners(db) {
   return told;
 }
 
-const OWN_PAGE = { leave: '#/leaves', permission: '#/permits', loan: '#/loans', attendance: '#/attendance/me' };
+const OWN_PAGE = { leave: '#/leaves', permission: '#/permits', loan: '#/loans', fellowship: '#/fellowship', attendance: '#/attendance/me' };
 
 function tellRequester(db, approval, what, payload) {
   const accounts = accountsOfPeople(db, [approval.requester_employee_id]).map((account) => account.userId);

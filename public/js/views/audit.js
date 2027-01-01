@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, table, emptyState, input, select, icon, modal } from '../ui.js';
+import { weeklyOffText } from './weekly-off.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -75,21 +76,40 @@ const ACTION_LABELS = {
   'payroll.run.delete': ['حذف كشف مرتب', 'Payroll run deleted'],
   'payroll.run.approve': ['اعتماد كشف مرتب', 'Payroll run approved'],
   'payroll.incentive.add': ['إضافة حافز', 'Bonus added'],
+  'payroll.bonus.add': ['إضافة مكافأة أو معايدة', 'Bonus or holiday gift added'],
+  'payroll.bonus.change': ['تعديل مكافأة أو معايدة', 'Bonus or holiday gift changed'],
+  'payroll.bonus.remove': ['رجوع في مكافأة أو معايدة', 'Bonus or holiday gift taken back'],
+  'payroll.work.set': ['كتابة قيمة شغل موظف بالنسبة', 'Work value entered for a share'],
+  'payroll.sheet.print': ['طباعة كشف مرتبات', 'Payroll sheet printed'],
   'payroll.rehearsal_approved': ['اعتماد بروفة', 'Rehearsal approved'],
   'loan.request': ['طلب سلفة', 'Loan requested'],
+  'loan.schedule': ['تعديل جدول سداد سلفة', 'Loan schedule changed'],
+  'loan.payment': ['سداد جزء من سلفة', 'Loan part payment recorded'],
+  'loan.payment_void': ['إلغاء سداد من سلفة', 'Loan part payment voided'],
+  'fellowship.request': ['طلب من صندوق الزمالة', 'Fellowship fund request'],
+  'fellowship.adjust': ['تعديل مبلغ من صندوق الزمالة', 'Fellowship fund amount changed'],
+  'fellowship.cancel': ['إلغاء طلب من صندوق الزمالة', 'Fellowship fund request cancelled'],
+  'fellowship.pay': ['صرف من صندوق الزمالة', 'Fellowship fund paid out'],
   'permission.request': ['طلب إذن', 'Permit requested'],
+  'leave.rework': ['إعادة حساب إجازة', 'Leave worked out again'],
+  'leave.photo.add': ['إضافة صورة تقرير طبي', 'Medical report photo added'],
   'permission.add': ['إضافة إذن لموظف', 'Permit added for an employee'],
   'permission.correct': ['تصحيح إذن', 'Permit corrected'],
   'payslip.print': ['تنزيل كشف راتب PDF', 'Payslip PDF downloaded'],
   'deduction.create': ['طلب خصم', 'Deduction raised'],
   'deduction.approve': ['اعتماد خصم', 'Deduction approved'],
   'deduction.reject': ['رفض خصم', 'Deduction rejected'],
+  'deduction.direct': ['خصم من المدير المالي', 'Deduction made by finance'],
+  'deduction.take_back': ['رجوع في خصم', 'Deduction taken back'],
   'penalty.create': ['إضافة جزاء للقائمة', 'Penalty added'],
   'penalty.update': ['تعديل جزاء في القائمة', 'Penalty edited'],
   'penalty.delete': ['إيقاف جزاء من القائمة', 'Penalty retired'],
   'holiday.create': ['إضافة عيد', 'Holiday added'],
   'holiday.delete': ['حذف عيد', 'Holiday deleted'],
   'holiday.seed': ['إضافة أعياد السنة الرسمية', 'Year holidays added'],
+  'holiday.update': ['تعديل عيد', 'Holiday changed'],
+  'holiday.scope': ['تغيير أصحاب العيد', 'Whose holiday it is changed'],
+  'holiday.confirm': ['تأكيد تاريخ عيد', 'Holiday date confirmed'],
   'user.delete': ['حذف حساب', 'Account deleted'],
   'backup.download': ['تنزيل نسخة احتياطية', 'Backup downloaded'],
   'install.create': ['إنشاء النظام', 'System installed'],
@@ -110,6 +130,8 @@ const ENTITY_LABELS = {
   payroll_line: ['سطر مرتب', 'Payroll line'],
   leave_request: ['طلب إجازة', 'Leave request'],
   loan: ['سلفة', 'Loan'],
+  deduction_request: ['خصم', 'Deduction'],
+  fellowship_request: ['طلب صندوق الزمالة', 'Fellowship fund request'],
   approval_request: ['طلب موافقة', 'Approval request'],
   company: ['الشركة', 'Company'],
   penalty: ['جزاء', 'Penalty'],
@@ -136,6 +158,8 @@ const DETAIL_KEYS = {
   role: ['المنصب', 'Position'],
   position: ['مدير إيه', 'Manages'],
   free_leave_days: ['أيام من غير خصم', 'Days without a deduction'],
+  leave_days: ['أيام الإجازة', 'Leave days'],
+  weekly_off_days: ['الإجازة الأسبوعية', 'Weekly day off'],
   shifts: ['الشفتات', 'Shifts'],
   shift_prices: ['أسعار الشفتات', 'Shift prices'],
   allowAnyLocation: ['يسجل من أي مكان', 'Punches from anywhere'],
@@ -161,6 +185,9 @@ const DETAIL_KEYS = {
   monthly_salary: ['المرتب الشهري', 'Monthly salary'],
   shift_rate: ['سعر الشفت', 'Shift rate'],
   hourly_rate: ['سعر الساعة', 'Hourly rate'],
+  pay_by_percent: ['بيقبض نسبة من شغله', 'Paid a share of his work'],
+  work_percent: ['النسبة من الشغل', 'Share of the work'],
+  work_amount: ['قيمة الشغل', 'Work value'],
   pay_basis: ['أساس الأجر', 'Pay basis'],
   pay_method: ['طريقة القبض', 'Paid by'],
   bank_name: ['البنك', 'Bank'],
@@ -222,6 +249,7 @@ function showValue(raw, key = null) {
   if (typeof raw === 'boolean') return raw ? t('common.yes', 'نعم') : t('common.no', 'لا');
   const code = key ? VALUE_LABELS[key]?.[String(raw)] : null;
   if (code) return i18n.lang === 'ar' ? code[0] : code[1];
+  if (key === 'weekly_off_days') return weeklyOffText(JSON.parse(raw));
   if (WORD_KEYS[key]) return t(`${WORD_KEYS[key]}.${raw}`, String(raw));
   return String(raw);
 }

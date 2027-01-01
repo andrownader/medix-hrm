@@ -4,11 +4,12 @@
  *
  *   node scripts/test-all.mjs            every file
  *   node scripts/test-all.mjs cloud      only files whose name contains "cloud"
+ *   TEST_DAY=2027-03-01 node scripts/test-all.mjs   as if it were that day (tests/helpers/steady-clock.mjs)
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AT_ONCE = Number(process.env.TEST_AT_ONCE || 6);
@@ -25,13 +26,14 @@ const waiting = fs
     return { name, port: /PORT\w*\s*(?:\|\||\?\?|=)\s*(\d{4,5})/.exec(source)?.[1] ?? null };
   });
 const total = waiting.length;
+const STEADY = { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import=${pathToFileURL(path.join(ROOT, 'tests/helpers/steady-clock.mjs')).href}`.trim() };
 const busy = new Set();
 const failures = [];
 const started = Date.now();
 
 function runFile(file) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join('tests', file.name)], { cwd: ROOT });
+    const child = spawn(process.execPath, [path.join('tests', file.name)], { cwd: ROOT, env: file.name.startsWith('cloud-') ? process.env : STEADY });
     let output = '';
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));

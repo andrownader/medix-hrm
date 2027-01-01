@@ -1,5 +1,6 @@
 /**
- * Deductions a manager asks for and the owner decides.
+ * Deductions a manager asks for and the owner decides, and the ones finance makes itself,
+ * which count at once and which finance can take back until the month is approved.
  *
  * The manager asks for «شفت» or «نص شفت» and never reads its price, before or after.
  * HR reads who, what kind and why. The amounts are on the screen only for whoever the
@@ -7,7 +8,7 @@
  */
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, field, input, select, textarea, toast, emptyState, employeePicker, statusBadge, modal, confirmDialog } from '../ui.js';
+import { h, card, pageHead, table, field, input, select, textarea, toast, toneBadge, emptyState, employeePicker, statusBadge, modal, confirmDialog } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 const KIND_WORDS = { shift: 'ded.shift', half_shift: 'ded.half', fixed: 'ded.fixed' };
@@ -26,7 +27,7 @@ function monthOptions() {
   });
 }
 
-function requestForm(ctx, { people, penalties, months, value }) {
+function requestForm(ctx, { people, penalties, months, value, direct }) {
   const byId = new Map(people.map((person) => [String(person.id), person]));
   const picker = employeePicker({
     options: [
@@ -45,7 +46,7 @@ function requestForm(ctx, { people, penalties, months, value }) {
   const month = select({ options: months, value });
   const reason = input({ placeholder: t('ded.reasonPlaceholder') });
   const amountField = field(t('ded.amount'), amount, t('ded.kindFixedHint'));
-  const kindField = field(t('ded.pickKind'), kind, t('ded.shiftHint'));
+  const kindField = field(t('ded.pickKind'), kind, t(direct ? 'ded.directShiftHint' : 'ded.shiftHint'));
   const shiftBox = h('div', {});
   let shift = null;
 
@@ -88,9 +89,21 @@ function requestForm(ctx, { people, penalties, months, value }) {
           return;
         }
         const [year, monthNumber] = month.value.split('-').map(Number);
+        // This one waits for nobody, so it is asked about once.
+        if (direct) {
+          const person = i18n.pick(byId.get(picker.value()), 'name');
+          const what = kind.value === 'fixed' && amount.value ? `${i18n.fmtNumber(amount.value, Number.isInteger(Number(amount.value)) ? 0 : 2)} ${t('common.egp')}` : t(KIND_WORDS[kind.value]);
+          const sure = await confirmDialog({
+            title: t('ded.directAsk'),
+            text: `${person} · ${what}. ${t('ded.directAskText').replace('{month}', months.find((item) => item.value === month.value)?.label || '')}`,
+            confirmLabel: t('ded.directSend'),
+            cancelLabel: t('common.back'),
+          });
+          if (!sure) return;
+        }
         submit.disabled = true;
         try {
-          await api.createDeduction({
+          await (direct ? (payload) => api.post('/api/deductions/direct', payload) : api.createDeduction)({
             penalty_id: penalty.value ? Number(penalty.value) : undefined,
             employee_id: Number(picker.value()),
             kind: kind.value,
@@ -100,7 +113,7 @@ function requestForm(ctx, { people, penalties, months, value }) {
             year,
             month: monthNumber,
           });
-          toast(t('ded.sentOk'), 'success');
+          toast(t(direct ? 'ded.directDone' : 'ded.sentOk'), 'success');
           shown = month.value;
           ctx.refresh();
         } catch (error) {
@@ -109,12 +122,12 @@ function requestForm(ctx, { people, penalties, months, value }) {
         }
       },
     },
-    t('ded.send'),
+    t(direct ? 'ded.directSend' : 'ded.send'),
   );
 
   return card({
-    title: t('ded.newTitle'),
-    sub: t('ded.newSub'),
+    title: t(direct ? 'ded.directTitle' : 'ded.newTitle'),
+    sub: t(direct ? 'ded.directSub' : 'ded.newSub'),
     body: [
       h('div', { class: 'field-row' }, field(t('ded.employee'), picker.wrap), field(t('ded.penalty'), penalty)),
       h('div', { class: 'field-row' }, kindField, field(t('ded.monthOf'), month)),
@@ -172,6 +185,38 @@ function decisionButtons(ctx, row) {
   );
 }
 
+/** Finance takes its own back, with the reason the employee and the owner will read. */
+function takeBack(ctx, row) {
+  const reason = textarea({ rows: 3 });
+  const dialog = modal({
+    title: t('ded.takeBackTitle'),
+    sub: `${i18n.pick(row, 'name')} · ${row.reasonAr}`,
+    content: field(t('ded.takeBackWhy'), reason),
+    footer: [
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, t('common.back')),
+      h('button', {
+        class: 'btn danger', type: 'button',
+        onclick: async () => {
+          if (reason.value.trim().length < 3) {
+            toast(t('ded.needBackWhy'), 'error', 5000);
+            reason.focus();
+            return;
+          }
+          try {
+            await api.post(`/api/deductions/${row.id}/take-back`, { reason: reason.value.trim() });
+            dialog.close();
+            toast(t('ded.takenBackOk'), 'success');
+            ctx.refresh();
+          } catch (error) {
+            toast(error.message || t('err.generic'), 'error', 5000);
+          }
+        },
+      }, t('ded.takeBack')),
+    ],
+  });
+  reason.focus();
+}
+
 export async function renderDeductions(ctx) {
   const months = monthOptions();
   const value = months.some((item) => item.value === shown) ? shown : months[1].value;
@@ -217,14 +262,21 @@ export async function renderDeductions(ctx) {
           ? [{ label: t('ded.amount'), align: 'end', render: (row) => (row.amount == null ? '—' : i18n.fmtNumber(row.amount, Number.isInteger(row.amount) ? 0 : 2)) }]
           : []),
         { label: t('ded.reason'), render: (row) => row.reasonAr },
-        { label: t('ded.requestedBy'), render: (row) => i18n.pick(row, 'requestedBy') || '—' },
-        { label: t('common.status'), render: (row) => statusBadge(row.status) },
+        {
+          label: t('ded.requestedBy'),
+          render: (row) =>
+            h('div', {}, i18n.pick(row, 'requestedBy') || '—',
+              row.direct ? h('div', {}, toneBadge(t('ded.directBy').replace('{role}', t(`seat.${row.directBy}`)), 'blue')) : null),
+        },
+        { label: t('common.status'), render: (row) => (row.takenBack ? toneBadge(t('ded.takenBack'), 'gray') : statusBadge(row.status)) },
         {
           label: t('ded.decision'),
           render: (row) =>
             row.canDecide
               ? decisionButtons(ctx, row)
-              : row.status === 'pending'
+              : row.canTakeBack
+                ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => takeBack(ctx, row) }, t('ded.takeBack'))
+              : row.status === 'pending' || (row.direct && !row.takenBack)
                 ? '—'
                 : h('div', {}, i18n.pick(row, 'decidedBy') || '—',
                     h('div', { class: 'hint' }, [i18n.fmtDate(row.decidedAt), row.standIn && t('ded.standIn'), row.decisionNote].filter(Boolean).join(' · '))),
@@ -238,7 +290,7 @@ export async function renderDeductions(ctx) {
 
   const holdsRequest = (ctx.user?.permissions || []).includes('deductions.request');
   const form = data.canRequest
-    ? requestForm(ctx, { people: data.people, penalties, months, value })
+    ? requestForm(ctx, { people: data.people, penalties, months, value, direct: data.direct })
     : holdsRequest && !data.canApprove
       ? emptyState(t('ded.noTeam'), '', 'users')
       : null;
@@ -246,7 +298,7 @@ export async function renderDeductions(ctx) {
   return h(
     'div',
     {},
-    pageHead({ title: t('ded.title'), sub: t(onlyTold ? 'ded.subHr' : 'ded.subNew') }),
+    pageHead({ title: t('ded.title'), sub: t(data.direct ? 'ded.subDirect' : onlyTold ? 'ded.subHr' : 'ded.subNew') }),
     banner,
     form,
     h('div', { style: { marginBlockStart: form ? '16px' : '0' } }, list),

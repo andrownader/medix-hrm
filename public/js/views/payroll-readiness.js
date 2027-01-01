@@ -1,6 +1,8 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, emptyState, input, select, field, toast, toneBadge } from '../ui.js';
+import { h, card, icon, pageHead, table, emptyState, input, select, field, toast, toneBadge } from '../ui.js';
+import { percentText } from '../month-picker.js';
+import { completeDays } from '../open-days.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -52,7 +54,7 @@ export async function renderPayrollReadiness(ctx) {
   }
 
   /** Pay is finance's to fill, the rest of the file HR's: each sees only his own boxes. */
-  const PAY_ISSUES = new Set(['no_basis', 'no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_bank']);
+  const PAY_ISSUES = new Set(['no_basis', 'no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_outside_pay', 'no_bank']);
   const FILE_ISSUES = new Set(['no_shift', 'no_primary_shift', 'no_department', 'placeholder_department', 'no_hire_date']);
   const canFix = (code) => (PAY_ISSUES.has(code) && state.data.canFixPay) || (FILE_ISSUES.has(code) && state.data.canFixFile);
 
@@ -99,6 +101,20 @@ export async function renderPayrollReadiness(ctx) {
     }
     if (codes.has('no_monthly')) {
       numberBox('monthly_salary', t('payroll.monthlySalary', 'الراتب الشهري'), item.monthlySalary, '0.01');
+    }
+    // Somebody paid for his work: either part is enough, and the card says more.
+    if (codes.has('no_outside_pay')) {
+      const fixed = input({ type: 'number', value: item.monthlySalary ?? '', step: '0.01', min: '0' });
+      const percent = input({ type: 'number', value: item.workPercent ?? '', step: '0.01', min: '0', max: '100' });
+      const both = () => {
+        payload.pay_basis = 'monthly';
+        payload.pay_by_percent = percent.value !== '';
+        payload.monthly_salary = fixed.value === '' ? null : Number(fixed.value);
+        if (percent.value !== '') payload.work_percent = Number(percent.value);
+      };
+      fixed.addEventListener('input', both);
+      percent.addEventListener('input', both);
+      rows.push(field(t('pay.fixedPart'), fixed), field(t('pay.percentPart'), percent));
     }
     if (codes.has('no_hourly_rate')) {
       numberBox('hourly_rate', t('payroll.hourlyRate', 'سعر الساعة'), item.hourlyRate, '0.01');
@@ -186,11 +202,12 @@ export async function renderPayrollReadiness(ctx) {
 
   /** Entered or missing, for whoever may not read the price itself. */
   function priceState(item) {
-    const missing = item.issues.some((row) => ['no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_basis'].includes(row.code));
+    const missing = item.issues.some((row) => ['no_shift_price', 'no_monthly', 'no_hourly_rate', 'no_outside_pay', 'no_basis'].includes(row.code));
     return toneBadge(t(missing ? 'payroll.notPriced' : 'payroll.priced'), missing ? 'red' : 'green');
   }
 
   function priceText(item) {
+    if (item.payByPercent) return [item.monthlySalary ? i18n.fmtNumber(item.monthlySalary) : null, item.workPercent != null ? percentText(item.workPercent) : null].filter(Boolean).join(' + ') || '—';
     if (item.payBasis === 'monthly') return item.monthlySalary != null ? i18n.fmtNumber(item.monthlySalary) : '—';
     if (item.payBasis === 'hourly') return item.hourlyRate != null ? i18n.fmtNumber(item.hourlyRate) : '—';
     const parts = item.shifts.map(
@@ -231,6 +248,16 @@ export async function renderPayrollReadiness(ctx) {
         h('div', { class: 'stat' }, h('div', { class: 'stat-top' }, h('div', { class: 'stat-label' }, t('payroll.blockedCount', 'هيمنعوا المسير')), h('div', { class: 'stat-value num' }, i18n.fmtNumber(blocked)))),
         h('div', { class: 'stat' }, h('div', { class: 'stat-top' }, h('div', { class: 'stat-label' }, t('payroll.warnCount', 'عندهم تنبيهات')), h('div', { class: 'stat-value num' }, i18n.fmtNumber(data.warned)))),
       ),
+      // Not a gap in anybody's file, and it holds nothing back: days whose pay waits for a time.
+      data.openDays?.days
+        ? h(
+            'div',
+            { class: 'people-note warning open-days-ready', role: 'status' },
+            icon('alert', { size: 18 }),
+            h('div', {}, t('openDays.ready').replace('{n}', i18n.fmtNumber(data.openDays.days)).replace('{p}', i18n.fmtNumber(data.openDays.people)), ' '),
+            completeDays(ctx, { canComplete: data.openDays.canComplete }),
+          )
+        : null,
       withPrice
         ? h(
             'div',

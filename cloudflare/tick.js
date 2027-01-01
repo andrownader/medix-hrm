@@ -1,6 +1,7 @@
 import { runNotificationRules, deliverQueued } from '../src/api/notifications.js';
 import { runYearStart } from '../src/services/year-start.js';
 import { grantLeaveYearIfDue } from '../src/services/leave-grant.js';
+import { dropOldPhotos } from '../src/services/photos.js';
 
 async function step(name, fn) {
   try {
@@ -24,4 +25,5 @@ export async function runTick(db, now = new Date()) {
   await step('year start', () => runYearStart(db, now));
   await step('leave grant', () => grantLeaveYearIfDue(db, now));
   await step('old door codes', () => dropOldCodes(db, now));
+  await step('old photos', () => dropOldPhotos(db, now));
 }

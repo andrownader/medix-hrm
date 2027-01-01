@@ -3,6 +3,8 @@ import i18n from '../i18n.js';
 import { h, card, pageHead, field, input, select, toast, icon, printLetterhead, printFootline } from '../ui.js';
 
 import { shiftWithHours } from './employee-pay-card.js';
+import { weeklyOffPicker } from './weekly-off.js';
+import { freeLeavePicker } from './free-leave.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -113,6 +115,18 @@ export async function renderEmployeeForm(ctx) {
   const contract = select({ options: optionsFor(CONTRACTS, 'emp.contract'), value: v.contractType || 'full_time' });
   const status = select({ options: optionsFor(STATUSES, 'emp.employmentStatus'), value: v.employmentStatus || 'active' });
 
+  // An employee or a representative. Every other position is chosen on the card.
+  const roleBoxes = ['employee', 'representative'].map((key) =>
+    h('input', { type: 'radio', name: 'new-role', value: key, checked: key === 'employee', onchange: () => paintRole() }));
+  const isOutside = () => (isNew ? roleBoxes[1].checked : Boolean(v.isRepresentative));
+  const weeklyOff = weeklyOffPicker(v.weeklyOffDays);
+  // His own number of leave days without a deduction, for whoever may set it. Empty follows
+  // the general number, which is the chemists' or everybody else's by his department.
+  const leaveRules = permissions.includes('leave_days.manage') ? await api.get('/api/leave-rules').catch(() => null) : null;
+  const generalDays = () => (!department.value ? null : leaveRules.chemistDepartments.includes(Number(department.value)) ? leaveRules.rules.chemistDays : leaveRules.rules.otherDays);
+  const freeLeave = leaveRules && freeLeavePicker({ own: v.freeLeave?.own ?? null, general: generalDays(), period: leaveRules.rules.period });
+  if (freeLeave) department.addEventListener('change', () => freeLeave.setGeneral(generalDays()));
+
   // The shifts he works are chosen on the way in; after that the card owns them.
   const shiftRows = shifts.map((shift) => {
     const box = h('input', { type: 'checkbox', onchange: () => paintPay() });
@@ -187,6 +201,7 @@ export async function renderEmployeeForm(ctx) {
         hire_date: hireDate.value,
         contract_type: contract.value,
         employment_status: status.value,
+        ...(isOutside() ? {} : { weekly_off_days: weeklyOff.value(), ...(freeLeave ? { free_leave_days: freeLeave.value() } : {}) }),
       };
 
       const missing = [];
@@ -202,6 +217,11 @@ export async function renderEmployeeForm(ctx) {
         return;
       }
 
+      if (!isOutside() && weeklyOff.tooMany()) {
+        toast(t('weeklyOff.tooMany'), 'error', 5000);
+        return;
+      }
+
       if (!isNew) {
         await api.updateEmployee(id, payload);
         toast(t('emp.savedData', 'اتحفظت البيانات'), 'success');
@@ -210,11 +230,13 @@ export async function renderEmployeeForm(ctx) {
       }
 
       const ticked = shiftRows.filter((row) => row.box.checked).map((row) => Number(row.shift.id));
-      if (!ticked.length) {
+      if (!isOutside() && !ticked.length) {
         toast(t('emp.needShift'), 'error', 5000);
         return;
       }
-      const created = await api.createEmployee({ ...payload, shift_ids: ticked, ...(writesPay ? payPayload() : {}) });
+      const created = await api.createEmployee(
+        isOutside() ? { ...payload, role: 'representative' } : { ...payload, shift_ids: ticked, ...(writesPay ? payPayload() : {}) },
+      );
 
       toast(`${t('emp.created', 'اتضاف الموظف')}: ${created.code}`, 'success', 4000);
       if (created.account?.pin) {
@@ -278,11 +300,23 @@ export async function renderEmployeeForm(ctx) {
     ),
   });
 
+  const shiftsField = isNew ? field(`${t('emp.worksShifts')} *`, h('div', { class: 'type-chips' }, shiftRows.map((row) => row.wrap)), t('emp.worksShiftsHint')) : null;
+  const weeklyOffField = field(t('weeklyOff.title'), weeklyOff.node);
+  const freeLeaveField = freeLeave ? field(t('freeLeave.title'), freeLeave.node, t('freeLeave.formHint')) : null;
+  const outsideNote = h('div', { class: 'people-note' }, icon('user', { size: 18 }), h('span', {}, t('position.representativeNote')));
   const jobCard = card({
     title: t('emp.employment'),
     body: h(
       'div',
       { class: 'grid', style: { gap: '14px' } },
+      isNew
+        ? field(
+            t('emp.newRole'),
+            h('div', { class: 'type-chips' }, roleBoxes.map((box) => h('label', { class: 'type-chip' }, box, h('span', {}, t(`position.${box.value}`))))),
+            t('emp.newRoleHint'),
+          )
+        : null,
+      outsideNote,
       h('div', { class: 'grid cols-2', style: { gap: '12px' } },
       field(`${t('common.department')} *`, department),
       field(`${t('common.branch')} *`, branch),
@@ -291,7 +325,9 @@ export async function renderEmployeeForm(ctx) {
       field(`${t('emp.hireDate')} *`, hireDate),
       field(t('emp.contract'), contract),
       field(t('common.status'), status)),
-      isNew ? field(`${t('emp.worksShifts')} *`, h('div', { class: 'type-chips' }, shiftRows.map((row) => row.wrap)), t('emp.worksShiftsHint')) : null,
+      shiftsField,
+      weeklyOffField,
+      freeLeaveField,
     ),
   });
 
@@ -352,6 +388,20 @@ export async function renderEmployeeForm(ctx) {
           ),
         })
       : h('div', { class: 'people-note' }, icon('wallet', { size: 18 }), h('span', {}, t('payPart.formNote')));
+  const outsidePay = isNew ? h('div', { class: 'people-note' }, icon('wallet', { size: 18 }), h('span', {}, t('emp.newRepresentativePay'))) : null;
+
+  /** A representative is not asked for a shift or a day off, and where he punches from means nothing. */
+  function paintRole() {
+    const outside = isOutside();
+    outsideNote.hidden = !outside;
+    weeklyOffField.hidden = outside;
+    if (freeLeaveField) freeLeaveField.hidden = outside;
+    if (shiftsField) shiftsField.hidden = outside;
+    if (locationCard) locationCard.hidden = outside;
+    if (payCard) payCard.hidden = outside;
+    if (outsidePay) outsidePay.hidden = !outside;
+  }
+  paintRole();
 
   return h(
     'div',
@@ -370,6 +420,6 @@ export async function renderEmployeeForm(ctx) {
         ),
       ),
     }),
-    h('div', { class: 'grid', style: { gap: '16px' } }, identityCard, jobCard, locationCard, payCard, h('div', { class: 'btn-row' }, saveButton), slipHolder),
+    h('div', { class: 'grid', style: { gap: '16px' } }, identityCard, jobCard, locationCard, payCard, outsidePay, h('div', { class: 'btn-row' }, saveButton), slipHolder),
   );
 }

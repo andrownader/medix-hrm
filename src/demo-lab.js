@@ -53,7 +53,8 @@ const OFFICE = ['OFF', 'الإدارة', 'Administration'];
 /**
  * The people. Each: Arabic name, English name, gender, department, shifts, branch,
  * job title, pay ([basis, amount, amount of the second shift]), and for whoever signs
- * in his name, his label on the sign-in page, his role and what he manages.
+ * in his name, his label on the sign-in page, his role and what he manages. A
+ * representative works no shift, and his pay is ['percent', fixed part, percentage].
  */
 const m = 'male';
 const f = 'female';
@@ -116,7 +117,17 @@ const PEOPLE = [
   [['لطفي', 'الأسمر'], ['Lotfy', 'Elasmar'], m, 'not assigned', 'A', 0, ['موظف', 'Employee'], ['per_shift', 260], ['no.manager', 'employee', 'موظف من غير مدير', 'Employee with no manager']],
   // added by HR this week, and finance has not written his pay
   [['ندى', 'الخولي'], ['Nada', 'Elkholy'], f, 'chemistry', 'A', 0, ['كيميائي', 'Chemist'], null, ['new.employee', 'employee', 'موظف جديد مستني المرتب', 'New employee waiting for pay']],
+  // two who work outside: a fixed part with a percentage, in cash, and a percentage alone, by bank
+  [['حسام', 'العشري'], ['Hossam', 'Elashry'], m, 'sample collection', '', 0, ['مندوب', 'Representative'], ['percent', 4500, 3], ['rep.1', 'representative', 'مندوب · مبلغ ثابت ونسبة', 'Representative · fixed part and percentage']],
+  [['نهى', 'فوزي'], ['Noha', 'Fawzy'], f, 'sample collection', '', 1, ['مندوب', 'Representative'], ['percent', null, 8], ['rep.2', 'representative', 'مندوب · نسبة بس', 'Representative · percentage only']],
 ];
+
+/** Who is paid in cash, by his place in the list. */
+const IN_CASH = new Set([7, 19, 31, 37, 41, 42, 43, 45, 48]);
+/** Everybody takes one day a week, spread over the week as the lab does it. */
+const restDay = (i) => (i * 3 + 5) % 7;
+/** For these the day is fixed on the file; one of them has two. The attendance below follows it. */
+const FIXED_OFF = new Map([...[2, 12, 13, 31, 35].map((i) => [i, [restDay(i)]]), [38, [0, 5]]]);
 
 const codeOf = (i) => `EMP-${String(i + 1).padStart(4, '0')}`;
 
@@ -216,8 +227,8 @@ export function buildLab(db, passwordHash) {
         link: '#/dashboard',
       });
     }
-    const waiting = people[people.length - 1];
-    askForPay(db, [waiting.id]);
+    askForPay(db, people.filter((person) => person.isNew).map((person) => person.id));
+    addHalfPaidLoan(db, people.find((person) => person.signsIn === 'agent').id, today);
     // One person with a number of his own, so the card shows both kinds.
     run(db, 'UPDATE employees SET free_leave_days = 2 WHERE id = ?', [people[17].id]);
     run(
@@ -227,6 +238,44 @@ export function buildLab(db, passwordHash) {
     );
     return { seeded: true, lab: true, employees: people.length, departments: Object.keys(departments).length, branches: branches.length };
   });
+}
+
+/**
+ * A loan signed by the three seats and half paid back by hand, so somebody who still
+ * owes money can ask for a second one.
+ */
+function addHalfPaidLoan(db, employeeId, today) {
+  const on = (date, time) => `${date} ${time}:00`;
+  const asked = addDays(today, -40);
+  const approved = addDays(today, -37);
+  const [year, month] = approved.split('-').map(Number);
+  const first = month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
+  const userOf = (name) => get(db, 'SELECT id FROM users WHERE username = ?', [name]).id;
+  const loanId = run(
+    db,
+    `INSERT INTO loans (company_id, employee_id, amount, months, installment, remaining_amount, status, reason, first_deduction_month,
+                        requested_at, approved_at, created_by_user_id)
+     VALUES (1, ?, 6000, 6, 1000, 3000, 'approved', 'مصاريف مدارس', ?, ?, ?, ?)`,
+    [employeeId, first, on(asked, '10:00'), on(approved, '12:00'), userOf('agent')],
+  ).lastInsertRowid;
+  const approvalId = run(
+    db,
+    `INSERT INTO approval_requests (company_id, request_type, request_id, requester_employee_id, title_ar, title_en, status, current_level,
+                                    total_levels, created_at, decided_at)
+     VALUES (1, 'loan', ?, ?, 'طلب سلفة 6000 جنيه على 6 شهر', 'Loan request 6000 EGP over 6 months', 'approved', 3, 3, ?, ?)`,
+    [loanId, employeeId, on(asked, '10:00'), on(approved, '12:00')],
+  ).lastInsertRowid;
+  [['owner', 'owner'], ['finance_manager', 'fin'], ['accountant', 'acc']].forEach(([role, name], i) => {
+    run(
+      db,
+      `INSERT INTO approval_steps (approval_request_id, level, approver_role, approver_user_id, status, decided_at) VALUES (?, ?, ?, ?, 'approved', ?)`,
+      [approvalId, i + 1, role, userOf(name), on(addDays(asked, i + 1), '12:00')],
+    );
+  });
+  run(db, 'UPDATE loans SET approval_request_id = ? WHERE id = ?', [approvalId, loanId]);
+  for (const [days, amount] of [[-20, 2000], [-6, 1000]]) {
+    run(db, 'INSERT INTO loan_payments (loan_id, amount, paid_on, recorded_by_user_id) VALUES (?, ?, ?, ?)', [loanId, amount, addDays(today, days), userOf('acc')]);
+  }
 }
 
 function addDepartment(db, [code, ar, en], scope, chemists) {
@@ -246,14 +295,16 @@ function addPerson(db, [ar, en, gender, department, works, branch, title, pay, l
   const [basis, amount, second] = pay || ['per_shift'];
   const listed = [...works].map((letter) => shifts[letter]);
   const phone = `0100000${n.padStart(4, '0')}`;
-  const cash = i % 12 === 7;
+  const cash = IN_CASH.has(i);
+  const share = basis === 'percent';
   const id = run(
     db,
     `INSERT INTO employees
        (company_id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en, phone, address, national_id, birth_date, gender,
         religion, branch_id, department_id, job_title_ar, job_title_en, hire_date, shift_id, pay_basis, shift_rate, monthly_salary, hourly_rate,
-        annual_leave_balance, sick_leave_balance, emergency_contact_name, emergency_contact_phone, pay_method, bank_name, bank_account)
-     VALUES (1, ?, ?, ?, ?, ?, ?, 'عنوان تجريبي', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 15, 14, 'قريب للطوارئ', ?, ?, ?, ?)`,
+        pay_by_percent, work_percent, weekly_off_days, annual_leave_balance, sick_leave_balance, emergency_contact_name, emergency_contact_phone,
+        pay_method, bank_name, bank_account)
+     VALUES (1, ?, ?, ?, ?, ?, ?, 'عنوان تجريبي', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'قريب للطوارئ', ?, ?, ?, ?)`,
     [
       codeOf(i), ar[0], ar[1], en[0], en[1], phone,
       // Governorate 00 does not exist, so the number is nobody's.
@@ -261,7 +312,9 @@ function addPerson(db, [ar, en, gender, department, works, branch, title, pay, l
       `19${80 + (i % 19)}-01-01`, gender, i % 5 === 3 ? 'christian' : 'muslim',
       branches[branch], departments[department], title[0], title[1],
       pay ? `20${String(17 + (i % 8))}-0${1 + (i % 9)}-15` : addDays(today, -2),
-      listed[0], basis, basis === 'per_shift' ? amount ?? null : null, basis === 'monthly' ? amount : null, basis === 'hourly' ? amount : null,
+      listed[0] ?? null, share ? 'monthly' : basis, basis === 'per_shift' ? amount ?? null : null,
+      basis === 'monthly' || share ? amount : null, basis === 'hourly' ? amount : null,
+      share ? 1 : 0, share ? second : null, FIXED_OFF.has(i) ? JSON.stringify(FIXED_OFF.get(i)) : null, share ? 0 : 15, share ? 0 : 14,
       `0110000${n.padStart(4, '0')}`,
       cash ? 'manual' : 'bank', pay && !cash ? 'بنك تجريبي' : null, pay && !cash ? `990000${n.padStart(6, '0')}` : null,
     ],
@@ -275,7 +328,7 @@ function addPerson(db, [ar, en, gender, department, works, branch, title, pay, l
   const year = Number(today.slice(0, 4));
   for (const each of [year, year + 1]) ensureBalancesForEmployee(db, id, each);
   if (login) account(LAB_LOGINS.find((row) => row.name === login[0]), id, phone);
-  return { id, shifts: listed, isNew: !pay, signsIn: login?.[0], departmentId: departments[department], branchId: branches[branch] };
+  return { id, shifts: listed, off: FIXED_OFF.get(i) || [restDay(i)], isNew: !pay, signsIn: login?.[0], departmentId: departments[department], branchId: branches[branch] };
 }
 
 /** The last five weeks and today: mostly on time, some late, some early, some absent. */
@@ -288,12 +341,11 @@ function addAttendance(db, people, today) {
   for (let back = 35; back >= 0; back -= 1) {
     const date = addDays(today, -back);
     if (holidays.has(date)) continue;
-    people.forEach((person, i) => {
-      if (person.isNew && back > 1) return;
+    people.forEach((person) => {
+      if (!person.shifts.length || (person.isNew && back > 1)) return;
       // The chemist who signs in finds today empty, so checking in can be tried.
       if (back === 0 && person.signsIn === 'employee') return;
-      // A day off each week, spread over the week as the lab does it.
-      if (weekdayOf(date) === (i * 3 + 5) % 7) return;
+      if (person.off.includes(weekdayOf(date))) return;
       const shift = shifts.get(person.shifts.length > 1 && weekdayOf(date) % 2 ? person.shifts[1] : person.shifts[0]);
       const luck = roll();
       const drift = roll();

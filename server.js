@@ -9,6 +9,7 @@ import { createApi, SECURITY_HEADERS } from './src/app.js';
 import { secureCookieFor } from './src/config.js';
 import { runNotificationRules, deliverQueued } from './src/api/notifications.js';
 import { grantLeaveYearIfDue } from './src/services/leave-grant.js';
+import { dropOldPhotos } from './src/services/photos.js';
 import { leaveBalanceDrift } from './src/services/leave-reconcile.js';
 
 // A staged restore (uploaded from the admin page) is applied before the
@@ -105,6 +106,7 @@ server.listen(config.port, config.host, () => {
       // entitlement, plus whatever they did not use last year. The first tick of
       // a new year does the work; later ticks that day find nothing to add.
       try {
+        dropOldPhotos(db);
         const granted = grantLeaveYearIfDue(db);
         if (granted.created) {
           console.log(

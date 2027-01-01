@@ -10,7 +10,13 @@
 import { all, get, run, transaction } from '../db.js';
 import { badRequest, conflict, notFound } from '../http.js';
 import { hashPassword, revokeSessions, temporaryPassword } from '../auth.js';
+import { closeApproval } from './approvals.js';
+import { cancelLeave } from './leave-cancel.js';
 import { managesAnything, positionsOf, readSeats, seatHolder, seatLabel, setPositions, writeSeat } from './managers.js';
+import { notifyEmployee, notifyUser } from './notify.js';
+import { REPRESENTATIVE } from './representatives.js';
+import { accountsOf } from './seats.js';
+import { openBalances } from './shift-balances.js';
 
 /** Accounts that may exist with no employee behind them. */
 export const ROLES_WITHOUT_A_PERSON = ['owner', 'super_admin'];
@@ -84,6 +90,51 @@ export function settleAccount(db, employeeId) {
   if (!manages && account.role === 'department_manager') setAccountRole(db, account.id, 'employee');
   // The owner and the system manager see everybody with a seat or without one.
   if (!ROLES_WITHOUT_A_PERSON.includes(account.role)) revokeSessions(db, account.id);
+}
+
+/**
+ * What a new position brings with it, once it is written. A representative has no
+ * leave and no permits, so what he was still waiting for ends; what is behind him
+ * stays on his file. Somebody who stops being one gets this year's balances. Either
+ * way he is paid in another way, and finance is told.
+ */
+export function afterRoleChange(ctx, employeeId, before, after) {
+  const became = after === REPRESENTATIVE;
+  if (!employeeId || before === after || !(became || before === REPRESENTATIVE)) return;
+  const { db } = ctx;
+  const waiting = (table) => all(db, `SELECT * FROM ${table} WHERE employee_id = ? AND status = 'pending' ORDER BY id`, [employeeId]);
+  if (became) {
+    for (const leave of waiting('leave_requests')) cancelLeave(db, { leaveId: leave.id, user: ctx.user, ip: ctx.ip, link: '#/dashboard' });
+    for (const permit of waiting('permission_requests')) {
+      run(db, "UPDATE permission_requests SET status = 'cancelled', decided_at = ? WHERE id = ?", [new Date().toISOString(), permit.id]);
+      closeApproval(db, permit.approval_request_id, { user: ctx.user, status: 'cancelled', comment: 'بقى مندوب، والمندوب مالوش أذونات' });
+      notifyEmployee(db, employeeId, {
+        type: 'permit_corrected', titleAr: 'إذنك اتلغى', titleEn: 'Your permit was cancelled',
+        bodyAr: `${permit.request_date}: المندوب مالوش أذونات`, bodyEn: `${permit.request_date}: a representative has no permits`, link: '#/dashboard',
+      });
+    }
+  } else openBalances(db, employeeId);
+
+  notifyEmployee(db, employeeId, {
+    type: 'position',
+    titleAr: became ? 'منصبك بقى مندوب' : 'ما بقيتش مندوب',
+    titleEn: became ? 'You are a representative now' : 'You are no longer a representative',
+    bodyAr: became ? 'من غير حضور ولا إجازات ولا أذونات. السلف وصندوق الزمالة وكشف مرتبك زي ما هم.' : 'صفحات الحضور والإجازات والأذونات رجعتلك.',
+    bodyEn: became ? 'No attendance, leave or permits. Your loans, the fund and your payslip stay.' : 'Your attendance, leave and permit pages are back.',
+    link: '#/dashboard',
+  });
+  const person = get(db, 'SELECT * FROM employees WHERE id = ?', [employeeId]);
+  const money = accountsOf(db, 'finance_manager');
+  for (const { userId } of money.length ? money : accountsOf(db, 'super_admin')) {
+    notifyUser(db, userId, {
+      type: 'employee_pay',
+      titleAr: `راجع مرتب ${nameOf(person).nameAr}`,
+      titleEn: `Check the pay of ${nameOf(person).nameEn}`,
+      bodyAr: became ? 'بقى مندوب: من غير حضور، بمبلغ ثابت أو نسبة أو الاتنين.' : 'ما بقاش مندوب، ورجع يتحاسب بالحضور.',
+      bodyEn: became ? 'He is a representative now: no attendance, paid a fixed part, a percentage or both.' : 'He is no longer a representative, and is paid by attendance again.',
+      link: `#/employees/${employeeId}/pay`,
+    });
+  }
 }
 
 /** A free sign-in name from the English name, never one that reads as an employee code. */
@@ -199,6 +250,7 @@ export function givePosition(ctx, employeeId, { role: roleKey, seats: asked = []
     if (account && (before.role !== after.role || !ROLES_WITHOUT_A_PERSON.includes(roleKey))) revokeSessions(db, account.id);
     audit(ctx, id, before, after);
   });
+  afterRoleChange(ctx, id, account?.role || 'employee', roleKey);
   return { position: positionOf(db, id), replaced: held, account: created };
 }
 

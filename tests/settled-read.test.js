@@ -99,7 +99,7 @@ try {
   refused = error;
 }
 check('but deciding again is refused: the card is read-only', Boolean(refused), refused?.message);
-check('and the refusal is the settled-request one', /already been decided/i.test(refused?.message || ''), refused?.message);
+check('and the refusal is the settled-request one', /اتاخد فيه قرار/.test(refused?.message || ''), refused?.message);
 
 console.log('');
 console.log(`Result: ${passed} passed, ${failed} failed`);

@@ -3,6 +3,7 @@ import { companyTimezone } from './db.js';
 import { computeMetrics, permissionCoverForLate } from './services/attendance.js';
 import { shiftForRecord, shiftTimesFor } from './services/shift-times.js';
 import { PAY_RULES, loadPayRules, payRuleOn } from './services/pay-rules.js';
+import { openDays } from './services/open-days.js';
 
 /**
  * Payroll formula.
@@ -266,6 +267,9 @@ function rulesDuring(rules, key, from, to) {
  * another shift and never guessed.
  */
 export function dayPricing(db, employee, from, to, options = {}) {
+  // Paid for his work and not for his time: no day of his is read, so none is ever
+  // absent, late, early, overtime or a holiday worked.
+  const outside = Boolean(Number(employee.outside_attendance || 0));
   // Read once for a whole run and passed in; a single calculation reads its own.
   const rules = options.rules || loadPayRules(db);
   const inForce = Object.fromEntries(PAY_RULES.map((rule) => [rule.key, rulesDuring(rules, rule.key, from, to)]));
@@ -283,7 +287,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     ruleUse[key].set(rule, used);
     return amount;
   };
-  const charges = leaveCharges(db, employee.id, from, to);
+  const charges = outside ? [] : leaveCharges(db, employee.id, from, to);
   const chargeOn = (date, shiftId) =>
     charges.find((row) => row.work_date === date && (row.shift_id == null || Number(row.shift_id) === Number(shiftId)))?.charge ?? null;
   // A monthly employee's plain present day costs nothing to price: only a late
@@ -298,7 +302,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
   for (const [shiftId, times] of shiftTimesFor(db, employee.id)) {
     hours.set(shiftId, shiftLengthHours({ start_time: times.startTime, end_time: times.endTime }));
   }
-  const assigned = assignedShiftId(db, employee);
+  const assigned = outside ? null : assignedShiftId(db, employee);
   // Only the shifts the employee is actually on can carry a price. Unticking a
   // shift keeps its stored price but stops it counting, so payroll follows.
   const members = new Set(
@@ -309,7 +313,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
   // A salary prices a day too: over thirty, as for a holiday or unpaid leave. Somebody
   // paid by the month has no shift price to type, so without it one late morning of
   // his would hold back everybody's month.
-  const salaryDay = !needsRateForEveryDay && Number(employee.monthly_salary) > 0
+  const salaryDay = !outside && !needsRateForEveryDay && Number(employee.monthly_salary) > 0
     ? { rate: Number(employee.monthly_salary) / MONTHLY_DAYS, source: 'salary' }
     : null;
   const rateFor = (shiftId) => {
@@ -343,7 +347,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     return covered ? lateMinutes - covered : Infinity;
   };
 
-  const rows = db
+  const rows = outside ? [] : db
     .prepare(
       `SELECT ar.id, ar.work_date, ar.shift_id, ar.status, ar.late_minutes, ar.overtime_minutes,
               ar.early_departure_minutes, ar.worked_minutes, ar.check_in_at, ar.is_cancelled, ar.holiday_substitute,
@@ -369,7 +373,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     db.prepare('SELECT religion FROM employees WHERE id = ?').get(employee.id)?.religion ??
     null;
   const holidayDates = new Set(
-    db
+    outside ? [] : db
       .prepare('SELECT holiday_date, scope FROM holidays WHERE holiday_date BETWEEN ? AND ?')
       .all(from, to)
       .filter((row) => scopeMatches(row.scope, religion))
@@ -388,7 +392,11 @@ export function dayPricing(db, employee, from, to, options = {}) {
     holidayExtraMinutes: 0,
     // Days of leave charged to pay: not paid, and not an absence.
     unpaidLeave: 0,
+    // Days with one punch of their two: neither, until somebody completes them.
+    openDays: 0,
+    openWageDays: 0,
   };
+  const open = new Map((outside ? [] : openDays(db, { from, to, employeeId: employee.id, now: options.now })).map((day) => [day.recordId, day]));
   // Days no leave can take from: he came in after all, or the day was cancelled.
   const settled = new Set();
   const settle = (row, shiftId) => settled.add(`${row.work_date}|${shiftId}`).add(`${row.work_date}|`);
@@ -396,6 +404,16 @@ export function dayPricing(db, employee, from, to, options = {}) {
   for (const row of rows) {
     if (Number(row.is_cancelled || 0) === 1) {
       settle(row, row.shift_id ?? assigned);
+      continue;
+    }
+    if (open.has(Number(row.id))) {
+      // He did come in, so no leave charged to pay takes the same day again.
+      settle(row, row.shift_id ?? assigned);
+      const day = open.get(Number(row.id));
+      Object.assign(day, { holiday: holidayDates.has(row.work_date), rate: rateFor(day.shiftId).rate });
+      if (day.holiday) continue;
+      counts.scheduled += 1;
+      counts.openDays += 1;
       continue;
     }
     if (holidayDates.has(row.work_date)) {
@@ -501,12 +519,22 @@ export function dayPricing(db, employee, from, to, options = {}) {
 
   // Counted from the leave itself, so a day with no attendance record counts too.
   // A public holiday costs nothing either.
-  counts.unpaidLeave = new Set(
+  const unpaidDates = new Set(
     charges
       .filter((row) => row.charge === 'pay' && !holidayDates.has(row.work_date))
       .filter((row) => !settled.has(`${row.work_date}|${row.shift_id ?? ''}`))
       .map((row) => row.work_date),
-  ).size;
+  );
+  counts.unpaidLeave = unpaidDates.size;
+
+  // By the month a day is one wage, whatever shifts it had: a second shift that was
+  // completed, or a leave already charged to pay, has settled that day.
+  const wageSettled = new Set([...days.filter((day) => day.attended || day.onLeave).map((day) => day.date), ...unpaidDates]);
+  for (const day of open.values()) {
+    day.wage = !wageSettled.has(day.date);
+    wageSettled.add(day.date);
+  }
+  counts.openWageDays = [...open.values()].filter((day) => day.wage && !day.holiday).length;
 
   // A public holiday is PAID (Labour Law 14/2025 art. 129 and decree 294/2025):
   // the day is closed, nobody is absent, and a per-shift employee is paid that
@@ -514,8 +542,10 @@ export function dayPricing(db, employee, from, to, options = {}) {
   // it, the day is doubled — unless a substitute day off was filed instead.
   const holidayPay = [];
   for (const date of [...holidayDates].sort()) {
-    const record = rows.find((row) => row.work_date === date);
-    const worked = record
+    // One left open is a holiday he did not work, until it is completed.
+    const sameDay = rows.filter((row) => row.work_date === date);
+    const record = sameDay.find((row) => !open.has(Number(row.id))) ?? sameDay[0];
+    const worked = record && !open.has(Number(record.id))
       ? record.check_in_at != null || ['present', 'late', 'remote', 'business_trip'].includes(record.status)
       : false;
     const substitute = Number(record?.holiday_substitute || 0) === 1;
@@ -557,6 +587,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
   // employee is not on is not in play, even if it still has a stored price.
   const assignedPrice = rateFor(assigned);
   return {
+    outside,
     rules: inForce,
     ruleUse: Object.fromEntries(
       Object.entries(ruleUse).map(([key, uses]) => [
@@ -573,6 +604,7 @@ export function dayPricing(db, employee, from, to, options = {}) {
     days,
     counts,
     missing,
+    openDays: [...open.values()],
     shiftBreakdown,
     holidayPay,
     holidayTotal,
@@ -600,6 +632,18 @@ function explained(uses = [], total) {
 }
 
 /**
+ * What a month really takes of a loan's instalment. It is taken last: out of the pay with
+ * everything else already in it, less an advance that was handed over in cash, because
+ * that money is gone. So it is between nothing and the whole instalment, and what it
+ * could not take is still owed. It is never written off.
+ */
+export const loanTaken = (due, room) => money(Math.max(0, Math.min(Number(due || 0), Number(room || 0))));
+
+/** What a line priced before had for the instalment, read back from what it kept. */
+export const roomForLoan = (breakdown) =>
+  money(Number(breakdown?.rawNet || 0) + Number(breakdown?.loanAmount || 0) - Number(breakdown?.advanceRequested || 0));
+
+/**
  * The month's pay, priced day by day from the shift each day carried.
  * The one pay formula: one rate per day, from the shift each day carried.
  * There is no second one. A copy that priced a whole month from a single shift
@@ -610,8 +654,17 @@ export function computePayFromDays({
   pricing,
   monthlySalary,
   hourlyRate = null,
+  // A share of the value of his own work, which finance types for the month. The
+  // monthly salary is then the fixed part, and it may be empty.
+  payByPercent = false,
+  workPercent = null,
+  workAmount = null,
   insuranceAmount = 0,
   incentiveAmount = 0,
+  // What the owner gives: a bonus or a holiday gift, apart from finance's incentives.
+  bonusAmount = 0,
+  // The instalment that is due. What is taken of it is worked out here, and comes back
+  // as `breakdown.loanAmount`.
   loanAmount = 0,
   // A deduction the owner approved for this month: its own line, never folded
   // into another rule.
@@ -659,11 +712,15 @@ export function computePayFromDays({
   const assignedHours =
     (pricing.shiftBreakdown.find((bucket) => Number(bucket.shiftId) === Number(pricing.assignedShiftId)) || {}).hours ||
     SHIFT_HOURS;
-  const monthlyFigure = monthly > 0 ? monthly : assignedRate != null ? Number(assignedRate) * MONTHLY_DAYS : null;
-  const monthlyMissing = basis === 'monthly' && !(monthly > 0) && monthlyFigure == null;
-  // Why a monthly line has no figure: it needs either a typed salary or a priced
-  // assigned shift, and it has neither.
-
+  // Why a monthly line has no figure: it needs a typed salary, a priced assigned
+  // shift or a share of his work, and it has none of them.
+  const byPercent = basis === 'monthly' && Boolean(payByPercent);
+  const percent = byPercent ? Number(workPercent || 0) : 0;
+  const monthlyFigure = monthly > 0 ? monthly : !byPercent && assignedRate != null ? Number(assignedRate) * MONTHLY_DAYS : null;
+  const monthlyMissing = basis === 'monthly' && monthlyFigure == null && !(percent > 0);
+  // Nothing typed is not a month without work: a zero is typed like any other value.
+  const workMissing = percent > 0 && workAmount == null;
+  const workShare = money((Number(workAmount || 0) * percent) / 100);
 
   // A public holiday, paid.
   //
@@ -686,6 +743,9 @@ export function computePayFromDays({
   const unpaidLeaveDays = Number(counts.unpaidLeave || 0);
   const unpaidLeaveDeduction =
     basis === 'monthly' && monthlyFigure != null ? money(Math.min(monthlyFigure, monthlyDayRate * unpaidLeaveDays)) : 0;
+  // A day left open is the same: one day's wage for a month that pays every day.
+  const openDayDeduction =
+    basis === 'monthly' && monthlyFigure != null ? money(Math.min(monthlyFigure - unpaidLeaveDeduction, monthlyDayRate * Number(counts.openWageDays || 0))) : 0;
   const holidayAmount = basis === 'hourly'
     ? money(Number(pricing.holidayExtraHours || 0) * Number(hourlyRate || 0))
     : basis === 'monthly' ? money(monthlyDayRate * workedHolidays.length) : money(pricing.holidayTotal || 0);
@@ -699,18 +759,22 @@ export function computePayFromDays({
   const gross = basis === 'hourly'
     ? money(hourlyGross + holidayAmount)
     : basis === 'monthly'
-      ? (monthlyFigure == null ? 0 : money(monthlyFigure + holidayAmount))
+      ? money(Number(monthlyFigure || 0) + workShare + holidayAmount)
       : money(perShiftGross + holidayAmount);
   const insurance = money(insuranceAmount);
   const incentive = money(incentiveAmount);
-  const loan = money(loanAmount);
+  const bonus = money(bonusAmount);
   const approvedDeduction = money(deductionAmount);
-  const deductions = money(
-    basis === 'hourly'
-      ? insurance + loan + approvedDeduction
-      : absenceDeduction + latenessDeduction + earlyDepartureDeduction + unpaidLeaveDeduction + insurance + loan + approvedDeduction,
-  );
-  const rawNet = money(gross + incentive + overtimeAmount - deductions);
+  const deductionsWith = (instalment) =>
+    money(
+      basis === 'hourly'
+        ? insurance + instalment + approvedDeduction
+        : absenceDeduction + latenessDeduction + earlyDepartureDeduction + unpaidLeaveDeduction + openDayDeduction + insurance + instalment + approvedDeduction,
+    );
+  const loanDue = money(loanAmount);
+  const loan = loanTaken(loanDue, money(gross + incentive + bonus + overtimeAmount - deductionsWith(0)) - Number(advanceAmount || 0));
+  const deductions = deductionsWith(loan);
+  const rawNet = money(gross + incentive + bonus + overtimeAmount - deductions);
   // The advance never pays more than the month could carry: a month that ended
   // smaller than the cash already handed over leaves nothing to pay, and the
   // excess is reported on the line instead of quietly becoming a debt.
@@ -718,6 +782,7 @@ export function computePayFromDays({
   const advanceExcess = money(Math.max(0, Number(advanceAmount || 0) - advance));
   // The month's net is what the month earned after its deductions; the advance
   // is money already handed over, so what is still to pay is the net less it.
+  // Only the other deductions can leave the month below zero: the instalment stops before.
   const writtenOff = rawNet < 0 ? money(-rawNet) : 0;
   const net = Math.max(0, rawNet);
   const payableAmount = money(Math.max(0, net - advance));
@@ -726,13 +791,20 @@ export function computePayFromDays({
 
   const breakdown = {
     payBasis: basis,
+    // Works outside and has no attendance, so the payslip has no shifts to speak of.
+    noAttendance: Boolean(pricing.outside),
     workedHours: basis === 'hourly' ? hours : null,
     hourlyAmount: basis === 'hourly' ? hourlyGross : null,
     missingHourly: hourlyMissing,
     shiftRate: assignedRate != null ? money(assignedRate) : null,
     monthlyDays: basis === 'monthly' ? MONTHLY_DAYS : null,
     monthlySalary: basis === 'monthly' ? monthlyFigure : null,
-    monthlySalaryDerived: basis === 'monthly' ? monthly <= 0 : null,
+    monthlySalaryDerived: basis === 'monthly' ? monthly <= 0 && monthlyFigure != null : null,
+    byPercent,
+    workPercent: byPercent ? percent : null,
+    workAmount: byPercent && workAmount != null ? money(workAmount) : null,
+    workShare,
+    missingWork: workMissing,
     paidShifts,
     leaveCountsAsPaid: LEAVE_COUNTS_AS_PAID,
     attendedDays: counts.attended,
@@ -744,6 +816,15 @@ export function computePayFromDays({
     unpaidLeaveDays,
     unpaidLeaveDayRate: basis === 'monthly' ? monthlyDayRate : null,
     unpaidLeaveDeduction,
+    openDays: Number(counts.openDays || 0),
+    openWageDays: Number(counts.openWageDays || 0),
+    openDayRate: basis === 'monthly' ? monthlyDayRate : null,
+    openDayDeduction,
+    // Each with what completing it would bring him. By the hour that waits for the hours.
+    openDayList: (pricing.openDays || []).map(({ rate, wage, employeeId, ...day }) => {
+      const worth = basis === 'monthly' ? (wage ? monthlyDayRate : 0) : basis === 'hourly' ? null : rate;
+      return { ...day, amount: worth == null ? null : money(worth) };
+    }),
     shiftHours: assignedHours,
     // The numbers in force during the month, and what each one came to.
     rules: pricing.rules ?? null,
@@ -780,7 +861,9 @@ export function computePayFromDays({
     earlyDepartureDeduction,
     insuranceAmount: insurance,
     incentiveAmount: incentive,
+    bonusAmount: bonus,
     loanAmount: loan,
+    loanDue,
     deductionAmount: approvedDeduction,
     deductionItems,
     deductions,

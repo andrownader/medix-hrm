@@ -1,6 +1,6 @@
 import { hashPassword } from '../../src/auth.js';
 
-export const ROLE_KEYS = ['owner', 'super_admin', 'admin_manager', 'hr_manager', 'finance_manager', 'accountant', 'department_manager', 'employee'];
+export const ROLE_KEYS = ['owner', 'super_admin', 'admin_manager', 'hr_manager', 'finance_manager', 'accountant', 'department_manager', 'employee', 'representative'];
 const PASSWORD = 'Roles@1234567';
 
 /**
@@ -38,5 +38,7 @@ export async function signInRoles(app) {
     roles[key] = { key, userId, employeeId, told, get: (url) => client.json('GET', url), post: (url, body = {}) => client.json('POST', url, body),
       patch: (url, body = {}) => client.json('PATCH', url, body), del: (url) => client.json('DELETE', url), send: client.send };
   }
+  // A representative has no attendance, so a shift price cannot pay him: he has a salary.
+  run("UPDATE employees SET pay_basis = 'monthly', monthly_salary = 6000 WHERE id = ?", roles.representative.employeeId);
   return roles;
 }

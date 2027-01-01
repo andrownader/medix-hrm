@@ -132,6 +132,8 @@ const RULES = {
 };
 // Finance and accounts hold «عرض كل التقارير», and an attendance report has no money in it.
 for (const role of ['accountant', 'finance_manager']) RULES[role].directory.push(...LISTS.filter((path) => path.startsWith('/api/reports/')));
+// Finance makes a deduction on anybody, so its form offers everybody's name.
+RULES.finance_manager.directory.push('/api/deductions');
 for (const [role, rule] of Object.entries(RULES)) {
   const { call, self } = roles[role];
   const strangers = {};

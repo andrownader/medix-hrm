@@ -23,6 +23,8 @@ import {
 
 import { payCard, shiftWithHours, waitingCard } from './employee-pay-card.js';
 import { positionCard } from './employee-position.js';
+import { weeklyOffPicker, weeklyOffText } from './weekly-off.js';
+import { freeDaysText, freeLeavePicker } from './free-leave.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -155,7 +157,8 @@ export async function renderEmployees(ctx) {
         seesPay && h(
           'td',
           {},
-          writesPay
+          // A representative is never paid by the shift or the hour: his pay is on his card.
+          writesPay && !employee.payByPercent && !employee.isRepresentative
             ? h(
                 'select',
                 {
@@ -185,10 +188,10 @@ export async function renderEmployees(ctx) {
                   ),
                 ),
               )
-            : t(`pay.basis.${employee.payBasis || 'per_shift'}`),
+            : t(`pay.basis.${employee.payByPercent ? 'percent' : employee.payBasis || 'per_shift'}`),
         ),
         h('td', {}, i18n.fmtDate(employee.hireDate)),
-        h('td', {}, h('div', { class: 'chip-row' }, statusBadge(employee.employmentStatus), employee.payPending ? waitingBadge() : null)),
+        h('td', {}, h('div', { class: 'chip-row' }, statusBadge(employee.employmentStatus), employee.isRepresentative ? h('span', { class: 'badge plain navy' }, t('role.representative')) : null, employee.payPending ? waitingBadge() : null)),
       ),
     );
 
@@ -283,44 +286,68 @@ function managersText(employee) {
     .join(i18n.lang === 'ar' ? '، ' : ', ');
 }
 
-/** «٢ يوم في الأسبوع» and where the number comes from. */
-export function freeLeaveText(free) {
-  return `${i18n.fmtNumber(free.days)} ${t('freeLeave.day')} ${t(`freeLeave.per.${free.period}`)}`;
-}
-
+/** His leave days without a deduction: HR chooses, and it is saved. Anybody else reads the number. */
 function freeLeaveCard(ctx, employee, parts) {
   const free = employee.freeLeave;
-  const number = input({ type: 'number', min: 0, max: free.period === 'month' ? 31 : 7, step: 1, value: free.own ?? '', placeholder: String(free.general), inputmode: 'numeric' });
-  const send = async (value, button) => {
-    button.disabled = true;
-    try {
-      await api.updateEmployee(employee.id, { free_leave_days: value });
-      toast(t('common.saved'), 'success');
-      ctx.refresh();
-    } catch (error) {
-      toast(error.message || t('err.generic'), 'error', 5000);
-      button.disabled = false;
-    }
-  };
+  const now = h('div', { class: 'free-leave' }, h('b', {}, freeDaysText(free.days, free.period)), h('span', { class: `badge plain ${free.source === 'own' ? 'navy' : 'gray'}` }, t(`freeLeave.source.${free.source}`)));
+  const picker = freeLeavePicker({
+    ...free,
+    onChange: async (days) => {
+      picker.node.disabled = true;
+      try {
+        await api.updateEmployee(employee.id, { free_leave_days: days });
+        toast(t('common.saved'), 'success');
+        ctx.refresh();
+      } catch (error) {
+        toast(error.message || t('err.generic'), 'error', 5000);
+        picker.node.disabled = false;
+        picker.node.value = free.own ?? '';
+      }
+    },
+  });
   return card({
     title: t('freeLeave.title'),
     sub: t('freeLeave.sub'),
     body: h(
       'div',
       { class: 'grid', style: { gap: '14px' } },
-      h('div', { class: 'free-leave' }, h('b', {}, freeLeaveText(free)), h('span', { class: `badge plain ${free.source === 'own' ? 'navy' : 'gray'}` }, t(`freeLeave.source.${free.source}`))),
-      parts.editLeaveDays
-        ? h(
-            'div',
-            { class: 'grid', style: { gap: '10px' } },
-            field(t('freeLeave.own'), number, `${t('freeLeave.empty')} (${i18n.fmtNumber(free.general)}).`),
-            h(
-              'div',
-              { class: 'btn-row' },
-              h('button', { class: 'btn primary sm', type: 'button', onclick: (event) => send(number.value === '' ? null : Number(number.value), event.currentTarget) }, t('common.save')),
-              free.own == null ? null : h('button', { class: 'btn ghost sm', type: 'button', onclick: (event) => send(null, event.currentTarget) }, t('freeLeave.follow')),
-            ),
-          )
+      now,
+      parts.editLeaveDays ? field(t('freeLeave.own'), picker.node, t('freeLeave.saves')) : null,
+      h('div', { class: 'hint' }, t('freeLeave.apart')),
+    ),
+  });
+}
+
+/** His fixed day off: everybody who opens the card reads it, HR changes it here. */
+function weeklyOffCard(ctx, employee, parts) {
+  const picker = weeklyOffPicker(employee.weeklyOffDays);
+  return card({
+    title: t('weeklyOff.title'),
+    body: h(
+      'div',
+      { class: 'grid', style: { gap: '14px' } },
+      parts.editFile ? picker.node : [h('div', { class: 'weekly-off-now' }, weeklyOffText(employee.weeklyOffDays)), h('div', { class: 'hint' }, t('weeklyOff.apart'))],
+      parts.editFile
+        ? h('div', { class: 'btn-row' }, h('button', {
+            class: 'btn primary sm',
+            type: 'button',
+            onclick: async (event) => {
+              const button = event.currentTarget;
+              if (picker.tooMany()) {
+                toast(t('weeklyOff.tooMany'), 'error', 5000);
+                return;
+              }
+              button.disabled = true;
+              try {
+                await api.updateEmployee(employee.id, { weekly_off_days: picker.value() });
+                toast(t('common.saved'), 'success');
+                ctx.refresh();
+              } catch (error) {
+                toast(error.message || t('err.generic'), 'error', 5000);
+                button.disabled = false;
+              }
+            },
+          }, t('common.save')))
         : null,
     ),
   });
@@ -330,6 +357,8 @@ export async function renderEmployeeProfile(ctx) {
   const id = Number(ctx.params[0]);
   const data = await api.employee(id);
   const { employee, parts } = data;
+  // A representative has no shift, no day off and no leave. What he did before stays readable.
+  const outside = employee.isRepresentative;
   // A link from the bell opens the part it is about.
   if (location.hash.endsWith('/pay')) sessionStorage.setItem('hrm.tab.employee', 'pay');
 
@@ -551,7 +580,9 @@ export async function renderEmployeeProfile(ctx) {
         [t('emp.manager'), managersText(employee)],
         [t('emp.hireDate'), i18n.fmtDate(employee.hireDate)],
         [t('emp.contract'), t(`emp.contract.${employee.contractType}`)],
-        [t('common.shift'), shiftCell],
+        outside ? null : [t('common.shift'), shiftCell],
+        outside ? null : [t('weeklyOff.title'), weeklyOffText(employee.weeklyOffDays)],
+        outside || !(parts.work || parts.editLeaveDays) ? null : [t('freeLeave.title'), `${freeDaysText(employee.freeLeave.days, employee.freeLeave.period)} (${t(`freeLeave.source.${employee.freeLeave.source}`)})`],
         [t('common.status'), statusBadge(employee.employmentStatus)],
       ]
         .filter(Boolean)
@@ -688,7 +719,7 @@ export async function renderEmployeeProfile(ctx) {
    * agreed with one employee, added on top and never replacing it. Owner and HR
    * only, always with a reason, and every change is in the audit log.
    */
-  const adjustmentCard = parts.editFile
+  const adjustmentCard = parts.editFile && !outside
     ? (() => {
         const holder = h('div', { class: 'grid', style: { gap: '8px' } });
         const typeSelect = select({
@@ -796,8 +827,9 @@ export async function renderEmployeeProfile(ctx) {
       })()
     : null;
 
-  const attendance = card({
+  const attendance = outside && !data.attendance.length ? null : card({
     title: t('emp.recentAttendance'),
+    sub: outside ? t('emp.history') : undefined,
     flush: true,
     body: table({
       columns: [
@@ -1006,11 +1038,11 @@ export async function renderEmployeeProfile(ctx) {
         key: 'employee',
         tabs: [
           { id: 'personal', label: t('emp.tab.personal'), body: [personal] },
-          { id: 'work', label: t('emp.tab.shifts'), body: [employment] },
+          { id: 'work', label: t(outside ? 'emp.employment' : 'emp.tab.shifts'), body: [employment, !outside && weeklyOffCard(ctx, employee, parts)] },
           { id: 'pay', label: t('payPart.tab'), body: [parts.pay && payCard(ctx, { employee, parts, waiting })] },
           { id: 'position', label: t('position.title'), body: [position] },
-          { id: 'attendance', label: t('nav.attendanceShort'), body: [parts.work && attendance, (parts.work || canExempt) && locationCard] },
-          { id: 'leave', label: t('nav.leaves'), body: [(parts.work || parts.editLeaveDays) && freeLeaveCard(ctx, employee, parts), parts.work && balances, adjustmentCard] },
+          { id: 'attendance', label: t('nav.attendanceShort'), body: [parts.work && attendance, !outside && (parts.work || canExempt) && locationCard] },
+          { id: 'leave', label: t('nav.leaves'), body: outside ? [] : [(parts.work || parts.editLeaveDays) && freeLeaveCard(ctx, employee, parts), parts.work && balances, adjustmentCard] },
           { id: 'documents', label: t('emp.tab.documents'), body: [parts.documents && documentsCard] },
           { id: 'account', label: t('emp.tab.account'), body: [parts.account && accountCard] },
         ],

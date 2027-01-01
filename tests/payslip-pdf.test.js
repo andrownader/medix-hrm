@@ -294,6 +294,7 @@ async function main() {
       const earnings =
         Number(payslip.grossAmount || 0) +
         Number(payslip.incentiveAmount || 0) +
+        Number(payslip.bonusAmount || 0) +
         (payslip.payBasis === 'hourly' ? 0 : Number(payslip.overtimeAmount || 0));
       const deductions = (payslip.deductions || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       const expected = Math.round((earnings - deductions) * 100) / 100;

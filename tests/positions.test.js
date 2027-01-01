@@ -28,7 +28,7 @@ try {
   }
   check('only the owner and the system manager choose', refused.every((code) => code === 403), refused);
   const offer = (await owner.json('GET', `/api/employees/${id('chem.a')}/position`)).body;
-  check('the card opens on what he is now', offer.position.role === 'department_manager' && offer.position.seats[0].shiftId === A && offer.roles.length === 8, offer.position);
+  check('the card opens on what he is now', offer.position.role === 'department_manager' && offer.position.seats[0].shiftId === A && offer.roles.length === 9, offer.position);
 
   /* ------------------------- a seat somebody holds ---------------------- */
   const karim = await as('employee');
@@ -64,7 +64,7 @@ try {
   const office = await set(owner, 'employee', { role: 'finance_manager' });
   check('an office replaces what he managed', office.status === 200 && roleOf(id('employee')) === 'finance_manager' && positionsOf(db, id('employee')).length === 0, office.body);
   await set(owner, 'employee', { role: 'employee' });
-  check('and he goes back to an employee', roleOf(id('employee')) === 'employee' && JSON.stringify((await as('employee')).user.pages.sort()) === JSON.stringify(['attendance-me', 'leaves', 'loans', 'my-payslips', 'permits']));
+  check('and he goes back to an employee', roleOf(id('employee')) === 'employee' && JSON.stringify((await as('employee')).user.pages.sort()) === JSON.stringify(['attendance-me', 'fellowship', 'holidays', 'leaves', 'loans', 'my-payslips', 'permits']));
 
   /* ----------------------- an account from the file --------------------- */
   const noAccount = Number(one('SELECT e.id FROM employees e WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id) ORDER BY e.id').id);

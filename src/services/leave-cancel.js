@@ -16,11 +16,11 @@ import { notifyEmployee } from './notify.js';
  * recorded as absent from work on those dates, and quietly deleting that history
  * would be worse than a stale row HR can see and correct.
  */
-export function cancelLeave(db, { leaveId, user, ip }) {
+export function cancelLeave(db, { leaveId, user, ip, link = '#/leaves' }) {
   const leave = get(db, 'SELECT * FROM leave_requests WHERE id = ?', [Number(leaveId)]);
-  if (!leave) throw notFound('Leave request not found');
+  if (!leave) throw notFound('طلب الإجازة ده مش موجود');
   if (!['pending', 'approved'].includes(leave.status)) {
-    throw badRequest('This request cannot be cancelled');
+    throw badRequest('الطلب ده مينفعش يتلغي');
   }
 
   return transaction(db, () => {
@@ -59,7 +59,7 @@ export function cancelLeave(db, { leaveId, user, ip }) {
         titleEn: 'Your leave was cancelled',
         bodyAr: `${leave.start_date} — ${leave.end_date}`,
         bodyEn: `${leave.start_date} — ${leave.end_date}`,
-        link: '#/leaves',
+        link,
       });
     }
 

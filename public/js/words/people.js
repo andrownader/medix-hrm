@@ -9,6 +9,7 @@ export const WORDS = {
   'role.accountant': ['مدير الحسابات', 'Accounts manager'],
   'role.department_manager': ['مدير قسم', 'Department manager'],
   'role.employee': ['موظف', 'Employee'],
+  'role.representative': ['مندوب', 'Representative'],
 
   /* the employee card */
   'emp.tab.shifts': ['الشغل والشفتات', 'Work and shifts'],
@@ -60,18 +61,55 @@ export const WORDS = {
   'payPart.optional': ['اختياري. لو سيبته فاضي، المدير المالي هيوصله إشعار يكتبه.', 'Optional. Leave it empty and the finance manager is told to enter it.'],
   'payPart.financeTold': ['المدير المالي اتبلّغ يكتب مرتبه.', 'The finance manager was told to enter his pay.'],
 
+  /* adding somebody: an employee or a representative */
+  'emp.newRole': ['هيبقى إيه؟', 'What will he be?'],
+  'emp.newRoleHint': ['مدير أو منصب تاني؟ صاحب العمل أو مدير النظام بيحدده من «المنصب» في الكارت بعد الحفظ.', 'A manager or an office? The owner or the system manager sets it under Position on his card, after saving.'],
+  'emp.newRepresentativePay': ['مرتب المندوب مبلغ ثابت أو نسبة من شغله أو الاتنين، وبيتكتب من «المرتب» في كارته بعد الحفظ.', 'A representative is paid a fixed part, a percentage of his work, or both. It is entered under Pay on his card, after saving.'],
+  'emp.history': ['ده حضوره قبل ما يبقى مندوب.', 'His attendance from before he became a representative.'],
+
+  /* the fixed weekly day off */
+  'weeklyOff.title': ['الإجازة الأسبوعية الثابتة', 'Fixed weekly day off'],
+  'weeklyOff.none': ['حسب الشفت والشركة', 'Follows the shift and the company'],
+  'weeklyOff.hint': [
+    'علّم اليوم أو الأيام. من غير علامة: حسب الشفت والشركة. لو علّمت يوم، باقي أيام الأسبوع شغل عنده حتى لو الشركة قافلة.',
+    'Tick the day or days. None ticked: it follows the shift and the company. With a day ticked, he works every other day, even one the company is closed on.',
+  ],
+  'weeklyOff.apart': ['دي غير «أيام إجازة من غير خصم»، ومش بتقلل منها.', 'This is apart from the leave days without a deduction, and takes nothing from them.'],
+  'weeklyOff.tooMany': ['لازم يفضل يوم شغل واحد على الأقل في الأسبوع', 'At least one day of the week must be a working day'],
+  'weeklyOff.today': ['النهارده إجازتك الأسبوعية. لو جيت، سجّل حضورك عادي.', 'Today is your weekly day off. If you come in, check in as usual.'],
+
+  /* a representative's home */
+  'repHome.loan': ['السلفة', 'Loan'],
+  'repHome.loanLeft': ['فاضل عليك', 'Left to repay'],
+  'repHome.loanWaiting': ['طلب سلفة مستني الموافقة', 'A loan request is waiting for approval'],
+  'repHome.loanNone': ['مفيش سلف عليك', 'You have no loans'],
+  'repHome.loanAsk': ['اطلب سلفة', 'Ask for a loan'],
+  'repHome.loanOpen': ['افتح السلف', 'Open loans'],
+  'repHome.fund': ['صندوق الزمالة', 'Fellowship fund'],
+  'repHome.fundNone': ['للجواز والخطوبة والمولود والوفاة', 'For a marriage, an engagement, a newborn or a death'],
+  'repHome.fundAsk': ['اطلب من الصندوق', 'Ask the fund'],
+  'repHome.fundOpen': ['تابع طلبك', 'Follow your request'],
+  'repHome.payslip': ['آخر كشف مرتب', 'Last payslip'],
+  'repHome.payslipNone': ['أول كشف بيظهر هنا لما الشهر يتعتمد', 'Your first payslip shows here once a month is approved'],
+  'repHome.payslipOpen': ['افتح الكشف', 'Open the payslip'],
+  'repHome.closed': ['المندوب مالوش حضور ولا إجازات ولا أذونات. السلف وصندوق الزمالة وكشف مرتبك من القايمة.', 'A representative has no attendance, leave or permits. Your loans, the fund and your payslip are in the menu.'],
+  'repHome.news': ['آخر الإشعارات', 'Latest notifications'],
+  'repHome.newsNone': ['مفيش إشعارات جديدة', 'No notifications yet'],
+
   /* leave days without a deduction */
   'freeLeave.title': ['أيام إجازة من غير خصم', 'Leave days without a deduction'],
-  'freeLeave.sub': ['الأيام اللي ياخدها من غير ما تتخصم من رصيده أو مرتبه.', 'Days he can take without losing balance or pay.'],
-  'freeLeave.day': ['يوم', 'day(s)'],
+  'freeLeave.sub': ['إجازة بيطلبها ويتوافق عليها، ومش بتتخصم من رصيده ولا من مرتبه. الزيادة عنها بتتخصم.', 'Leave he asks for and has approved that comes off neither his balance nor his pay. More than that is deducted.'],
   'freeLeave.per.week': ['في الأسبوع', 'a week'],
   'freeLeave.per.month': ['في الشهر', 'a month'],
   'freeLeave.source.own': ['رقم خاص بيه', 'His own number'],
   'freeLeave.source.chemist': ['زي كل الكيميائيين', 'Same as all chemists'],
   'freeLeave.source.everybody': ['زي باقي الموظفين', 'Same as everybody else'],
-  'freeLeave.own': ['رقم خاص للموظف ده', 'A number of his own'],
-  'freeLeave.empty': ['سيبها فاضية عشان يمشي على القاعدة العامة', 'Leave it empty to follow the general rule'],
-  'freeLeave.follow': ['رجّعه للقاعدة العامة', 'Follow the general rule'],
+  'freeLeave.own': ['العدد للموظف ده', 'The number for this person'],
+  'freeLeave.general': ['الرقم العام', 'General number'],
+  'freeLeave.byDepartment': ['حسب القسم', 'by the department'],
+  'freeLeave.saves': ['بيتحفظ أول ما تختار، وبيمشي على الطلبات الجديدة واللي لسه مستنية.', 'Saved as soon as you choose. It counts for new requests and the ones still waiting.'],
+  'freeLeave.formHint': ['إجازة بيطلبها ويتوافق عليها، وهي غير الإجازة الأسبوعية الثابتة. لو سبتها على الرقم العام بيمشي مع باقي الموظفين.', 'Leave he asks for and has approved, apart from the fixed weekly day off. Left on the general number, he follows everybody else.'],
+  'freeLeave.apart': ['دي غير «الإجازة الأسبوعية الثابتة»، اللي بياخدها كل أسبوع من غير ما يطلبها.', 'This is apart from the fixed weekly day off, which he has every week without asking.'],
 
   /* the position */
   'position.title': ['المنصب', 'Position'],
@@ -79,6 +117,19 @@ export const WORDS = {
   'position.what': ['هو إيه؟', 'What is he?'],
   'position.managerOf': ['مدير', 'Manages'],
   'position.employee': ['موظف', 'Employee'],
+  'position.representative': ['مندوب', 'Representative'],
+  'position.representativeNote': [
+    'شغله بره المعمل: من غير حضور ولا إجازات ولا أذونات، ومش بيتحسب غايب. بيطلب سلفة ومن صندوق الزمالة، وبيشوف كشف مرتبه.',
+    'He works outside the lab: no attendance, leave or permits, and he is never absent. He can ask for a loan and the fund, and see his payslip.',
+  ],
+  'position.becomesRepresentative': [
+    'اللي فات من حضوره وإجازاته بيفضل متسجل، وأي إجازة أو إذن لسه مستني بيتلغي. والمدير المالي بيتبلّغ يراجع مرتبه.',
+    'His past attendance and leave stay on record, and any leave or permit still waiting is cancelled. Finance is told to check his pay.',
+  ],
+  'position.leavesRepresentative': [
+    'صفحات الحضور والإجازات بترجعله ومعاها رصيد السنة. حدد شفته من «الشغل والشفتات».',
+    "His attendance and leave pages come back, with this year's balance. Set his shift under Work and shifts.",
+  ],
   'position.unit': ['مدير قسم', 'Department manager'],
   'position.chemists': ['مدير الكيميائيين', "Chemists' manager"],
   'position.team': ['من مديرين PCR', 'One of the PCR managers'],
@@ -161,8 +212,8 @@ export const WORDS = {
   'acc.followsRole': ['الحساب رجع يمشي على صفحات منصبه', 'The account follows its position again'],
   'acc.mismatch.manages_nothing': ['منصبه مدير ومش مدير حاجة', 'A manager of nothing'],
   'acc.mismatch.no_role': ['مدير قسم ولسه منصبه موظف: احفظ منصبه', 'Manages people but is still an employee: save his position'],
-  'acc.managerTitle': ['حساب مدير', "A manager's account"],
-  'acc.managerSub': ['حساب المدير بيتعمل من كارت الموظف: اختاره، وحدد هو مدير إيه، والحساب بيتعمل معاه.', "A manager's account comes from his employee card: pick him, say what he manages, and the account is made."],
+  'acc.managerTitle': ['حساب مدير أو مندوب', "A manager's or a representative's account"],
+  'acc.managerSub': ['الحساب بيتعمل من كارت الموظف: اختاره، وحدد منصبه، والحساب بيتعمل معاه.', 'The account comes from his employee card: pick him, set his position, and the account is made with it.'],
   'acc.openPosition': ['افتح المنصب في كارته', 'Open the position on his card'],
   'acc.standAlone': ['حساب صاحب عمل أو مدير نظام', 'Owner or system manager account'],
   'acc.standAloneSub': ['دول بس اللي ينفع يكونوا من غير كارت موظف.', 'Only these two may have no employee card.'],

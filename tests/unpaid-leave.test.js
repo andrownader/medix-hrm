@@ -22,8 +22,8 @@ try {
   const type = db.prepare('SELECT id FROM leave_types ORDER BY id LIMIT 1').get().id;
 
   const record = (date, status) =>
-    db.prepare('INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, worked_minutes) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(person.id, date, shiftId, status, status === 'present' ? `${date}T07:00:00.000Z` : null, status === 'present' ? 480 : 0);
+    db.prepare('INSERT INTO attendance_records (employee_id, work_date, shift_id, status, check_in_at, check_out_at, worked_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(person.id, date, shiftId, status, ...(status === 'present' ? [`${date}T07:00:00.000Z`, `${date}T15:00:00.000Z`, 480] : [null, null, 0]));
   const leave = (date, charge, { status = 'approved', shift = shiftId } = {}) => {
     const id = db.prepare("INSERT INTO leave_requests (employee_id, leave_type_id, start_date, end_date, days, reason, status) VALUES (?, ?, ?, ?, 1, 'x', ?)")
       .run(person.id, type, date, date, status).lastInsertRowid;

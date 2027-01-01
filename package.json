@@ -19,7 +19,10 @@
     "cloud:deploy": "wrangler deploy",
     "check": "node scripts/check-source.mjs && node scripts/check-bundle.mjs && node scripts/test-all.mjs",
     "check:browser": "node tests/browser/check.mjs",
-    "deploy:live": "node scripts/deploy-live.mjs"
+    "deploy:live": "node scripts/deploy-live.mjs",
+    "changed": "node scripts/what-changed.mjs",
+    "guard": "node scripts/guard.mjs",
+    "prepare": "node scripts/use-hooks.mjs"
   },
   "devDependencies": {
     "playwright": "^1.63.0",

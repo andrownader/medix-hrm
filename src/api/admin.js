@@ -15,7 +15,7 @@ const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 export function registerAdminRoutes(router) {
   /** Downloads a consistent copy of the live database. */
   router.get('/api/admin/backup', (ctx) => {
-    if (ctx.user.role !== 'super_admin') throw forbidden('Only the super admin can download a backup');
+    if (ctx.user.role !== 'super_admin') throw forbidden('النسخة الاحتياطية بينزّلها مدير النظام بس');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const tmp = path.join(os.tmpdir(), `hrm-backup-${stamp}.sqlite`);
     const result = backupTo(ctx.db, tmp);
@@ -50,7 +50,7 @@ export function registerAdminRoutes(router) {
    * swapped under an open handle, so a restore cannot leave a half-written file.
    */
   router.post('/api/admin/restore', async (ctx) => {
-    if (ctx.user.role !== 'super_admin') throw forbidden('Only the super admin can restore a backup');
+    if (ctx.user.role !== 'super_admin') throw forbidden('النسخة الاحتياطية بيرجّعها مدير النظام بس');
     if (String(ctx.req.headers['x-confirm-restore'] || '') !== 'RESTORE') {
       throw badRequest('أضف الترويسة x-confirm-restore: RESTORE لتأكيد الاستعادة');
     }

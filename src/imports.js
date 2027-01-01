@@ -1,6 +1,8 @@
 import { readSheet } from './xlsx.js';
 import { accountProblem, normalizeAccount } from './bank.js';
 import { all, get, run } from './db.js';
+import { REPRESENTATIVE } from './services/representatives.js';
+import { daysFromText } from './services/weekly-off.js';
 
 /**
  * Reading a filled-in import sheet and turning it into employee records.
@@ -27,11 +29,13 @@ export const COLUMNS = [
   ['تاريخ التعيين', 'hire_date'],
   ['حالة التوظيف', 'employment_status'],
   ['نوع العقد', 'contract_type'],
+  ['المنصب', 'position'],
   ['أساس الأجر', 'pay_basis'],
   ['قيمة الشفت', 'shift_rate'],
   ['الراتب الشهري', 'monthly_salary'],
   ['سعر الساعة', 'hourly_rate'],
   ['كود الشفت', 'shift_code'],
+  ['الإجازة الأسبوعية الثابتة', 'weekly_off'],
   ['رصيد الإجازات السنوية', 'annual_leave_balance'],
   ['رصيد الإجازات المرضية', 'sick_leave_balance'],
   ['اسم جهة اتصال الطوارئ', 'emergency_contact_name'],
@@ -61,6 +65,8 @@ export const columnHint = (key) => {
   if (REQUIRED.includes(key)) return 'مطلوب';
   const allowed = ENUMS[key];
   if (allowed) return `اختياري: ${allowed.join(' / ')}`;
+  if (key === 'position') return 'اختياري: موظف / مندوب';
+  if (key === 'weekly_off') return 'اختياري: الجمعة، السبت. فاضية: حسب الشفت والشركة';
   if (key === 'employee_code') return 'اختياري: لو سيبتها فاضية بتتعمل لوحدها';
   return key === 'birth_date' ? 'اختياري: YYYY-MM-DD' : 'اختياري';
 };
@@ -78,6 +84,8 @@ const ENUMS = {
   contract_type: ['full_time', 'part_time', 'contract', 'intern'],
   pay_basis: ['per_shift', 'monthly', 'hourly'],
 };
+/** What the sheet may say somebody is. Every other position is chosen on his card. */
+const POSITIONS = { موظف: 'employee', employee: 'employee', مندوب: REPRESENTATIVE, representative: REPRESENTATIVE };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -168,7 +176,7 @@ function resolveShiftFromLabel(shiftByCode, shifts, label) {
 }
 
 /** The money of one row: how he is paid, and the amount. Read only for whoever writes pay. */
-function readPayCells(row, shifts, shiftBy, errors, warnings) {
+function readPayCells(row, shifts, shiftBy, errors, warnings, outside) {
   // The bank transfer sheet needs the account as digits; a row without one is
   // still a valid employee, but it cannot be paid through the file, so say so.
   const accountIssue = accountProblem(row.bank_account);
@@ -192,7 +200,9 @@ function readPayCells(row, shifts, shiftBy, errors, warnings) {
   }
   for (const label of unknownPriceColumns) errors.push(`عمود سعر الشفت مش معروف: ${label}`);
 
-  const payBasis = row.pay_basis || 'per_shift';
+  // A representative works no shift: a fixed part, and his percentage on his card.
+  if (outside && row.pay_basis === 'per_shift') errors.push('المندوب مش بيتحاسب بالشفت: خليها monthly أو سيبها فاضية');
+  const payBasis = row.pay_basis || (outside ? 'monthly' : 'per_shift');
   const shiftRate = row.shift_rate ? Number(row.shift_rate) : null;
   const monthly = row.monthly_salary ? Number(row.monthly_salary) : null;
   const hourly = row.hourly_rate ? Number(row.hourly_rate) : null;
@@ -220,7 +230,7 @@ function readPayCells(row, shifts, shiftBy, errors, warnings) {
   if (monthly != null && !(monthly > 0)) errors.push('الراتب الشهري لازم يكون رقم أكبر من صفر');
   return {
     // Blank on a file that is already there leaves it as it is; a new one is per shift.
-    ...(row.pay_basis ? { pay_basis: payBasis } : {}),
+    ...(row.pay_basis || outside ? { pay_basis: payBasis } : {}),
     shift_rate: shiftRate,
     shift_rates: shiftRates,
     monthly_salary: monthly,
@@ -291,7 +301,14 @@ export function previewRows(db, companyId, rows, { pay = false } = {}) {
     if (row.department_code && !departmentId) errors.push(`كود القسم غير موجود: ${row.department_code}`);
     if (row.shift_code && !shiftId) errors.push(`كود الشفت غير موجود: ${row.shift_code}`);
 
-    const payPart = pay ? readPayCells(row, shifts, shiftBy, errors, warnings) : {};
+    const position = POSITIONS[norm(row.position).toLowerCase() || 'employee'];
+    if (!position) errors.push(`قيمة غير مقبولة في ${labelOf('position')}: ${row.position}. اكتب موظف أو مندوب، وأي منصب تاني بيتحدد من الكارت.`);
+    const outside = position === REPRESENTATIVE;
+    const { days: weeklyOff, unknown } = daysFromText(row.weekly_off);
+    if (unknown.length) errors.push(`قيمة غير مقبولة في ${labelOf('weekly_off')}: ${unknown.join('، ')}`);
+    if (weeklyOff.length === 7) errors.push(`${labelOf('weekly_off')}: لازم يفضل يوم شغل واحد على الأقل`);
+
+    const payPart = pay ? readPayCells(row, shifts, shiftBy, errors, warnings, outside) : {};
 
     let code = norm(row.employee_code).toUpperCase();
     const email = norm(row.email).toLowerCase();
@@ -320,6 +337,12 @@ export function previewRows(db, companyId, rows, { pay = false } = {}) {
     if (existing && !existingByCode) warnings.push(`الرقم القومي مسجل بالفعل للموظف ${existing.employee_code}`);
     if (email && emailTaken && (!existing || emailTaken.id !== existing.id)) errors.push(`البريد الإلكتروني مستخدم بالفعل: ${row.email}`);
 
+    // What he is on file wins over the sheet: a position is changed on his card.
+    const now = existing ? get(db, 'SELECT r.key FROM users u JOIN roles r ON r.id = u.role_id WHERE u.employee_id = ?', [existing.id])?.key : null;
+    if (existing && norm(row.position) && (now === REPRESENTATIVE) !== outside) warnings.push('المنصب في الصف مش هيتغيّر: بيتغيّر من «المنصب» في كارته');
+    const noShift = existing ? now === REPRESENTATIVE : outside;
+    if (noShift && (shiftId || weeklyOff.length)) warnings.push('مندوب — الشفت والإجازة الأسبوعية في الصف مش هيتحسبوا');
+
     let status = 'new';
     if (existing) status = 'existing';
     if (errors.length) status = 'error';
@@ -331,6 +354,7 @@ export function previewRows(db, companyId, rows, { pay = false } = {}) {
       name_ar: `${row.first_name_ar} ${row.last_name_ar}`.trim(),
       name_en: `${row.first_name_en} ${row.last_name_en}`.trim(),
       department: row.department_code,
+      role: position || null,
       ...(pay ? { pay_basis: payPart.pay_basis || 'per_shift' } : {}),
       status,
       errors,
@@ -340,7 +364,9 @@ export function previewRows(db, companyId, rows, { pay = false } = {}) {
         ...Object.fromEntries(Object.entries(row).filter(([key]) => !PAY_KEYS.includes(key) && key !== 'shiftPrices')),
         branch_id: branchId || null,
         department_id: departmentId || null,
-        shift_id: shiftId || null,
+        shift_id: noShift ? null : shiftId || null,
+        role: position || null,
+        weekly_off_days: noShift || !weeklyOff.length ? null : weeklyOff,
         ...payPart,
       },
     });

@@ -167,12 +167,13 @@ class Page {
       } else if (token.space) {
         cursor += space;
       }
-      const glyphHex = token.glyphs.map((gid) => gid.toString(16).padStart(4, '0')).join('');
+      const glyphs = (rtl && token.mirrored) || token.glyphs;
+      const glyphHex = glyphs.map((gid) => gid.toString(16).padStart(4, '0')).join('');
       if (glyphHex) {
         this.ops.push(
           `BT /F1 ${size.toFixed(2)} Tf ${hex(color)} rg ${cursor.toFixed(2)} ${baseline.toFixed(2)} Td <${glyphHex}> Tj ET`,
         );
-        this.document.useGlyphs(token.glyphs);
+        this.document.useGlyphs(glyphs);
       }
       if (!rtl) cursor += advance;
     }

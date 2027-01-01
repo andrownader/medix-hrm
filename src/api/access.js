@@ -61,7 +61,7 @@ export function registerAccessRoutes(router) {
   router.put('/api/access/roles/:key', async (ctx) => {
     requireSystemManager(ctx);
     const role = roleRow(ctx.db, ctx.params.key);
-    if (!role) throw notFound('Role not found');
+    if (!role) throw notFound('الدور ده مش موجود');
     if (role.key === 'super_admin') {
       throw badRequest('مدير النظام معاه كل الصلاحيات دايمًا، ومش بتتقلل', { field: 'role' });
     }
@@ -74,7 +74,7 @@ export function registerAccessRoutes(router) {
     if (unknown.length) throw badRequest('Unknown permission', { unknown });
     const next = [...new Set(requested)];
     if (next.length === 0) {
-      throw badRequest('A role needs at least one permission', { field: 'permissions' });
+      throw badRequest('الدور لازم يكون له صلاحية واحدة على الأقل', { field: 'permissions' });
     }
 
     const before = permissionKeys(ctx.db, role.id);

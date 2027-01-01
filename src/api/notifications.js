@@ -1,8 +1,8 @@
 /**
  * Notifications.
  *
- * Three rules the lab actually needs — an approval waiting, a missing punch, a
- * month ending without a run — and one pluggable channel underneath them.
+ * Four rules the lab actually needs — an approval waiting, a missing punch, a month
+ * ending without a run, a holiday whose date is not confirmed — and one pluggable channel underneath them.
  *
  * In-app is always on and needs nothing. Email and WhatsApp are written but
  * switched off until the owner gives us a sending account: nothing here sends to
@@ -12,6 +12,9 @@
 import { all, get, getSetting, run } from '../db.js';
 import { badRequest, forbidden } from '../http.js';
 import { tellWaitingSigners } from '../services/approvals.js';
+import { closedDays, remindExpectedHolidays } from '../services/holidays.js';
+import { openDays } from '../services/open-days.js';
+import { toDateString } from '../time.js';
 
 /** Channels we can deliver on. In-app is the only one that needs no account. */
 export const CHANNELS = ['in_app', 'email', 'whatsapp'];
@@ -113,43 +116,40 @@ function daysInMonth(year, month) {
 }
 
 /**
- * The three rules. Each returns how many messages it queued, and each is safe to
+ * The four rules. Each returns how many messages it queued, and each is safe to
  * run again: the dedupe key stops the same message being written twice.
  */
 export async function runNotificationRules(db, { now = new Date() } = {}) {
   const today = todayInCairo();
-  const results = { approvalWaiting: 0, missingPunch: 0, monthEnd: 0 };
+  const results = { approvalWaiting: 0, missingPunch: 0, monthEnd: 0, expectedHolidays: 0 };
 
   // 1. An approval waiting on someone. Whoever must sign was told when it reached
   // him; this tells the ones it reached since, because a manager went on leave or
   // came back, or a seat changed hands.
   results.approvalWaiting = tellWaitingSigners(db);
 
-  // 2. A punch missing from yesterday: in without out, or the other way round.
+  // 2. A punch missing from yesterday: in without out, or the other way round. Asked
+  // about an hour after his shift ended, so nobody is told while he is still leaving.
   const yesterday = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date(now.getTime() - 86400000));
-  const gaps = all(
-    db,
-    `SELECT ar.id, ar.employee_id, ar.work_date, ar.check_in_at, ar.check_out_at, u.id AS user_id
-     FROM attendance_records ar
-     LEFT JOIN users u ON u.employee_id = ar.employee_id
-     WHERE ar.work_date = ? AND COALESCE(ar.is_cancelled, 0) = 0
-       AND ((ar.check_in_at IS NOT NULL AND ar.check_out_at IS NULL)
-         OR (ar.check_in_at IS NULL AND ar.check_out_at IS NOT NULL))`,
-    [yesterday],
-  );
+  const gaps = openDays(db, { from: yesterday, to: yesterday, now: new Date(now.getTime() - 3600000) });
+  const closed = closedDays(db, yesterday, yesterday);
   for (const gap of gaps) {
-    if (!gap.user_id) continue;
+    const account = get(db, 'SELECT u.id, e.religion FROM users u JOIN employees e ON e.id = u.employee_id WHERE u.employee_id = ? AND u.is_active = 1', [gap.employeeId]);
+    if (!account) continue;
+    // A holiday left open is still paid as one he did not work: it is his work on it that waits.
+    const holiday = closed(account.religion, gap.date);
     const queued = queueNotification(db, {
       kind: 'missing_punch',
-      titleAr: gap.check_in_at ? 'ناقص انصراف أمس' : 'ناقص حضور أمس',
-      titleEn: 'Missing punch yesterday',
-      bodyAr: `يوم ${gap.work_date}: ${gap.check_in_at ? 'فيه حضور من غير انصراف' : 'فيه انصراف من غير حضور'}. اطلب تصحيح من المدير.`,
+      titleAr: gap.missing === 'out' ? 'ناقص انصراف أمس' : 'ناقص حضور أمس',
+      titleEn: gap.missing === 'out' ? 'Yesterday has no check-out' : 'Yesterday has no check-in',
+      bodyAr: `يوم ${gap.date}: ${gap.missing === 'out' ? 'فيه حضور من غير انصراف' : 'فيه انصراف من غير حضور'}. ${holiday ? 'شغلك في العطلة دي' : 'اليوم ده'} مش محسوب في مرتبك لحد ما يكتمل. كلّم الموارد البشرية تكتب الوقت الناقص.`,
+      bodyEn: `${gap.date}: ${gap.missing === 'out' ? 'a check-in with no check-out' : 'a check-out with no check-in'}. ${holiday ? 'Your work on that holiday' : 'The day'} is not paid until it is completed. Ask HR to write the missing time.`,
       link: '#/attendance/me',
-      userId: gap.user_id,
+      userId: account.id,
       channel: 'in_app',
-      dedupeKey: `missing:${gap.id}:${today}`,
+      dedupeKey: `missing:${gap.recordId}:${today}`,
     });
     if (!queued.skipped) results.missingPunch += 1;
   }
@@ -182,6 +182,9 @@ export async function runNotificationRules(db, { now = new Date() } = {}) {
       if (!queued.skipped) results.monthEnd += 1;
     }
   }
+
+  // 4. An expected holiday is two weeks away and nobody confirmed its date.
+  results.expectedHolidays = remindExpectedHolidays(db, toDateString(now));
 
   return results;
 }

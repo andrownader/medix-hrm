@@ -27,11 +27,16 @@ import { renderMyPayslips } from './views/payslips.js';
 import { renderAccounts } from './views/accounts.js';
 import { renderAnnouncements } from './views/announcements.js';
 import { renderLoans } from './views/loans.js';
+import { renderLoan } from './views/loan-page.js';
 import { renderMissingPunches } from './views/missing-punches.js';
 import { renderProfile } from './views/profile.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderPayRules } from './views/pay-rules.js';
 import { renderLeaveRules } from './views/leave-rules.js';
+import { renderFellowship } from './views/fellowship.js';
+import { renderBonuses } from './views/bonuses.js';
+import { renderHolidays } from './views/holidays.js';
+import { renderCashSheet } from './views/cash-sheet.js';
 import { renderAudit } from './views/audit.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
@@ -72,6 +77,10 @@ const ROUTES = [
   { pattern: /^#\/approval-chains$/, view: renderApprovalChains, title: 'nav.approvalChains' },
   { pattern: /^#\/shifts$/, view: renderShifts, title: 'shifts.title' },
   { pattern: /^#\/departments/, view: renderDepartments, title: 'nav.departments' },
+  { pattern: /^#\/fellowship$/, view: renderFellowship, title: 'fund.title' },
+  { pattern: /^#\/bonuses$/, view: renderBonuses, title: 'bonus.title', perm: 'bonuses.manage' },
+  { pattern: /^#\/holidays$/, view: renderHolidays, title: 'cal.title' },
+  { pattern: /^#\/payroll\/cash(?:\/(\d{4})-(\d{2}))?$/, view: renderCashSheet, title: 'cash.title', perm: 'payroll.view' },
   { pattern: /^#\/payroll\/readiness$/, view: renderPayrollReadiness, title: 'nav.payrollReadiness' },
   { pattern: /^#\/payroll\/(\d+)$/, view: renderPayrollRun, title: 'nav.payroll' },
   { pattern: /^#\/deductions$/, view: renderDeductions, title: 'nav.deductions' },
@@ -81,7 +90,8 @@ const ROUTES = [
   { pattern: /^#\/payslips$/, view: renderPayslipSearch, title: 'nav.payslips' },
   { pattern: /^#\/my-payslips$/, view: renderMyPayslips, title: 'nav.myPayslips' },
   { pattern: /^#\/loans$/, view: renderLoans, title: 'nav.loans' },
-  { pattern: /^#\/attendance\/missing$/, view: renderMissingPunches, title: 'att.missingTitle' },
+  { pattern: /^#\/loans\/(\d+)$/, view: renderLoan, title: 'loan.page' },
+  { pattern: /^#\/attendance\/missing(?:\/(\d{4}-\d{2}))?$/, view: renderMissingPunches, title: 'att.missingTitle' },
   { pattern: /^#\/profile$/, view: renderProfile, title: 'nav.profile', requiresEmployee: true },
   { pattern: /^#\/notifications$/, view: renderNotifications, title: 'nav.notifications' },
   { pattern: /^#\/audit$/, view: renderAudit, title: 'audit.title', perm: 'audit.view' },
@@ -106,6 +116,7 @@ const SECTIONS = [
       { route: '#/leaves', label: 'nav.leaves', perm: 'leaves.view_self' },
       { route: '#/permits', label: 'nav.permits', perm: 'permissions.request' },
       { route: '#/loans', label: 'nav.loans', perm: 'loans.view_self' },
+      { route: '#/fellowship', label: 'fund.nav', perm: 'fellowship.request' },
       { route: '#/deductions', label: 'nav.deductions', when: () => handlesDeductions() && !can('payroll.view') },
     ],
   },
@@ -128,6 +139,7 @@ const SECTIONS = [
       { route: '#/departments', label: 'nav.departments', perm: ['org.manage', 'positions.manage'] },
       { route: '#/shifts', label: 'shifts.title', perm: 'shifts.manage', page: 'departments' },
       { route: '#/leave-rules', label: 'leaveRules.nav', perm: 'leave_days.manage' },
+      { route: '#/holidays', label: 'cal.nav', perm: ['holidays.manage', 'leaves.view_self'] },
       { route: '#/announcements', label: 'ann.nav', perm: 'employees.manage' },
       { route: '#/employees/import', label: 'imp.title', perm: 'employees.manage' },
     ],
@@ -141,9 +153,11 @@ const SECTIONS = [
     items: [
       { route: '#/payroll/readiness', label: 'nav.payrollReadiness', perm: 'payroll.view' },
       { route: '#/bulk-incentives', label: 'bin.nav', perm: 'payroll.manage' },
+      { route: '#/bonuses', label: 'bonus.nav', perm: 'bonuses.manage' },
       { route: '#/advances', label: 'adv.nav', perm: 'payroll.manage' },
       { route: '#/deductions', label: 'nav.deductions', when: () => handlesDeductions() && can('payroll.view') },
       { route: '#/payroll', label: 'nav.payrollRuns', perm: 'payroll.view' },
+      { route: '#/payroll/cash', label: 'cash.nav', perm: 'payroll.view' },
       { route: '#/payslips', label: 'nav.payslips', perm: 'payroll.view' },
       { route: '#/pay-rules', label: 'payRules.nav', perm: 'rules.manage' },
     ],
@@ -172,6 +186,9 @@ const MY_PAGES = [
   { route: '#/notifications', label: 'nav.notifications' },
 ];
 
+/** Staff with no office and nobody under them. A representative is one, without attendance or leave. */
+const isStaff = () => ['employee', 'representative'].includes(state.user.role);
+
 /** For an employee his own pages are the whole site, so they are the menu. */
 const EMPLOYEE_SECTIONS = [
   SECTIONS[0],
@@ -185,6 +202,8 @@ const EMPLOYEE_SECTIONS = [
       { route: '#/leaves', label: 'nav.leaves', perm: 'leaves.view_self' },
       { route: '#/permits', label: 'nav.permits', perm: 'permissions.request' },
       { route: '#/loans', label: 'nav.loans', perm: 'loans.view_self' },
+      { route: '#/fellowship', label: 'fund.nav', perm: 'fellowship.request' },
+      { route: '#/holidays', label: 'cal.nav', perm: 'leaves.view_self' },
       // A colleague's leave can wait on him as the substitute.
       { route: '#/approvals', label: 'nav.approvals', badge: 'approvals', when: () => state.approvalsCount > 0 },
     ],
@@ -227,6 +246,9 @@ const ROUTE_PAGES = [
   ['#/settings', 'settings'],
   ['#/pay-rules', 'pay-rules'],
   ['#/leave-rules', 'leave-rules'],
+  ['#/fellowship', 'fellowship'],
+  ['#/bonuses', 'bonuses'],
+  ['#/holidays', 'holidays'],
 ];
 
 /** The page a screen belongs to, or null for a screen that is always open. */
@@ -258,8 +280,8 @@ export function can(permission) {
 }
 
 function handlesDeductions() {
-  // Whoever asks for one, whoever decides it, and HR, who reads the list without the money.
-  return can(['deductions.request', 'employees.manage']) || Boolean(state.user?.decidesDeductions);
+  // Whoever asks for one, finance, who makes its own, whoever decides it, and HR, who reads the list without the money.
+  return can(['deductions.request', 'deductions.any', 'employees.manage']) || Boolean(state.user?.decidesDeductions);
 }
 
 /** The employee search answers only people who may open the employee list. */
@@ -278,7 +300,7 @@ function isOpen(item) {
 
 /** The places this account has, each with only the pages it may open. */
 function mySections() {
-  const own = state.user.role === 'employee';
+  const own = isStaff();
   const base = own ? EMPLOYEE_SECTIONS : SECTIONS;
   const taken = new Set(base.flatMap((section) => section.items.map((item) => item.route)));
   // An employee who was given an extra page finds it under its own place.
@@ -452,7 +474,7 @@ function buildShell() {
     themeButton(),
     bellButton(),
     // An employee's bottom bar is full, so his name opens the rest.
-    state.user.role === 'employee'
+    isStaff()
       ? h(
           'button',
           { class: 'icon-btn phone-only', type: 'button', 'aria-label': t('nav.account'), onclick: () => toggleSidebar() },
@@ -524,7 +546,7 @@ function userChip() {
       title: t('nav.account'),
       onclick: () => {
         // His attendance and pay are already on an employee's menu.
-        const mine = state.user.role === 'employee' ? MY_PAGES.slice(2) : MY_PAGES;
+        const mine = isStaff() ? MY_PAGES.slice(2) : MY_PAGES;
         const first = mine.find(isOpen);
         closeDrawer();
         if (first) navigate(first.route);
@@ -801,7 +823,7 @@ function buildNav() {
   document.getElementById('user-chip')?.classList.toggle('active', open?.key === 'me');
 
   // The phone shows four places. Whoever has more finds them behind the last key.
-  const fits = sections.length <= 4 && state.user.role === 'employee';
+  const fits = sections.length <= 4 && isStaff();
   const shown = sections.slice(0, 4);
   clear(bottomEl).append(...shown.map((section) => entry('bottom-item', section)));
   if (!fits) {
@@ -886,7 +908,8 @@ async function renderRoute() {
           'div',
           { class: 'card card-pad' },
           h('h3', {}, t('acc.deniedTitle')),
-          h('p', { class: 'muted' }, t('acc.deniedBody')),
+          // Opening it for him would not help: a representative has none of the three.
+          h('p', { class: 'muted' }, t(state.user.role === 'representative' && ['attendance-me', 'leaves', 'permits'].includes(pageKey) ? 'repHome.closed' : 'acc.deniedBody')),
         ),
       ),
     );

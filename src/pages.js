@@ -79,6 +79,24 @@ export const PAGES = [
     api: ['/api/loans'],
   },
   {
+    key: 'fellowship',
+    group: 'nav.people',
+    labelAr: 'صندوق الزمالة',
+    labelEn: 'Fellowship fund',
+    perm: 'fellowship.request',
+    api: ['/api/fellowship'],
+  },
+  {
+    key: 'holidays',
+    group: 'nav.people',
+    labelAr: 'تقويم العطلات الرسمية',
+    labelEn: 'Official holidays',
+    // Everybody who takes leave reads it; changing it is `holidays.manage`.
+    perm: ['holidays.manage', 'leaves.view_self'],
+    api: [],
+    writeOnly: ['/api/holidays'],
+  },
+  {
     key: 'reports',
     group: 'nav.administration',
     labelAr: 'التقارير',
@@ -93,7 +111,7 @@ export const PAGES = [
     labelEn: 'Departments, branches and shifts',
     // HR runs the departments; the owner says who manages each of them.
     perm: ['org.manage', 'positions.manage'],
-    api: ['/api/departments', '/api/branches', '/api/shifts', '/api/holidays'],
+    api: ['/api/departments', '/api/branches', '/api/shifts'],
   },
   {
     key: 'payroll',
@@ -122,6 +140,14 @@ export const PAGES = [
     api: ['/api/payroll/incentives/bulk'],
   },
   {
+    key: 'bonuses',
+    group: 'nav.administration',
+    labelAr: 'المكافآت والمعايدات',
+    labelEn: 'Bonuses and holiday gifts',
+    perm: 'bonuses.manage',
+    api: ['/api/bonuses'],
+  },
+  {
     key: 'advances',
     group: 'nav.administration',
     labelAr: 'الدفعة المقدمة',
@@ -135,7 +161,7 @@ export const PAGES = [
     labelAr: 'الخصومات والجزاءات',
     labelEn: 'Deductions and penalties',
     // HR reads the list too, without the money: the endpoint leaves it out.
-    perm: ['deductions.request', 'payroll.view', 'employees.manage'],
+    perm: ['deductions.request', 'deductions.any', 'payroll.view', 'employees.manage'],
     api: ['/api/deductions', '/api/penalties'],
   },
   {
@@ -219,7 +245,9 @@ export const PAGE_KEYS = PAGES.map((page) => page.key);
  * permissions reveal.
  */
 export const ROLE_PAGE_PRESETS = {
-  employee: ['attendance-me', 'leaves', 'permits', 'loans', 'my-payslips'],
+  employee: ['attendance-me', 'leaves', 'permits', 'loans', 'fellowship', 'holidays', 'my-payslips'],
+  // No attendance, no leave, no permits: his loans and his pay.
+  representative: ['loans', 'fellowship', 'my-payslips'],
 };
 
 /** The pages a new account of this role starts with. */

@@ -151,7 +151,8 @@ try {
   check('its chain is its own', (await lab.road(loan)) === 'owner>finance_manager>accountant', loan);
   for (const key of ['hr', 'ma', 'admin', 'c2']) {
     const listed = (await lab.as(key, 'GET', '/api/approvals')).items.some((item) => item.id === loan);
-    check(`${key} does not see it in the list nor by its number`, !listed && (await lab.as(key, 'GET', `/api/approvals/${loan}`)).status === 403 && (await lab.as(key, 'GET', `/api/approvals/${loan}/steps`)).status === 403);
+    // It answers like a number that was never used, so nobody learns that there is a loan.
+    check(`${key} does not see it in the list nor by its number`, !listed && (await lab.as(key, 'GET', `/api/approvals/${loan}`)).status === 404 && (await lab.as(key, 'GET', `/api/approvals/${loan}/steps`)).status === 404);
   }
   for (const key of ['owner', 'fin', 'acc', 'sys', 'c1']) check(`${key} does`, (await lab.as(key, 'GET', `/api/approvals/${loan}`)).status === 200);
 } finally {

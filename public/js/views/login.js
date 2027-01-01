@@ -254,7 +254,7 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
     } catch (error) {
       // One message whatever was wrong with the details, so the page never tells
       // a stranger which names and codes exist. 400 is an empty box.
-      errorKey = /^Too many/.test(error.message)
+      errorKey = error.code === 'too_many_attempts'
         ? 'login.locked'
         : { 400: 'err.required', 401: 'err.unauthorized' }[error.status] || null;
       errorBox.hidden = false;

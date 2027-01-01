@@ -346,9 +346,10 @@ try {
   writeDb
     .prepare(
       `INSERT INTO qr_tokens (company_id, branch_id, kiosk_device_id, token_hash, expires_at)
-       VALUES (1, 1, ?, 'expired-token-hash', datetime('now', '-1 hour'))`,
+       VALUES (1, 1, ?, 'expired-token-hash', ?)`,
     )
-    .run(device.body?.device?.id);
+    // An hour ago on the clock the server runs on, which a test may have moved.
+    .run(device.body?.device?.id, new Date(Date.now() - 3600000).toISOString().slice(0, 19).replace('T', ' '));
   writeDb.close();
   const revoked = await owner.post(`/api/kiosk/devices/${device.body?.device?.id}/revoke`, {});
   const readDb = new DatabaseSync(DB_FILE, { readOnly: true });

@@ -6,7 +6,7 @@
  */
 import { check, finish } from './helpers/app.js';
 import { PdfDocument } from '../src/pdf/document.js';
-import { buildReportPdf, columnWidths, rowLines } from '../src/report-pdf.js';
+import { buildReportPdf, fitTable, rowLines } from '../src/report-pdf.js';
 
 const keys = ['date', 'employeeCode', 'employee', 'department', 'shift', 'branch', 'checkIn', 'checkOut', 'workedHours', 'lateMinutes', 'earlyMinutes', 'overtime', 'status'];
 const columns = keys.map((key) => ({ key, labelAr: key, labelEn: key, type: /Hours|Minutes|overtime/.test(key) ? 'number' : 'text' }));
@@ -26,12 +26,16 @@ const row = {
   status: 'present',
 };
 
-const page = new PdfDocument({ width: 841.89, height: 595.28 }).addPage();
-const cells = rowLines(page, row, columns, columnWidths(columns, 770));
+const { font: letters } = new PdfDocument({ width: 841.89, height: 595.28 });
+const texts = keys.map((key) => String(row[`${key}Ar`] ?? row[key]));
+const fit = fitTable(letters, columns, [texts], 770);
+const cells = rowLines(letters, texts, fit);
 for (const [key, name] of [['employeeAr', 'employee'], ['departmentAr', 'department'], ['shiftAr', 'shift'], ['branchAr', 'branch']]) {
   const lines = cells[keys.indexOf(name)];
   check(`the whole ${name} is on the page`, lines.join(' ') === row[key], lines);
 }
+check('the columns fill the page and no more', Math.abs(fit.widths.reduce((sum, width) => sum + width, 0) - 770) < 0.01, fit.widths);
+check('no line is wider than its column', cells.every((lines, index) => lines.every((line) => letters.measure(line, fit.size) <= fit.widths[index] - fit.pad + 0.01)));
 check('a code and a time stay on one line', ['employeeCode', 'checkIn', 'checkOut'].every((key) => cells[keys.indexOf(key)].length === 1));
 
 // A number has no direction of its own: a line that opens with one and goes on in

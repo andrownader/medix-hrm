@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, select, statusBadge, toast, field, input, tabbed } from '../ui.js';
+import { daysText } from '../leave-days.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -254,104 +255,47 @@ export async function renderSettings(ctx) {
   });
 
 
-  // The public holiday calendar. A holiday is a closed day: it is never an
-  // absence and never costs a shift, so the owner keeps this list himself.
   const holidaysCard = card({
-    title: t('set.holidays', 'الأعياد الرسمية'),
-    sub: t('set.holidaysSub', 'اليوم اللي هنا مش بيتحسب غياب ولا بيتخصم منه شفت — للموظفين اللي العيد بتاعهم. الأعياد الدينية بتتحدد بالرؤية، ضيفها بنفسك وحدد لمين.'),
-    body: [
-      h('div', { class: 'grid', style: { gap: '10px' } }, h('div', { class: 'hint' }, t('common.loading'))),
-    ],
+    title: t('cal.title'),
+    sub: t('cal.settingsHint'),
+    body: h('a', { class: 'btn ghost sm', href: '#/holidays' }, t('cal.open')),
   });
 
-  async function paintHolidays() {
-    const box = holidaysCard.querySelector('.grid');
-    const data = await api.holidays().catch(() => ({ items: [] }));
-    const scopeSelect = (item) =>
-      select({
-        options: [
-          { value: 'all', label: t('set.scopeAll', 'للكل') },
-          { value: 'muslim', label: t('set.scopeMuslim', 'للمسلمين') },
-          { value: 'christian', label: t('set.scopeChristian', 'للمسيحيين') },
-        ],
-        value: item.scope || 'all',
-        onChange: async (value) => {
-          try {
-            await api.updateHoliday(item.id, { scope: value });
-            toast(t('set.holidayScopeChanged', 'نطاق العيد اتغير'), 'success');
-            await paintHolidays();
-          } catch (error) {
-            toast(error.message, 'error', 5000);
-            await paintHolidays();
-          }
-        },
-      });
-    const rows = data.items.map((item) =>
-      h(
-        'div',
-        { class: 'bar-row', style: { alignItems: 'center' } },
-        h('span', { class: 'bar-label' }, `${i18n.fmtDate(item.date)} · ${i18n.pick({ nameAr: item.nameAr, nameEn: item.nameEn }, 'name')}`),
-        // The scope and the delete share one cell: the row is a two-column grid,
-        // and a third child would drop the button onto a line of its own.
-        h(
-          'div',
-          { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-          scopeSelect(item),
-          h(
-            'button',
-            {
-              class: 'btn ghost sm',
-              onclick: async () => {
-                await api.deleteHoliday(item.id);
-                toast(t('set.holidayDeleted', 'العيد اتشال'), 'success');
-                await paintHolidays();
-              },
-            },
-            t('common.delete', 'حذف'),
-          ),
-        ),
+  // Photos that come with a request: how long they stay, and what they weigh now.
+  const photosBox = h('div', {}, h('div', { class: 'hint' }, t('common.loading')));
+  const photosCard = card({ title: t('photoSet.title'), sub: t('photoSet.sub'), body: photosBox });
+  function sizeText(bytes) {
+    const mb = bytes / 1024 / 1024;
+    return h('bdi', {}, mb < 1 ? `${i18n.fmtNumber(Math.ceil(bytes / 1024))} KB` : `${i18n.fmtNumber(mb, mb < 10 ? 1 : 0)} MB`);
+  }
+  function paintPhotos(now) {
+    // Each size is a piece of its own, so its Latin unit does not shuffle an Arabic line.
+    const used = t(now.count ? 'photoSet.now' : 'photoSet.none')
+      .replace('{n}', i18n.fmtNumber(now.count))
+      .split(/(\{size\}|\{max\})/)
+      .map((part) => (part === '{size}' ? sizeText(now.bytes) : part === '{max}' ? sizeText(now.maxBytes) : part));
+    photosBox.replaceChildren(
+      field(
+        t('photoSet.keep'),
+        select({
+          value: now.keepDays,
+          options: now.choices.map((days) => ({ value: days, label: daysText(days) })),
+          onChange: async (days) => {
+            try {
+              paintPhotos(await api.patch('/api/photos', { keep_days: Number(days) }));
+              toast(t('common.saved'), 'success', 1800);
+            } catch (error) {
+              toast(error.message, 'error', 5000);
+              paintPhotos(now);
+            }
+          },
+        }),
+        t('photoSet.self'),
       ),
-    );
-    const dateInput = input({ type: 'date' });
-    const nameInput = input({ placeholder: t('set.holidayName', 'اسم العيد') });
-    const scopeInput = select({
-      options: [
-        { value: 'all', label: t('set.scopeAll', 'للكل') },
-        { value: 'muslim', label: t('set.scopeMuslim', 'للمسلمين') },
-        { value: 'christian', label: t('set.scopeChristian', 'للمسيحيين') },
-      ],
-      value: 'all',
-    });
-    const add = h(
-      'button',
-      {
-        class: 'btn primary sm',
-        onclick: async () => {
-          try {
-            await api.createHoliday({
-              date: dateInput.value,
-              name_ar: nameInput.value,
-              name_en: nameInput.value,
-              scope: scopeInput.value,
-            });
-            dateInput.value = '';
-            nameInput.value = '';
-            toast(t('set.holidayAdded', 'العيد اتضاف'), 'success');
-            await paintHolidays();
-          } catch (error) {
-            toast(error.message, 'error', 5000);
-          }
-        },
-      },
-      t('common.add', 'إضافة'),
-    );
-    while (box.firstChild) box.firstChild.remove();
-    box.append(
-      ...(rows.length ? rows : [h('div', { class: 'hint' }, t('set.noHolidays', 'مفيش أعياد مسجلة'))]),
-      h('div', { class: 'toolbar', style: { marginBlockStart: '8px' } }, dateInput, nameInput, scopeInput, add),
+      h('div', { class: 'hint' }, used),
     );
   }
-
+  api.get('/api/photos').then(paintPhotos, (error) => photosBox.replaceChildren(h('div', { class: 'error-text' }, error.message)));
 
   // The penalty catalogue: named penalties with a ceiling, chosen rather than typed.
   const penaltiesCard = card({
@@ -588,7 +532,6 @@ export async function renderSettings(ctx) {
 
 
   paintKiosk();
-  paintHolidays();
   paintPenalties();
   paintNotify();
 
@@ -738,7 +681,7 @@ export async function renderSettings(ctx) {
       key: 'settings',
       tabs: [
         { id: 'attendance', label: t('nav.attendanceShort'), body: [attendanceCard, branchCard, shiftsCard, kioskCard] },
-        { id: 'leave', label: t('set.tab.leave'), body: [leaveCard, entitlementCard, holidaysCard] },
+        { id: 'leave', label: t('set.tab.leave'), body: [leaveCard, entitlementCard, holidaysCard, photosCard] },
         { id: 'pay', label: t('nav.pay'), body: [insuranceCard, penaltiesCard] },
         { id: 'approvals', label: t('set.tab.approvals'), body: [chainCard, notifyCard] },
       ],

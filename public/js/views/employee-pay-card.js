@@ -3,7 +3,7 @@ import i18n from '../i18n.js';
 import { h, card, field, icon, input, select, toast } from '../ui.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
-const BASES = ['per_shift', 'monthly', 'hourly'];
+const BASES = ['per_shift', 'monthly', 'hourly', 'percent'];
 
 /** «شفت A · 07:00–15:00»: each piece on its own, or the letter and the hours swap places in Arabic. */
 export function shiftWithHours(shift) {
@@ -19,7 +19,11 @@ export function payCard(ctx, { employee, parts, waiting }) {
   const canEdit = parts.editPay;
   const works = new Set((employee.shifts || []).map((shift) => Number(shift.id)));
   const prices = (employee.shiftRates || []).filter((row) => (works.size ? works.has(Number(row.shiftId)) : Number(row.shiftId) === Number(employee.shiftId)));
-  let basis = employee.payBasis || 'per_shift';
+  // A representative has no attendance, so neither a shift nor an hour can pay him.
+  const outside = employee.position?.role === 'representative';
+  const bases = outside ? ['percent', 'monthly'] : BASES;
+  let basis = employee.payByPercent ? 'percent' : employee.payBasis || 'per_shift';
+  if (!bases.includes(basis)) basis = 'percent';
 
   const amount = (value, extra = {}) => input({ type: 'number', min: 0, step: '0.01', inputmode: 'decimal', value: value ?? '', disabled: !canEdit, ...extra });
   // Kept beside the price: the department a shift is worked in, for the few who work
@@ -36,6 +40,8 @@ export function payCard(ctx, { employee, parts, waiting }) {
   }));
   const monthly = amount(employee.monthlySalary);
   const hourly = amount(employee.hourlyRate);
+  const fixed = amount(employee.monthlySalary);
+  const percent = amount(employee.workPercent, { max: 100 });
   const method = select({
     disabled: !canEdit,
     options: ['bank', 'manual'].map((value) => ({ value, label: t(`emp.payMethod.${value}`) })),
@@ -48,7 +54,7 @@ export function payCard(ctx, { employee, parts, waiting }) {
   const chips = h(
     'div',
     { class: 'type-chips', role: 'radiogroup', 'aria-label': t('pay.basis') },
-    BASES.map((key) =>
+    bases.map((key) =>
       h(
         'label',
         { class: 'type-chip' },
@@ -71,6 +77,12 @@ export function payCard(ctx, { employee, parts, waiting }) {
       : h('div', { class: 'hint' }, t('payPart.noShift')),
     monthly: field(t('emp.monthlySalary'), monthly, t('emp.monthlySalaryHint')),
     hourly: field(t('emp.hourlyRate'), hourly, t('emp.hourlyRateHint')),
+    percent: h(
+      'div',
+      { class: 'grid cols-2', style: { gap: '12px' } },
+      field(t('pay.percentPart'), percent, t('pay.percentPartHint')),
+      field(t('pay.fixedPart'), fixed, t('pay.fixedPartHint')),
+    ),
   };
   const bankFields = h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(t('emp.bankName'), bankName), field(t('emp.bankAccount'), account));
   function paint() {
@@ -83,15 +95,25 @@ export function payCard(ctx, { employee, parts, waiting }) {
   const save = h('button', { class: 'btn primary', type: 'button' }, t('payPart.save'));
   save.onclick = async () => {
     const number = (control) => (control.value === '' ? null : Number(control.value));
-    const missing = basis === 'per_shift' ? priceInputs.some(({ control }) => !(Number(control.value) > 0)) : !(Number((basis === 'monthly' ? monthly : hourly).value) > 0);
-    if (missing) {
-      toast(basis === 'per_shift' ? t('payPart.needEach') : t('payPart.needAmount'), 'error', 5000);
+    const problem = {
+      per_shift: () => (priceInputs.some(({ control }) => !(Number(control.value) > 0)) ? 'payPart.needEach' : null),
+      monthly: () => (Number(monthly.value) > 0 ? null : 'payPart.needAmount'),
+      hourly: () => (Number(hourly.value) > 0 ? null : 'payPart.needAmount'),
+      percent: () =>
+        percent.value !== '' && !(Number(percent.value) > 0 && Number(percent.value) <= 100)
+          ? 'pay.badPercent'
+          : Number(percent.value) > 0 || Number(fixed.value) > 0 ? null : 'pay.needFixedOrPercent',
+    }[basis]();
+    if (problem) {
+      toast(t(problem), 'error', 5000);
       return;
     }
     save.disabled = true;
     try {
       const result = await api.updateEmployee(employee.id, {
-        pay_basis: basis,
+        pay_basis: basis === 'percent' ? 'monthly' : basis,
+        pay_by_percent: basis === 'percent',
+        ...(basis === 'percent' ? { monthly_salary: number(fixed), work_percent: number(percent) } : {}),
         ...(basis === 'per_shift' ? { shift_rates: Object.fromEntries(priceInputs.map(({ row, control }) => [row.shiftId, number(control)])) } : {}),
         ...(basis === 'per_shift' && priceInputs.length > 1
           ? { shift_departments: Object.fromEntries(priceInputs.map(({ row, department }) => [row.shiftId, department.value ? Number(department.value) : null])) }

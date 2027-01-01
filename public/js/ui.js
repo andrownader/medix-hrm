@@ -1,4 +1,5 @@
 import i18n from './i18n.js';
+import { listsUnderFields } from './select-list.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -850,6 +851,9 @@ export function input({ type = 'text', value = '', placeholder = '', name, requi
 export function textarea({ value = '', placeholder = '', name, rows = 3 }) {
   return h('textarea', { class: 'textarea', name, placeholder, rows }, value);
 }
+
+// On a computer the list that opens under every <select> is our own: see select-list.js.
+listsUnderFields();
 
 export function select({ options, value, name, onChange, disabled, ...rest }) {
   const el = h(
