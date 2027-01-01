@@ -154,12 +154,16 @@ async function main() {
 
     // The demo data has no accountant login, so the test makes one: the accounts
     // side is a real role, not a stand-in.
+    const taken = (users.body.items || []).map((item) => Number(item.employeeId));
+    const free = (await owner.get('/api/employees?pageSize=200')).body.items.find((item) => !taken.includes(Number(item.id)));
+    const accountantPassword = 'Accounts@12345';
     const created = await owner.post('/api/users', {
       username: 'accounts.test',
       role: 'accountant',
+      employee_id: free?.id,
+      password: accountantPassword,
     });
-    const accountantPassword = created.body?.password;
-    check('an accountant account is created for the matrix', Boolean(accountantPassword), created.body?.user?.role);
+    check('an accountant account is created for the matrix', created.status === 200, created.body);
 
     const actors = [
       ['الموظف نفسه', 'employee@smarthrm.local', 'Employee@12345'],
@@ -199,19 +203,15 @@ async function main() {
     check('the employee opens his own record', self.record === 200, self);
     check('and the file he gets is the file that was uploaded', self.download === 200 && self.identical, self);
 
-    // Today the accounts role cannot open an employee record at all, so the
-    // document behind it is closed to it as well. That is the behaviour found,
-    // not a rule this test introduced.
+    // The accounts side opens the card for a name and a phone, never for papers.
     const accountant = rows.find((row) => row.actor === 'الحسابات');
     check(
-      'the accounts side cannot open the record, so the document is closed too',
-      accountant.record === 403 && accountant.download === 403,
+      'the accounts side opens the record and none of its documents',
+      accountant.record === 200 && accountant.download === 403,
       accountant,
     );
 
-    // The owner's rule on the two personal kinds: national ID scans and medical
-    // reports are for HR, the owner and the employee himself; contracts and the
-    // rest stay as they were.
+    // Papers are for HR, the owner, the system manager and the employee himself.
     const restrictedDummy = Buffer.from('%PDF-1.4\n% restricted dummy\n%%EOF\n', 'utf8');
     const uploadOf = async (docType, title) => {
       const created = await owner.post(`/api/employees/${subject.id}/documents`, {
@@ -262,8 +262,8 @@ async function main() {
     const lineOf = (who) => matrix.find((item) => item.who === who);
     check('the employee opens his own contract, ID and medical report', Object.entries(lineOf('الموظف نفسه')).slice(1).every(([, status]) => status === 200), lineOf('الموظف نفسه'));
     check(
-      'his manager opens the contract but is refused the ID and the medical report',
-      lineOf('مدير قسمه').contract === 200 && lineOf('مدير قسمه').national_id === 403 && lineOf('مدير قسمه').medical === 403,
+      'his manager opens none of his papers: a contract says the pay',
+      lineOf('مدير قسمه').contract === 403 && lineOf('مدير قسمه').national_id === 403 && lineOf('مدير قسمه').medical === 403,
       lineOf('مدير قسمه'),
     );
     check(
@@ -280,8 +280,8 @@ async function main() {
     const managerRecord = await managerClient.get(`/api/employees/${subject.id}`);
     const managerTypes = (managerRecord.body?.documents || []).map((doc) => doc.docType);
     check(
-      'the manager does not even see the two restricted rows on the record',
-      !managerTypes.includes('national_id') && !managerTypes.includes('medical') && managerTypes.includes('contract'),
+      'the manager does not even see a row for them on the record',
+      managerTypes.length === 0,
       managerTypes,
     );
     const hrRecord = await hrClient.get(`/api/employees/${subject.id}`);

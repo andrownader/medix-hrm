@@ -191,13 +191,11 @@ export function renderPinChange({ user, onSuccess, onCancel }) {
 let setupStatusCache = null;
 
 export function renderLogin({ onSuccess, prefill, status } = {}) {
-  const codeInput = input({ name: 'employee_code', placeholder: 'EMP-0000', autocomplete: 'username' });
-  const pinInput = input({ type: 'password', name: 'pin', placeholder: '••••••••', autocomplete: 'current-password' });
-  const emailInput = input({ type: 'text', name: 'email', placeholder: '', autocomplete: 'username' });
-  const passwordInput = input({ type: 'password', name: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
+  // One form for every role: a code or a username, with a password or a PIN.
+  const nameInput = input({ name: 'employee_code', autocomplete: 'username' });
+  const secretInput = input({ type: 'password', name: 'pin', placeholder: '••••••••', autocomplete: 'current-password' });
   // Switching language rebuilds the page, so whatever was typed (and any error
   // already showing) comes back with it instead of being wiped.
-  let mode = prefill?.mode === 'email' ? 'email' : 'code';
   let errorKey = prefill?.error || null;
   let pickedTheme = prefill?.theme || null;
   if (status) setupStatusCache = status;
@@ -209,10 +207,8 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       : setupCompany.name_en || setupCompany.name_ar;
   const isDemo = Boolean(setupInfo.demoInstall || setupInfo.demoEnabled);
   if (prefill) {
-    if (prefill.code) codeInput.value = prefill.code;
-    if (prefill.pin) pinInput.value = prefill.pin;
-    if (prefill.email) emailInput.value = prefill.email;
-    if (prefill.password) passwordInput.value = prefill.password;
+    if (prefill.name) nameInput.value = prefill.name;
+    if (prefill.secret) secretInput.value = prefill.secret;
   }
   // Demo chips and the demo footer belong on a demo install only. On a real one
   // they advertise accounts that do not exist. Everything here is known before
@@ -230,125 +226,94 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       : '',
     h('span', { class: 'login-brand-company-name' }, companyName || ''),
   );
-  const card = h('div', { class: 'login-card' });
 
-  // One form is built per paint, with its own submit button, error box and
-  // links. Building both forms and picking one left the shared nodes attached to
-  // the form that was thrown away, so the employee form had no submit button.
-  function buildForm() {
-    const errorBox = h('div', { class: 'error-text', hidden: true });
-    if (errorKey) {
+  const errorBox = h('div', { class: 'error-text', hidden: !errorKey }, errorKey ? t(errorKey) : '');
+  const submit = h('button', { class: 'btn primary block lg', type: 'submit' }, t('login.submit'));
+  const forgotHint = h('div', { class: 'login-forgot-hint', hidden: true }, t('login.forgotHint'));
+  const forgotLink = h(
+    'button',
+    {
+      class: 'login-forgot',
+      type: 'button',
+      onclick: () => {
+        forgotHint.hidden = !forgotHint.hidden;
+      },
+    },
+    t('login.forgot'),
+  );
+
+  async function send(event) {
+    event.preventDefault();
+    errorBox.hidden = true;
+    submit.disabled = true;
+    submit.textContent = t('common.loading');
+    try {
+      const result = await api.login(nameInput.value.trim(), secretInput.value);
+      errorKey = null;
+      await finish(result.user);
+    } catch (error) {
+      // One message whatever was wrong with the details, so the page never tells
+      // a stranger which names and codes exist. 400 is an empty box.
+      errorKey = error.code === 'too_many_attempts'
+        ? 'login.locked'
+        : { 400: 'err.required', 401: 'err.unauthorized' }[error.status] || null;
       errorBox.hidden = false;
-      errorBox.textContent = t(errorKey);
+      errorBox.textContent = errorKey ? t(errorKey) : error.message || t('err.generic');
+    } finally {
+      submit.disabled = false;
+      submit.textContent = t('login.submit');
     }
-    const submit = h('button', { class: 'btn primary block lg', type: 'submit' }, t('login.submit'));
-    const forgotHint = h('div', { class: 'login-forgot-hint', hidden: true }, t('login.forgotHint'));
-    const forgotLink = h(
-      'button',
-      {
-        class: 'login-forgot',
-        type: 'button',
-        onclick: () => {
-          forgotHint.hidden = !forgotHint.hidden;
-        },
-      },
-      mode === 'code' ? t('login.forgotPin') : t('login.forgot'),
-    );
-    async function send(request) {
-      errorBox.hidden = true;
-      submit.disabled = true;
-      submit.textContent = t('common.loading');
-      try {
-        const result = await request();
-        errorKey = null;
-        await finish(result.user);
-      } catch (error) {
-        errorKey =
-          error.status !== 401
-            ? null
-            : /^Too many/.test(error.message)
-              ? 'login.locked'
-              : mode === 'code'
-                ? 'err.unauthorizedPin'
-                : 'err.unauthorized';
-        errorBox.hidden = false;
-        errorBox.textContent = errorKey ? t(errorKey) : error.message || t('err.generic');
-      } finally {
-        submit.disabled = false;
-        submit.textContent = t('login.submit');
-      }
-    }
-
-    const fields =
-      mode === 'code'
-        ? [field(t('login.staffName'), pictured(codeInput, 'user')), field(t('login.staffSecret'), pictured(pinInput, 'lock', true))]
-        : [field(t('login.identifier'), pictured(emailInput, 'user')), field(t('login.password'), pictured(passwordInput, 'lock', true))];
-
-    return h(
-      'form',
-      {
-        onsubmit: (event) => {
-          event.preventDefault();
-          send(() =>
-            mode === 'code'
-              ? api.loginWithCode(codeInput.value.trim(), pinInput.value)
-              : api.login(emailInput.value.trim(), passwordInput.value),
-          );
-        },
-      },
-      ...fields,
-      errorBox,
-      h('div', { style: { marginBlockStart: '18px' } }, submit),
-      forgotLink,
-      forgotHint,
-    );
   }
 
-  function paint() {
-    modeSwitch.classList.toggle('second', mode === 'email');
-    modeButtons.forEach((button, i) => {
-      const on = (i === 0) === (mode === 'code');
-      button.classList.toggle('active', on);
-      button.setAttribute('aria-pressed', String(on));
-    });
-    const demos =
-      mode === 'email' && isDemo && setupInfo.demoAccounts?.length
-        ? h(
+  const form = h(
+    'form',
+    { onsubmit: send },
+    field(t('login.staffName'), pictured(nameInput, 'user')),
+    field(t('login.staffSecret'), pictured(secretInput, 'lock', true)),
+    errorBox,
+    h('div', { style: { marginBlockStart: '18px' } }, submit),
+    forgotLink,
+    forgotHint,
+  );
+
+  const demos =
+    isDemo && setupInfo.demoAccounts?.length
+      ? h(
+          'div',
+          { class: 'demo-accounts' },
+          h('div', { class: 'title' }, t('login.demo')),
+          h(
             'div',
-            { class: 'demo-accounts' },
-            h('div', { class: 'title' }, t('login.demo')),
-            h(
-              'div',
-              { class: 'demo-grid' },
-              setupInfo.demoAccounts.map((account) =>
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'demo-chip',
-                    onclick: () => {
-                      emailInput.value = account.email;
-                      passwordInput.value = account.password;
-                      emailInput.focus();
-                    },
+            { class: 'demo-grid' },
+            setupInfo.demoAccounts.map((account) =>
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'demo-chip',
+                  onclick: () => {
+                    nameInput.value = account.email;
+                    secretInput.value = account.password;
+                    nameInput.focus();
                   },
-                  h('b', {}, i18n.lang === 'ar' ? account.labelAr : account.labelEn),
-                  h('span', {}, account.email),
-                ),
+                },
+                h('b', {}, i18n.lang === 'ar' ? account.labelAr : account.labelEn),
+                h('span', {}, account.email),
               ),
             ),
-          )
-        : null;
+          ),
+        )
+      : null;
 
-    card.replaceChildren(
-      h('div', { class: 'login-brand' }, themedBrand({ size: 44 }), cardCompany),
-      h('h2', {}, t('login.title')),
-      h('div', { class: 'sub' }, mode === 'code' ? t('login.subCode') : t('login.sub')),
-      modeSwitch,
-      buildForm(),
-      demos || '',
-    );
-  }
+  const card = h(
+    'div',
+    { class: 'login-card' },
+    h('div', { class: 'login-brand' }, themedBrand({ size: 44 }), cardCompany),
+    h('h2', {}, t('login.title')),
+    h('div', { class: 'sub' }, t('login.sub')),
+    form,
+    demos,
+  );
 
   async function finish(user) {
     // The language picked here is the person's preference from now on, so the
@@ -365,27 +330,6 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
     }
     await onSuccess(user);
   }
-
-  const modeButton = (value, iconName, label) =>
-    h(
-      'button',
-      {
-        type: 'button',
-        onclick: () => {
-          if (mode === value) return;
-          mode = value;
-          errorKey = null;
-          paint();
-          (mode === 'code' ? codeInput : emailInput).focus({ preventScroll: true });
-        },
-      },
-      icon(iconName, { size: 18 }),
-      label,
-    );
-  const modeButtons = [modeButton('code', 'users', t('login.modeStaff')), modeButton('email', 'shield', t('login.modeManagers'))];
-  const modeSwitch = h('div', { class: 'login-modes', role: 'group', 'aria-label': t('login.title') }, modeButtons);
-
-  paint();
 
   // The theme is chosen here too, and goes with the person into the app.
   const themeKey = h(
@@ -466,11 +410,8 @@ export function renderLogin({ onSuccess, prefill, status } = {}) {
       renderLogin({
         onSuccess,
         prefill: {
-          mode,
-          code: codeInput.value,
-          pin: pinInput.value,
-          email: emailInput.value,
-          password: passwordInput.value,
+          name: nameInput.value,
+          secret: secretInput.value,
           error: errorKey,
           theme: pickedTheme,
         },

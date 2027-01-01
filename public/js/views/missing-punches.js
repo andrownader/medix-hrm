@@ -1,18 +1,24 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, emptyState, field, input, textarea, modal, toast, statusBadge } from '../ui.js';
+import { h, card, icon, pageHead, table, emptyState, field, input, textarea, modal, toast, toneBadge, statusBadge } from '../ui.js';
+import { openAddDay } from './attendance.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
 /**
- * Days that cannot be paid as they stand: a check-in with no check-out, or a
- * day with neither. The admin either writes the missing time or cancels the day.
+ * Days that cannot be paid as they stand: one punch of two, or a day with neither. The
+ * admin either writes the missing time or cancels the day. It opens from the start of
+ * last month, whose pay is the one being prepared, or on the month the link names.
  */
 export async function renderMissingPunches(ctx) {
-  const now = new Date();
-  const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-  const today = now.toISOString().slice(0, 10);
-  const state = { from: monthStart, to: today };
+  // With no range the server answers from the start of last month to today, by its own clock.
+  const state = {};
+  const named = ctx.params?.[0];
+  if (named) {
+    const [year, month] = named.split('-').map(Number);
+    state.from = `${named}-01`;
+    state.to = `${named}-${new Date(Date.UTC(year, month, 0)).getUTCDate()}`;
+  }
   const container = h('div', {});
 
   function timeValue(iso) {
@@ -27,7 +33,7 @@ export async function renderMissingPunches(ctx) {
     const reason = textarea({ placeholder: t('att.reasonRequired') });
     const dialog = modal({
       title: t('att.fixTitle'),
-      sub: `${row.nameAr} · ${i18n.fmtDate(row.workDate)}`,
+      sub: `${i18n.pick(row, 'name')} · ${i18n.fmtDate(row.workDate)}`,
       content: [
         h('div', { class: 'hint' }, row.missing === 'in' ? t('att.missingIn') : t('att.missingOut')),
         h('div', { class: 'field-row' }, field(t('att.checkInTime'), inInput), field(t('att.checkOutTime'), outInput)),
@@ -68,7 +74,7 @@ export async function renderMissingPunches(ctx) {
     const reason = textarea({ placeholder: t('att.cancelWhy') });
     const dialog = modal({
       title: t('att.cancelDay'),
-      sub: `${row.nameAr} · ${i18n.fmtDate(row.workDate)}`,
+      sub: `${i18n.pick(row, 'name')} · ${i18n.fmtDate(row.workDate)}`,
       content: [h('div', { class: 'hint' }, t('att.cancelHint')), field(t('common.reason'), reason)],
       footer: [
         h('button', { class: 'btn ghost', onclick: () => dialog.close() }, t('common.cancel')),
@@ -97,21 +103,40 @@ export async function renderMissingPunches(ctx) {
     });
   }
 
+  /** The status as written, and under it that the day is not paid as it stands. */
+  const statusOf = (row) =>
+    h(
+      'div',
+      { class: 'open-day-status' },
+      statusBadge(row.status),
+      row.unpaid ? toneBadge(t(row.monthClosed ? 'openDays.state.closed' : 'openDays.state.open'), row.monthClosed ? 'gray' : 'orange') : null,
+    );
+
   async function load() {
-    const data = await api.missingPunches({ from: state.from, to: state.to }).catch(() => ({ items: [] }));
-    const rows = data.items || [];
+    let rows;
+    let unpaid;
+    try {
+      const answer = await api.missingPunches(state);
+      rows = answer.items || [];
+      unpaid = answer.unpaid;
+      fromInput.value = state.from = answer.from;
+      toInput.value = state.to = answer.to;
+    } catch (error) {
+      container.replaceChildren(card({ title: t('att.missingTitle'), body: emptyState(t('err.generic'), error.message, 'alert') }));
+      return;
+    }
     container.replaceChildren(
       card({
         title: t('att.missingTitle'),
-        sub: `${i18n.fmtNumber(rows.length)} ${t('att.missingCount')}`,
+        sub: [`${i18n.fmtNumber(rows.length)} ${t('att.missingCount')}`, unpaid ? t('openDays.unpaid').replace('{n}', i18n.fmtNumber(unpaid)) : null].filter(Boolean).join(' · '),
         flush: true,
         body: table({
           columns: [
-            { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${row.nameAr}` },
+            { label: t('common.employee'), render: (row) => `${row.employeeCode} · ${i18n.pick(row, 'name')}` },
             { label: t('common.department'), render: (row) => i18n.pick(row, 'department') },
             { label: t('att.date'), render: (row) => i18n.fmtDate(row.workDate) },
             { label: t('att.missingWhat'), render: (row) => (row.missing === 'in' ? t('att.missingIn') : t('att.missingOut')) },
-            { label: t('common.status'), render: (row) => statusBadge(row.status) },
+            { label: t('common.status'), render: statusOf },
             {
               label: '',
               render: (row) =>
@@ -132,7 +157,7 @@ export async function renderMissingPunches(ctx) {
 
   const fromInput = input({
     type: 'date',
-    value: state.from,
+    value: state.from || '',
     onchange: (event) => {
       state.from = event.target.value;
       load();
@@ -140,7 +165,7 @@ export async function renderMissingPunches(ctx) {
   });
   const toInput = input({
     type: 'date',
-    value: state.to,
+    value: state.to || '',
     onchange: (event) => {
       state.to = event.target.value;
       load();
@@ -155,7 +180,9 @@ export async function renderMissingPunches(ctx) {
     pageHead({
       title: t('att.missingTitle'),
       sub: t('att.missingSub'),
+      actions: h('button', { class: 'btn primary sm', onclick: () => openAddDay(ctx, load) }, icon('plus'), t('dayAdd.open')),
     }),
+    h('div', { class: 'people-note', style: { marginBlockEnd: '14px' } }, icon('clock', { size: 18 }), h('span', {}, t('openDays.rule'))),
     h('div', { class: 'toolbar', style: { marginBlockEnd: '14px' } }, fromInput, toInput),
     container,
   );

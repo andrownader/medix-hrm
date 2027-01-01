@@ -1,5 +1,8 @@
 import { all, get, run, transaction } from './db.js';
 
+/** Bytes a dump leaves out. A request's photos delete themselves anyway, and the whole dump is built in memory. */
+const LEFT_OUT = { request_photos: ['content'] };
+
 const SKIP_PREFIXES = ['sqlite_', '_cf_', '__cf_', '__miniflare'];
 
 function skippedName(name, skip) {
@@ -51,14 +54,16 @@ function usersExist(db) {
 }
 
 /**
- * Every user table as JSON. BLOB cells are `{ "$b64": "..." }`.
+ * Every user table as JSON. BLOB cells are `{ "$b64": "..." }`. The photos of requests
+ * are listed without their bytes.
  * `login_failures` is left out by default: it is local sign-in noise, not company data.
  */
 export function exportDatabase(db, { skip = ['login_failures'] } = {}) {
   const tables = {};
   for (const name of userTables(db, skip)) {
     const columns = columnsOf(db, name);
-    const rows = all(db, `SELECT * FROM ${quoteIdent(name)}`).map((row) => columns.map((column) => encodeCell(row[column])));
+    const wanted = columns.map((column) => (LEFT_OUT[name]?.includes(column) ? `NULL AS ${quoteIdent(column)}` : quoteIdent(column)));
+    const rows = all(db, `SELECT ${wanted.join(', ')} FROM ${quoteIdent(name)}`).map((row) => columns.map((column) => encodeCell(row[column])));
     tables[name] = { columns, rows };
   }
   return { format: 'medix-export', version: 1, tables };

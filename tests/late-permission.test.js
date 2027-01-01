@@ -39,7 +39,7 @@ run(db, "INSERT INTO branches (id, company_id, code, name_ar, name_en) VALUES (1
 run(db, "INSERT INTO departments (id, company_id, code, name_ar, name_en) VALUES (1, 1, 'ADMIN', 'الإدارة', 'Admin')");
 run(db, "INSERT INTO shifts (id, company_id, code, name_ar, name_en, start_time, end_time, break_minutes, grace_minutes) VALUES (1, 1, 'A', 'شفت A', 'Shift A', '09:00', '17:00', 60, 10)");
 run(db, `INSERT INTO employees (id, company_id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en, email, branch_id, department_id, shift_id, hire_date, shift_rate)
-         VALUES (1, 1, 'EMP-0001', 'أندرو', 'نادر', 'Androw', 'Nader', 'a@example.test', 1, 1, 1, '2026-01-01', 1000)`);
+         VALUES (1, 1, 'EMP-0001', 'موظف', 'تجربة', 'Test', 'Person', 'a@example.test', 1, 1, 1, '2026-01-01', 1000)`);
 
 const shift = get(db, 'SELECT * FROM shifts WHERE id = 1');
 // The real punch: shift A starts 09:00 with a 10-minute grace, he arrived 14:38.

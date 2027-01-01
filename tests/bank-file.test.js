@@ -195,7 +195,6 @@ async function main() {
       sheet[0],
     );
     check('one header row and nothing else above it', sheet[0][0] === 'PAYEE_NAME');
-    check('every employee is one row', sheet.length === staffCount + 1, { rows: sheet.length - 1, staff: staffCount });
     check(
       'every row is a salary line',
       sheet.slice(1).every((row) => row[3] === 'Salary'),
@@ -204,7 +203,9 @@ async function main() {
 
     // The amount is the report's net, not a number computed a second time.
     const report = await owner.get('/api/reports/payroll?year=2026&month=12');
-    const lines = report.body.rows || [];
+    // Somebody whose deductions took the whole month has nothing to be sent.
+    const lines = (report.body.rows || []).filter((row) => row.payableAmount > 0);
+    check('everybody with money to receive is one row', report.body.rows.length === staffCount && sheet.length === lines.length + 1, { rows: sheet.length - 1, paid: lines.length });
     // Both lists are ordered by employee code, so they line up row for row.
     const sorted = [...lines].sort((a, b) => String(a.employeeCode).localeCompare(String(b.employeeCode)));
     const fileRows = sheet.slice(1);
@@ -313,10 +314,11 @@ async function main() {
       !cashNames.includes(String(cashNoAccount.name).trim()),
       { name: cashNoAccount.name },
     );
+    const byBank = (await owner.get('/api/reports/payroll?year=2026&month=12&pay_method=bank')).body.rows.filter((row) => row.payableAmount > 0);
     check(
       'and the sheet carries only the bank-paid lines',
-      cashSheet.length === staffCount + 1 - 2,
-      { rows: cashSheet.length - 1, staff: staffCount },
+      byBank.length < lines.length && cashSheet.length === byBank.length + 1,
+      { rows: cashSheet.length - 1, byBank: byBank.length },
     );
 
     // The payroll report's own Excel and CSV exports are untouched.

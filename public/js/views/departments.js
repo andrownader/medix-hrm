@@ -1,350 +1,318 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
-import { h, card, pageHead, table, statusBadge, emptyState, field, input, select, toast, modal, confirmDialog, employeePicker } from '../ui.js';
+import { h, card, pageHead, table, statusBadge, emptyState, field, icon, input, select, toast, modal, confirmDialog, employeePicker } from '../ui.js';
+
+import { shiftWithHours } from './employee-pay-card.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
+const list = (names) => names.join(i18n.lang === 'ar' ? '، ' : ', ');
 
 /**
- * Units and shifts.
+ * Departments and who manages each of them.
  *
- * Units (departments) sit inside a shift, and each shift has its own general
- * manager, who is the approver for everyone working that shift. There is no
- * unit-head level.
+ * A department says how it is managed, in the lab's own words: by the manager of
+ * the shift (the chemists), by one manager, by a manager for each shift, or by
+ * several who stand in for each other (PCR). The chemists' managers are named once
+ * on their shift, above the list, and every chemists' department shows them.
  *
- * A unit stands alone otherwise: the branch picker is optional, so the screen
- * keeps working whether units sit under branches or not.
+ * HR edits the departments; the owner and the system manager choose the managers.
  */
+const SCOPES = ['shift', 'department', 'department_shift', 'team'];
+
 export async function renderDepartments(ctx) {
   const showArchived = location.hash.includes('archived');
   const [data, employees, suggestions, shifts] = await Promise.all([
     api.departments(showArchived ? { include_archived: '1' } : {}),
     api.employees({ pageSize: 200 }).catch(() => ({ items: [] })),
-    api.departmentSuggestions().catch(() => ({ items: [], note: '' })),
+    (ctx.user.permissions || []).includes('org.manage') ? api.departmentSuggestions().catch(() => ({ items: [] })) : { items: [] },
     api.shifts().catch(() => ({ items: [] })),
   ]);
-
   const people = employees.items || [];
-  const branches = data.branches || [];
   const shiftList = shifts.items || [];
+  const { canChooseManagers, canEdit } = data;
+  const canEditShifts = (ctx.user.permissions || []).includes('shifts.manage');
 
-  function employeeOptions(selected, placeholder) {
-    return select({
-      value: selected || '',
-      options: [{ value: '', label: placeholder || t('dept.noManager') }].concat(
-        people.map((person) => ({
-          value: person.id,
-          label: `${i18n.pick(person, 'name')}${person.employeeCode ? ` · ${person.employeeCode}` : ''}`,
-        })),
-      ),
-    });
-  }
+  const personOptions = (none) => [{ value: '', label: none }].concat(people.map((person) => ({ value: person.id, label: `${i18n.pick(person, 'name')} · ${person.code}` })));
+  const picker = (value, onChange, none = t('dept.noManager')) => employeePicker({ value: value || '', searchPlaceholder: t('common.searchEmployee'), options: personOptions(none), onChange });
 
-  function shiftOptions(selected) {
-    return select({
-      value: selected || '',
-      options: [{ value: '', label: t('dept.noShift') }].concat(
-        shiftList.map((shift) => ({
-          value: shift.id,
-          label: `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`,
-        })),
-      ),
-    });
-  }
+  /* --------------------------- who is still missing ------------------------ */
 
-  function branchOptions(selected) {
-    return select({
-      value: selected || '',
-      options: [{ value: '', label: t('dept.noBranch') }].concat(
-        branches.map((branch) => ({ value: branch.id, label: i18n.pick(branch, 'name') })),
-      ),
-    });
-  }
-
-  /* ------------------------------- unit form ------------------------------ */
-  /**
-   * Two shapes of responsibility, both asked for by the owner:
-   *   per shift  the unit's manager is the manager of whichever shift it sits
-   *              on - the chemists, with a manager on each of the three shifts
-   *   single     one manager covers the unit on every shift - administration,
-   *              accounts and sample collection
-   */
-  function openUnitForm(existing) {
-    const nameAr = input({ value: existing?.nameAr || '', placeholder: 'مثال: مزارع' });
-    const nameEn = input({ value: existing?.nameEn || '', placeholder: 'Culture' });
-    const code = input({ value: existing?.code || '', placeholder: 'D-001' });
-    const shift = shiftOptions(existing?.shiftId);
-    const branch = branchOptions(existing?.branchId);
-
-    let scope = existing?.managerScope === 'department' ? 'department' : 'shift';
-
-    // single manager: stored on the unit itself
-    const singleManager = employeeOptions(existing?.departmentManager?.id || '', t('dept.noManager'));
-
-    // One row per shift, for THIS department: its manager here, and whether it is
-    // open here. These are the owner's own switches, kept per department.
-    const existingRows = new Map((existing?.shiftRows || []).map((row) => [Number(row.shiftId), row]));
-    const shiftPickers = shiftList.map((item) => {
-      const current = existingRows.get(Number(item.id));
-      const openButton = h(
-        'button',
-        {
-          type: 'button',
-          class: `btn sm ${current ? (current.isOpen ? 'soft' : 'ghost') : 'soft'}`,
-          onclick: () => {
-            const next = openButton.dataset.open !== '1';
-            openButton.dataset.open = next ? '1' : '0';
-            paintOpen(openButton, next);
-          },
-        },
-        '',
-      );
-      openButton.dataset.open = current ? (current.isOpen ? '1' : '0') : '1';
-      paintOpen(openButton, openButton.dataset.open === '1');
-      return {
-        shift: item,
-        select: employeeOptions(current?.manager?.id || '', t('dept.noManager')),
-        openButton,
-      };
-    });
-
-    function paintOpen(button, isOpen) {
-      button.textContent = isOpen ? t('dept.shiftOpen') : t('dept.shiftClosed');
-      button.className = `btn sm ${isOpen ? 'soft' : 'ghost'}`;
-      button.style.minWidth = '96px';
-    }
-
-    const singleHint = h('div', { class: 'hint' }, t('dept.scopeHintSingle'));
-    const paintSingleHint = () => {
-      singleHint.textContent = singleManager.value
-        ? t('dept.scopeHintSingle')
-        : t('dept.singleNoManagerHint');
-    };
-    singleManager.addEventListener('change', paintSingleHint);
-    paintSingleHint();
-
-    const singleBlock = h(
-      'div',
-      { class: 'field' },
-      h('label', {}, t('dept.singleManager')),
-      singleManager,
-      singleHint,
-    );
-
-    const perShiftBlock = h(
-      'div',
-      { class: 'field' },
-      h('label', {}, t('dept.shiftManagers')),
-      h(
-        'div',
-        { class: 'grid', style: { gap: '8px' } },
-        shiftPickers.map((picker) =>
+  const gapText = (gap) => {
+    const where = gap.shiftId ? i18n.pick(gap, 'shift') : gap.why === 'no_shift' ? t('deptGap.noShift') : '';
+    return [where, `${i18n.fmtNumber(gap.people)} ${t('deptGap.people')}`, gap.why === 'no_account' ? t('deptGap.noAccount') : null].filter(Boolean).join(' · ');
+  };
+  const withGaps = data.items.filter((unit) => unit.gaps.length);
+  const gapsCard = withGaps.length
+    ? card({
+        title: t('deptGap.title'),
+        sub: t('deptGap.sub'),
+        body: withGaps.map((unit) =>
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
-            h('span', { style: { minWidth: '150px', fontSize: '13px' } }, i18n.pick(picker.shift, 'name')),
-            h('div', { style: { flex: '1' } }, picker.select),
-            picker.openButton,
+            { class: 'approval-item' },
+            h('span', { class: 'gap-mark' }, icon('alert', { size: 18 })),
+            h(
+              'div',
+              { class: 'body' },
+              h('div', { class: 'title' }, i18n.pick(unit, 'name')),
+              unit.gaps.map((gap) => h('div', { class: 'meta' }, gapText(gap))),
+            ),
+            // The chemists' manager is on the shift card, right below.
+            canChooseManagers && unit.managerScope !== 'shift'
+              ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => openUnitForm(unit) }, t('dept.choose'))
+              : null,
           ),
         ),
-      ),
-      h('div', { class: 'hint' }, t('dept.scopeHintPerShift')),
-    );
+      })
+    : null;
 
-    const scopeButton = (value, label) =>
-      h(
-        'button',
-        {
-          class: `btn sm ${scope === value ? 'soft' : 'ghost'}`,
-          onclick: (event) => {
-            scope = value;
-            for (const button of event.currentTarget.parentElement.querySelectorAll('button')) {
-              button.className = 'btn sm ghost';
-            }
-            event.currentTarget.className = 'btn sm soft';
-            paintScope();
-          },
-        },
-        label,
-      );
+  /* ------------------------------- unit form ------------------------------ */
 
-    const scopeButtons = h(
+  function openUnitForm(existing) {
+    const nameAr = input({ value: existing?.nameAr || '' });
+    const nameEn = input({ value: existing?.nameEn || '', dir: 'ltr' });
+    const code = input({ value: existing?.code || '', placeholder: 'D-001', dir: 'ltr' });
+    const branch = select({
+      value: existing?.branchId || '',
+      options: [{ value: '', label: t('dept.noBranch') }].concat((data.branches || []).map((row) => ({ value: row.id, label: i18n.pick(row, 'name') }))),
+    });
+    const chemists = h('input', { type: 'checkbox', checked: Boolean(existing?.isChemists) });
+
+    // How it is managed goes with who manages it: the same people choose both.
+    const mayChooseWay = canChooseManagers || !existing;
+    let scope = existing?.managerScope || 'department';
+    const scopeList = h(
       'div',
-      { class: 'btn-row', style: { marginBlockEnd: '4px' } },
-      scopeButton('shift', t('dept.scopePerShift')),
-      scopeButton('department', t('dept.scopeSingle')),
+      { class: 'scope-list', role: 'radiogroup', 'aria-label': t('dept.how') },
+      SCOPES.map((key) =>
+        h(
+          'label',
+          { class: 'scope-option' },
+          h('input', { type: 'radio', name: 'dept-scope', value: key, checked: key === scope, disabled: !mayChooseWay, onchange: () => { scope = key; paintScope(); } }),
+          h('span', {}, h('b', {}, t(`deptScope.${key}`)), h('small', {}, t(`deptScope.${key}.hint`))),
+        ),
+      ),
     );
 
+    const single = picker(existing?.manager?.id);
+    const rows = new Map((existing?.shiftRows || []).map((row) => [Number(row.shiftId), row]));
+    const perShift = shiftList.map((shift) => ({ shift, ...picker(existing?.managerScope === 'department_shift' ? rows.get(Number(shift.id))?.manager?.id : '') }));
+    const team = (existing?.team || []).map((seat) => ({ id: seat.id, shiftId: seat.shiftId || null, person: seat }));
+    const teamBox = h('div', { class: 'grid', style: { gap: '10px' } });
+    function paintTeam() {
+      const adder = picker('', undefined, t('common.selectEmployee'));
+      const shiftSelect = (value, onChange) =>
+        select({ value: value || '', 'aria-label': t('common.shift'), options: [{ value: '', label: t('position.everyShift') }].concat(shiftList.map((shift) => ({ value: shift.id, label: i18n.pick(shift, 'name') }))), onChange });
+      const newShift = shiftSelect('');
+      teamBox.replaceChildren(
+        ...team.map((row, i) =>
+          h(
+            'div',
+            { class: 'team-row' },
+            h('b', {}, i18n.pick(row.person, 'name')),
+            shiftSelect(row.shiftId, (value) => { row.shiftId = value ? Number(value) : null; }),
+            h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { team.splice(i, 1); paintTeam(); } }, t('common.delete')),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'team-add' },
+          adder.wrap,
+          newShift,
+          h(
+            'button',
+            {
+              class: 'btn soft sm',
+              type: 'button',
+              onclick: () => {
+                const person = people.find((row) => String(row.id) === String(adder.value()));
+                if (!person) {
+                  toast(t('dept.pickPerson'), 'error');
+                  return;
+                }
+                const shiftId = newShift.value ? Number(newShift.value) : null;
+                if (!team.some((row) => row.id === person.id && row.shiftId === shiftId)) team.push({ id: person.id, shiftId, person });
+                paintTeam();
+              },
+            },
+            icon('plus', { size: 15 }),
+            t('dept.addManager'),
+          ),
+        ),
+      );
+    }
+    paintTeam();
+
+    const chemistNames = () =>
+      h(
+        'div',
+        { class: 'kv' },
+        shiftList.flatMap((shift) => [h('span', { class: 'k' }, i18n.pick(shift, 'name')), h('span', { class: 'v' }, shift.manager ? i18n.pick(shift.manager, 'name') : t('dept.noManager'))]),
+      );
+    const readOnly = () => h('div', { class: 'hint' }, existing ? `${t('dept.managersNow')}: ${managersText(existing) || t('dept.noManager')}. ${t('dept.managersByOwner')}` : t('dept.managersByOwner'));
+    const blocks = {
+      shift: () => field(t('dept.chemistManagers'), chemistNames(), t('dept.chemistManagersHint')),
+      department: () => field(t('dept.oneManager'), single.wrap),
+      department_shift: () => field(t('dept.shiftManagers'), h('div', { class: 'grid', style: { gap: '12px' } }, perShift.map((row) => h('div', { class: 'seat-row' }, h('b', { class: 'seat-name' }, i18n.pick(row.shift, 'name')), row.wrap)))),
+      team: () => field(t('dept.teamManagers'), teamBox, t('dept.teamHint')),
+    };
     const scopeBody = h('div', {});
     function paintScope() {
-      scopeBody.replaceChildren(scope === 'department' ? singleBlock : perShiftBlock);
+      scopeBody.replaceChildren(scope !== 'shift' && !canChooseManagers ? readOnly() : blocks[scope]());
     }
     paintScope();
 
-    const save = h(
-      'button',
-      {
-        class: 'btn primary',
-        onclick: async () => {
-          const payload = {
-            name_ar: nameAr.value.trim(),
-            name_en: nameEn.value.trim(),
-            code: code.value.trim() || undefined,
-            shift_id: shift.value ? Number(shift.value) : null,
-            branch_id: branch.value ? Number(branch.value) : null,
-            manager_scope: scope,
-          };
-          if (scope === 'department') {
-            payload.manager_employee_id = singleManager.value ? Number(singleManager.value) : null;
-          }
-          if (!payload.name_ar) {
-            toast(t('err.required'), 'error');
-            return;
-          }
-          try {
-            if (existing) await api.updateDepartment(existing.id, payload);
-            else await api.createDepartment(payload);
-            // Each shift's manager and open/closed state is written on THIS
-            // department, so two departments on the same shift no longer share a
-            // manager by accident.
-            if (existing) {
-              await api.updateDepartment(existing.id, {
-                shifts: shiftPickers.map((picker) => ({
-                  shift_id: picker.shift.id,
-                  manager_employee_id: picker.select.value ? Number(picker.select.value) : null,
-                  is_open: picker.openButton.dataset.open === '1',
-                })),
-              });
-            }
-            toast(existing ? t('dept.updated') : t('dept.created'), 'success');
-            dialog.close();
-            ctx.refresh();
-          } catch (error) {
-            toast(error.message, 'error', 5000);
-          }
-        },
-      },
-      t('common.save'),
-    );
+    // Whether the department works on a shift at all: a closed shift takes no attendance.
+    const open = shiftList.map((shift) => ({ shift, box: h('input', { type: 'checkbox', checked: rows.get(Number(shift.id))?.isOpen ?? true }) }));
 
-    const dialog = modal({
-      title: existing ? `${t('dept.edit')} · ${i18n.pick(existing, 'name')}` : t('dept.add'),
-      sub: t('dept.sub'),
-      content: [
-        h('div', { class: 'field-row' }, field(t('dept.nameAr'), nameAr), field(t('dept.nameEn'), nameEn)),
-        h('div', { class: 'field-row' }, field(t('dept.code'), code), field(t('dept.shift'), shift)),
-        h('div', { class: 'field' }, h('label', {}, t('dept.scope')), scopeButtons),
-        scopeBody,
-        field(t('dept.branch'), branch),
-      ],
-      footer: [h('button', { class: 'btn ghost', onclick: () => dialog.close() }, t('common.cancel')), save],
-    });
-  }
-
-  /* ------------------------------ shift form ------------------------------ */
-  function openShiftForm() {
-    const nameAr = input({ placeholder: 'مثال: الوردية الصباحية' });
-    const nameEn = input({ placeholder: 'Morning shift' });
-    const start = input({ type: 'time', value: '07:00' });
-    const end = input({ type: 'time', value: '15:00' });
-    const manager = employeeOptions('', t('dept.noManager'));
-
-    const save = h(
-      'button',
-      {
-        class: 'btn primary',
-        onclick: async () => {
-          if (!nameAr.value.trim()) {
-            toast(t('err.required'), 'error');
-            return;
-          }
-          try {
-            await api.createShift({
+    const save = h('button', { class: 'btn primary', type: 'button' }, t('common.save'));
+    save.onclick = async () => {
+      if (canEdit && !nameAr.value.trim()) {
+        toast(t('err.required'), 'error');
+        return;
+      }
+      const payload = {
+        ...(canEdit
+          ? {
               name_ar: nameAr.value.trim(),
               name_en: nameEn.value.trim(),
-              start_time: start.value,
-              end_time: end.value,
-              manager_employee_id: manager.value ? Number(manager.value) : null,
-            });
-            toast(t('shift.created'), 'success');
-            dialog.close();
-            ctx.refresh();
-          } catch (error) {
-            toast(error.message, 'error', 5000);
-          }
-        },
-      },
-      t('common.save'),
-    );
+              code: code.value.trim() || undefined,
+              branch_id: branch.value ? Number(branch.value) : null,
+              is_chemists: chemists.checked,
+            }
+          : {}),
+        ...(mayChooseWay ? { manager_scope: scope } : {}),
+        ...(canChooseManagers && scope === 'department' ? { manager_employee_id: single.value() ? Number(single.value()) : null } : {}),
+        ...(canChooseManagers && scope === 'team' ? { team: team.map((row) => ({ employee_id: row.id, shift_id: row.shiftId })) } : {}),
+      };
+      const shiftRows = shiftList.map((shift, i) => ({
+        shift_id: shift.id,
+        ...(canEdit ? { is_open: open[i].box.checked } : {}),
+        ...(canChooseManagers && scope === 'department_shift' ? { manager_employee_id: perShift[i].value() ? Number(perShift[i].value()) : null } : {}),
+      }));
+      if (canEdit || (canChooseManagers && scope === 'department_shift')) payload.shifts = shiftRows;
+      save.disabled = true;
+      try {
+        if (existing) await api.updateDepartment(existing.id, payload);
+        else await api.createDepartment(payload);
+        toast(existing ? t('dept.updated') : t('dept.created'), 'success');
+        dialog.close();
+        ctx.refresh();
+      } catch (error) {
+        toast(error.message, 'error', 6000);
+        save.disabled = false;
+      }
+    };
 
     const dialog = modal({
-      title: t('shift.add'),
-      sub: t('shift.hint'),
-      content: [
-        h('div', { class: 'field-row' }, field(t('shift.nameAr'), nameAr), field(t('shift.nameEn'), nameEn)),
-        h('div', { class: 'field-row' }, field(t('shift.start'), start), field(t('shift.end'), end)),
-        field(t('shift.manager'), manager, t('shift.managerHint')),
-      ],
-      footer: [h('button', { class: 'btn ghost', onclick: () => dialog.close() }, t('common.cancel')), save],
+      title: existing ? `${canEdit ? t('dept.edit') : t('dept.choose')} · ${i18n.pick(existing, 'name')}` : t('dept.add'),
+      wide: true,
+      content: h(
+        'div',
+        { class: 'grid', style: { gap: '16px' } },
+        // Whoever only chooses managers sees only that.
+        canEdit && h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(`${t('dept.nameAr')} *`, nameAr), field(t('dept.nameEn'), nameEn), field(t('dept.code'), code), field(t('dept.branch'), branch)),
+        canEdit && h('label', { class: 'tick-line' }, chemists, h('span', {}, h('b', {}, t('dept.isChemists')), h('small', {}, t('dept.isChemistsHint')))),
+        field(t('dept.how'), scopeList),
+        scopeBody,
+        canEdit && field(t('dept.openShifts'), h('div', { class: 'type-chips' }, open.map(({ shift, box }) => h('label', { class: 'type-chip' }, box, h('span', {}, i18n.pick(shift, 'name'))))), t('dept.openShiftsHint')),
+      ),
+      footer: [h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, t('common.cancel')), save],
     });
   }
 
-  async function saveShiftManager(shift, employeeId) {
+  /* ----------------------- the chemists' managers ------------------------- */
+
+  function openShiftForm() {
+    const nameAr = input({});
+    const nameEn = input({ dir: 'ltr' });
+    const start = input({ type: 'time', value: '07:00' });
+    const end = input({ type: 'time', value: '15:00' });
+    const save = h('button', { class: 'btn primary', type: 'button' }, t('common.save'));
+    save.onclick = async () => {
+      if (!nameAr.value.trim()) {
+        toast(t('err.required'), 'error');
+        return;
+      }
+      save.disabled = true;
+      try {
+        await api.createShift({ name_ar: nameAr.value.trim(), name_en: nameEn.value.trim(), start_time: start.value, end_time: end.value });
+        toast(t('shift.created'), 'success');
+        dialog.close();
+        ctx.refresh();
+      } catch (error) {
+        toast(error.message, 'error', 5000);
+        save.disabled = false;
+      }
+    };
+    const dialog = modal({
+      title: t('shift.add'),
+      content: h('div', { class: 'grid cols-2', style: { gap: '12px' } }, field(`${t('shift.nameAr')} *`, nameAr), field(t('shift.nameEn'), nameEn), field(t('shift.start'), start), field(t('shift.end'), end)),
+      footer: [h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, t('common.cancel')), save],
+    });
+  }
+
+  /** Takes effect when it is confirmed: two accounts change with it. */
+  async function nameShiftManager(shift, control) {
+    const next = control.value() ? Number(control.value()) : null;
+    if (next === (shift.managerEmployeeId || null)) return;
+    const person = people.find((row) => row.id === next);
+    const ok = await confirmDialog({
+      title: `${t('dept.chemistManager')} · ${i18n.pick(shift, 'name')}`,
+      text: person
+        ? `${i18n.pick(person, 'name')} ${t('dept.takesShift')}${shift.manager ? ` ${t('dept.insteadOf')} ${i18n.pick(shift.manager, 'name')}` : ''}. ${t('position.effect')}`
+        : t('dept.emptyShift'),
+    });
+    if (!ok) return;
     try {
-      await api.updateShift(shift.id, { manager_employee_id: employeeId ? Number(employeeId) : null });
+      await api.updateShift(shift.id, { manager_employee_id: next });
       toast(t('shift.saved'), 'success');
-      ctx.refresh();
     } catch (error) {
-      toast(error.message, 'error', 5000);
+      toast(error.message, 'error', 6000);
     }
+    ctx.refresh();
   }
 
   const shiftsCard = card({
-    title: t('shift.title'),
-    sub: t('shift.sub'),
-    actions: [h('button', { class: 'btn primary sm', onclick: () => openShiftForm() }, t('shift.add'))],
-    body: [
-      h(
-        'div',
-        { class: 'grid', style: { gap: '12px' } },
-        shiftList.length
-          ? shiftList.map((shift) =>
-              h(
-                'div',
-                { class: 'approval-item', style: { alignItems: 'center', gap: '12px' } },
-                h(
-                  'div',
-                  { class: 'body' },
-                  h('div', { class: 'title' }, `${i18n.pick(shift, 'name')} · ${shift.startTime}–${shift.endTime}`),
-                  h(
-                    'div',
-                    { class: 'meta' },
-                    `${i18n.fmtNumber(shift.unitCount)} ${t('shift.units')} · ${i18n.fmtNumber(shift.employeeCount)} ${t('shift.employees')}`,
-                  ),
-                ),
-                h(
-                  'div',
-                  { style: { minWidth: '240px' } },
-                  h('div', { class: 'hint', style: { marginBlockEnd: '4px' } }, t('dept.shiftManager')),
-                  employeePicker({
-                    value: shift.managerEmployeeId || '',
-                    searchPlaceholder: t('common.searchEmployee', 'ابحث بالاسم أو الكود'),
-                    options: [{ value: '', label: t('shift.noManager') }].concat(
-                      people.map((person) => ({
-                        value: person.id,
-                        label: `${i18n.pick(person, 'name')}${person.employeeCode ? ` · ${person.employeeCode}` : ''}`,
-                      })),
-                    ),
-                    onChange: (value) => saveShiftManager(shift, value),
-                  }).wrap,
-                ),
-              ),
-            )
-          : emptyState(t('shift.empty'), t('shift.add')),
-      ),
-    ],
+    title: t('dept.chemistManagers'),
+    sub: t('dept.chemistManagersSub'),
+    actions: canEditShifts ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => openShiftForm() }, t('shift.add')) : null,
+    body: shiftList.length
+      ? h(
+          'div',
+          { class: 'grid cols-3 shift-managers' },
+          shiftList.map((shift) => {
+            const control = canChooseManagers ? picker(shift.managerEmployeeId) : null;
+            // Searching also moves the choice, so nothing is saved until this is pressed.
+            const save = h('button', { class: 'btn primary sm', type: 'button', hidden: true, style: { justifySelf: 'start' }, onclick: () => nameShiftManager(shift, control) }, t('common.save'));
+            const changed = () => { save.hidden = String(control.value() || '') === String(shift.managerEmployeeId || ''); };
+            control?.wrap.addEventListener('input', changed);
+            control?.wrap.addEventListener('change', changed);
+            return h(
+              'div',
+              { class: 'shift-manager' },
+              h('b', {}, shiftWithHours(shift)),
+              h('div', { class: 'hint' }, `${i18n.fmtNumber(shift.chemistCount)} ${t('dept.chemistsOn')}`),
+              control ? [control.wrap, save] : h('div', {}, shift.manager ? i18n.pick(shift.manager, 'name') : t('dept.noManager')),
+            );
+          }),
+        )
+      : emptyState(t('shift.empty'), t('shift.add')),
   });
 
   /* ------------------------------- units list ----------------------------- */
+
+  /** Who manages a department, in one line, read from the same place his requests go by. */
+  function managersText(unit) {
+    if (unit.managerScope === 'department') return unit.manager ? i18n.pick(unit.manager, 'name') : '';
+    if (unit.managerScope === 'team') {
+      return list(unit.team.map((seat) => `${i18n.pick(seat, 'name')}${seat.shiftId ? ` (${i18n.pick(shiftList.find((shift) => shift.id === seat.shiftId) || {}, 'name')})` : ''}`));
+    }
+    const on = new Map();
+    for (const row of unit.shiftRows) if (row.manager) on.set(row.manager.id, [...(on.get(row.manager.id) || []), row]);
+    return list([...on.values()].map((held) => `${i18n.pick(held[0].manager, 'name')} (${list(held.map((row) => i18n.pick(row, 'name')))})`));
+  }
+
   async function archive(department) {
     const confirmed = await confirmDialog({
       title: t('dept.archiveConfirm'),
@@ -362,155 +330,91 @@ export async function renderDepartments(ctx) {
     }
   }
 
-  async function addSuggestion(unit) {
+  async function restore(department) {
     try {
-      await api.createDepartment({ name_ar: unit.nameAr, name_en: unit.nameEn });
-      toast(t('dept.suggestAddedMsg'), 'success');
+      await api.restoreDepartment(department.id);
+      toast(t('dept.updated'), 'success');
       ctx.refresh();
     } catch (error) {
-      toast(error.message, 'error', 5000);
+      toast(error.message, 'error');
     }
   }
 
-  const allSuggestions = suggestions.items || [];
-  const pending = allSuggestions.filter((unit) => !unit.exists);
-  // A suggestion whose department already exists stays visible, marked as added,
-  // so nobody adds a second «الإدارة» or a second «حسابات» by mistake.
-  const suggestionsCard = allSuggestions.length
+  const pending = (suggestions.items || []).filter((unit) => !unit.exists);
+  // Only while something is missing: a lab that has them all needs no list of ideas.
+  const suggestionsCard = canEdit && pending.length
     ? card({
         title: t('dept.suggestTitle'),
         sub: t('dept.suggestHint'),
-        body: [
-          h(
-            'div',
-            { class: 'btn-row', style: { flexWrap: 'wrap', gap: '8px' } },
-            allSuggestions.map((unit) =>
-              unit.exists
-                ? h(
-                    'span',
-                    { class: 'badge gray plain', title: t('dept.suggestExistsHint') },
-                    `${i18n.pick(unit, 'name')} · ${t('dept.suggestExists')}`,
-                  )
-                : h(
-                    'button',
-                    { class: 'btn sm ghost', onclick: () => addSuggestion(unit) },
-                    `${i18n.pick(unit, 'name')} +`,
-                  ),
+        body: h(
+          'div',
+          { class: 'btn-row', style: { gap: '8px' } },
+          pending.map((unit) =>
+            h(
+              'button',
+              {
+                class: 'btn sm ghost',
+                type: 'button',
+                onclick: async () => {
+                  try {
+                    await api.createDepartment({ name_ar: unit.nameAr, name_en: unit.nameEn });
+                    toast(t('dept.suggestAddedMsg'), 'success');
+                    ctx.refresh();
+                  } catch (error) {
+                    toast(error.message, 'error', 5000);
+                  }
+                },
+              },
+              `${i18n.pick(unit, 'name')} +`,
             ),
-            pending.length
-              ? h(
-                  'button',
-                  {
-                    class: 'btn sm primary',
-                    onclick: async () => {
-                      for (const unit of pending) {
-                        await api.createDepartment({ name_ar: unit.nameAr, name_en: unit.nameEn }).catch(() => {});
-                      }
-                      toast(t('dept.suggestAddedMsg'), 'success');
-                      ctx.refresh();
-                    },
-                  },
-                  t('dept.suggestAddAll'),
-                )
-              : null,
           ),
-        ],
+        ),
       })
     : null;
 
-  const rows = data.items.map((department) => ({
-    ...department,
-    _shift: department.shift ? i18n.pick(department.shift, 'name') : t('dept.noShift'),
-    _manager: department.manager ? i18n.pick(department.manager, 'name') : t('dept.noManager'),
-    _scope:
-      department.managerScope === 'department'
-        ? t('dept.scopeTagSingle')
-        : t('dept.scopeTagPerShift'),
-  }));
-
   const listCard = card({
-    title: t('dept.title'),
-    sub: `${i18n.fmtNumber(rows.length)} ${t('common.results')}`,
+    title: t('dept.listTitle'),
+    sub: `${i18n.fmtNumber(data.items.length)} ${t('common.results')}`,
     flush: true,
     actions: [
-      h(
-        'button',
-        {
-          class: 'btn ghost sm',
-          onclick: () => ctx.navigate(showArchived ? '#/departments' : '#/departments?archived'),
-        },
-        showArchived ? t('dept.active') : t('dept.showArchived'),
-      ),
-      h('button', { class: 'btn primary sm', onclick: () => openUnitForm(null) }, t('dept.add')),
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => ctx.navigate(showArchived ? '#/departments' : '#/departments?archived') }, showArchived ? t('dept.active') : t('dept.showArchived')),
+      canEdit ? h('button', { class: 'btn primary sm', type: 'button', onclick: () => openUnitForm(null) }, t('dept.add')) : null,
     ],
     body: table({
+      pageSize: 0,
       columns: [
-        { label: t('dept.code'), render: (row) => row.code },
-        { label: t('dept.unit'), render: (row) => i18n.pick(row, 'name') },
-        { label: t('dept.shift'), render: (row) => row._shift },
         {
-          label: t('dept.shiftsState', 'الشفتات'),
+          label: t('dept.unit'),
+          render: (row) => h('div', {}, h('b', {}, i18n.pick(row, 'name')), h('div', { class: 'hint' }, `${row.code}${row.isChemists ? ` · ${t('dept.chemistsTag')}` : ''}`)),
+        },
+        {
+          label: t('dept.managers'),
           render: (row) =>
             h(
               'div',
-              { class: 'btn-row', style: { gap: '4px' } },
-              ...(row.shiftRows || []).map((shiftRow) =>
-                h(
-                  'span',
-                  {
-                    class: 'pill',
-                    style: shiftRow.isOpen
-                      ? { background: 'var(--bg-soft)', fontSize: '11px' }
-                      : { background: 'var(--danger-soft, #fde8e8)', color: 'var(--danger, #b42318)', fontSize: '11px' },
-                    title: `${i18n.pick(shiftRow, 'name')} — ${shiftRow.isOpen ? t('dept.shiftOpen') : t('dept.shiftClosed')}`,
-                  },
-                  `${i18n.pick(shiftRow, 'name')} ${shiftRow.isOpen ? '·' : '✕'}`,
-                ),
-              ),
+              {},
+              managersText(row) || h('span', { class: 'muted' }, t('dept.noManager')),
+              row.gaps.map((gap) => h('div', { class: 'gap-line' }, `${t('deptGap.short')}: ${gapText(gap)}`)),
             ),
         },
-        { label: t('dept.shiftManager'), render: (row) => h('div', {}, h('div', {}, row._manager), h('div', { class: 'hint' }, row._scope)) },
+        { label: t('dept.how'), render: (row) => t(`deptScope.${row.managerScope}`) },
         { label: t('dept.employees'), align: 'end', render: (row) => i18n.fmtNumber(row.employeeCount) },
-        { label: t('common.status'), render: (row) => statusBadge(row.isActive ? 'active' : 'archived') },
+        ...(showArchived ? [{ label: t('common.status'), render: (row) => statusBadge(row.isActive ? 'active' : 'archived') }] : []),
         {
           label: t('common.actions'),
           render: (row) =>
             h(
               'div',
-              { class: 'btn-row' },
-              h('button', { class: 'btn sm ghost', onclick: () => openUnitForm(row) }, t('dept.edit')),
-              row.isActive
-                ? h('button', { class: 'btn sm ghost', onclick: () => archive(row) }, t('dept.archive'))
-                : h(
-                    'button',
-                    {
-                      class: 'btn sm ghost',
-                      onclick: async () => {
-                        try {
-                          await api.restoreDepartment(row.id);
-                          toast(t('dept.updated'), 'success');
-                          ctx.refresh();
-                        } catch (error) {
-                          toast(error.message, 'error');
-                        }
-                      },
-                    },
-                    t('dept.restore'),
-                  ),
+              { class: 'btn-row', style: { flexWrap: 'nowrap' } },
+              h('button', { class: 'btn sm ghost', type: 'button', onclick: () => openUnitForm(row) }, canEdit ? t('dept.edit') : t('dept.choose')),
+              canEdit ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => (row.isActive ? archive(row) : restore(row)) }, row.isActive ? t('dept.archive') : t('dept.restore')) : null,
             ),
         },
       ],
-      rows,
+      rows: data.items,
       empty: emptyState(t('dept.empty'), t('dept.add')),
     }),
   });
 
-  return h(
-    'div',
-    {},
-    pageHead({ title: t('dept.title'), sub: t('dept.sub') }),
-    h('div', { style: { marginBlockEnd: '16px' } }, shiftsCard),
-    suggestionsCard ? h('div', { style: { marginBlockEnd: '16px' } }, suggestionsCard) : null,
-    listCard,
-  );
+  return h('div', {}, pageHead({ title: t('dept.title'), sub: t('dept.pageSub') }), h('div', { class: 'grid', style: { gap: '16px' } }, gapsCard, shiftsCard, listCard, suggestionsCard));
 }

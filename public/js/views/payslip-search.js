@@ -113,7 +113,7 @@ export async function renderPayslipSearch(ctx) {
               { label: t('common.employee'), sticky: true, render: (row) => i18n.pick(row, 'name') },
               // The department is on the row because it is also a search key.
               { label: t('common.department'), render: (row) => i18n.pick(row, 'department') || '—' },
-              { label: t('pay.basis'), render: (row) => t(`pay.basis.${row.payBasis || 'per_shift'}`) },
+              { label: t('pay.basis'), render: (row) => t(`pay.basis.${row.payByPercent ? 'percent' : row.payBasis || 'per_shift'}`) },
               {
                 label: t('pay.net'),
                 align: 'end',

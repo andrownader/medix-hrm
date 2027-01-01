@@ -1,6 +1,6 @@
 /**
  * The monthly pay basis: an administrative employee is paid the full month,
- * not the shifts attended, while every other line (overtime, lateness at 2x,
+ * not the shifts attended, while every other line (overtime, lateness at 3x,
  * absence at 3x, insurance) stays exactly as it is for a shift-paid employee.
  *
  * Run with: node tests/monthly-basis.test.js
@@ -185,8 +185,8 @@ async function main() {
     // The shift has a grace period, so the lateness minutes are what the record
     // says, not the raw 45 from the clock times.
     const lateMinutes = Number(monthlyLine.breakdown?.lateMinutes || 0);
-    const expectedLate = Math.round(((lateMinutes / 60) * (1000 / 8) * 2) * 100) / 100;
-    check('lateness is still charged at 2x the hourly price, same for both',
+    const expectedLate = Math.round(((lateMinutes / 60) * (1000 / 8) * 3) * 100) / 100;
+    check('lateness is charged at 3x the hourly price, same for both',
       lateMinutes > 0 && near(deduction(monthlyLine, 'lateness'), expectedLate) && near(deduction(monthlyLine, 'lateness'), deduction(shiftLine, 'lateness')),
       { lateMinutes, expectedLate, monthly: deduction(monthlyLine, 'lateness'), shift: deduction(shiftLine, 'lateness') });
     check('overtime is still 2 hours at the hourly price, same for both',

@@ -1,8 +1,14 @@
-import { all, get, run, getSetting } from '../db.js';
+import { all, get, run, getSetting, transaction } from '../db.js';
 import { badRequest, conflict, forbidden, notFound } from '../http.js';
-import { FORMULA_CONFIRMED, FORMULA_VERSION, PENDING_QUESTIONS, computePayFromDays, dayPricing } from '../payroll.js';
-import { applyLoanDeductions, loanInstallmentFor, recordLoanDeduction } from './loans.js';
+import { FORMULA_CONFIRMED, FORMULA_VERSION, PENDING_QUESTIONS, computePayFromDays, dayPricing, roomForLoan } from '../payroll.js';
+import { applyLoanDeductions, loanInstallmentFor, loanOnPayslip, recordLoanDeduction, shortText } from '../services/loan-table.js';
+import { priceLoansAgain } from './draft-months.js';
 import { can } from '../auth.js';
+import { loadPayRules } from '../services/pay-rules.js';
+import { accountsOf, isSystemManager } from '../services/seats.js';
+import { notifyEmployee, notifyUser } from '../services/notify.js';
+import { OUTSIDE_ATTENDANCE } from '../services/employee-pay.js';
+import { openDays } from '../services/open-days.js';
 import { normalizeAccount } from '../bank.js';
 import { fillBankTemplate, MAX_TEMPLATE_BYTES, readBankTemplate } from '../bank-template.js';
 import { freezePayMethods, lineAccount, linePayMethod } from '../pay-method.js';
@@ -11,38 +17,65 @@ import { buildAlexBankXlsx } from '../xlsx.js';
 import { buildPayslipsPdf, payslipFileName, monthFileName } from '../payslip-pdf.js';
 import { canPrintAnyPayslip, canPrintPayslip, PAYSLIP_REFUSAL } from '../payslip-access.js';
 import { csvEscape } from '../csv.js';
+import { printedAt, sendPdf } from '../pdf/send.js';
 
 /**
  * Payroll runs.
  *
- * Money: this surface is restricted to the owner and HR, and while the formula is
- * unconfirmed it produces no amounts at all — a run can be prepared, snapshotted
- * and reviewed, never finalised. That is deliberate: a wrong payroll number is
- * worse than no number.
+ * Money: only the owner, the system manager and the finance manager see this
+ * surface. Finance prepares a month and sends it, the owner approves it, and the
+ * system manager can do either. Each is its own permission, so the access screen
+ * is the one place that decides who holds it.
  */
-function requirePayrollAdmin(user) {
-  // Preparing, approving or deleting a run moves money, so it is its own
-  // permission rather than a role name: the owner decides who holds it from the
-  // access screen, and nobody gets it by being called something. It starts on
-  // super_admin alone, so the behaviour today is unchanged.
-  if (!can(user, 'payroll.manage')) {
-    throw forbidden('تجهيز كشف الرواتب واعتماده لصاحب العمل');
+function requirePrepare(user) {
+  if (!can(user, 'payroll.manage')) throw forbidden('تجهيز كشف المرتبات للمدير المالي');
+}
+
+function requireApprove(user) {
+  if (!can(user, 'payroll.approve')) throw forbidden('اعتماد كشف المرتبات لصاحب العمل');
+}
+
+function requirePayrollView(user) {
+  if (!can(user, 'payroll.view')) throw forbidden('المرتبات لصاحب العمل ومدير النظام والمدير المالي بس');
+}
+
+function requirePrint(user) {
+  if (!can(user, 'payroll.print')) throw forbidden('طباعة المرتبات وملف البنك لصاحب العمل والمدير المالي');
+}
+
+/** What this account may do here, so a screen shows only the buttons that work. */
+const abilities = (user) => ({
+  prepare: can(user, 'payroll.manage'),
+  approve: can(user, 'payroll.approve'),
+  print: can(user, 'payroll.print'),
+});
+
+export const monthText = (row) => `${row.period_year}-${String(row.period_month).padStart(2, '0')}`;
+
+/** The name behind an account: the employee's, else its role. */
+export function accountName(db, userId, lang = 'ar') {
+  const row = get(
+    db,
+    `SELECT r.name_${lang} AS role, e.first_name_${lang} AS first, e.last_name_${lang} AS last
+     FROM users u JOIN roles r ON r.id = u.role_id LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?`,
+    [Number(userId || 0)],
+  );
+  return `${row?.first || ''} ${row?.last || ''}`.trim() || row?.role || '';
+}
+
+/** Tells every account of a role, except the one that did it. */
+export function tellAccounts(db, roleKey, exceptUserId, payload) {
+  for (const account of accountsOf(db, roleKey)) {
+    if (Number(account.userId) !== Number(exceptUserId)) notifyUser(db, account.userId, payload);
   }
 }
 
-/**
- * Reading runs is open to the owner, HR and the finance manager. The accounts
- * seat approves loans and releases money, but payroll itself is not its screen:
- * the owner restricted payroll to himself and Taha.
- */
-function requirePayrollView(user) {
-  // The owner's rule: payroll is Androw, رامي and طه. HR is for attendance, not
-  // for money, so an HR account gets a clear refusal instead of a blank screen.
-  // The check reads the permission, not the role name, so the owner's access
-  // screen is the one place that decides it.
-  if (!can(user, 'payroll.view')) {
-    throw forbidden('الرواتب لصاحب العمل والإدارة المالية فقط');
-  }
+/** Prices a draft again from today's records. An approved month is never touched. */
+export function rebuildDraft(db, runRow, rules = loadPayRules(db)) {
+  if (!runRow || runRow.status !== 'draft') return 0;
+  run(db, 'DELETE FROM loan_deductions WHERE run_id = ?', [runRow.id]);
+  run(db, 'DELETE FROM payroll_lines WHERE run_id = ?', [runRow.id]);
+  return fillRunLines(db, runRow.id, runRow.period_year, runRow.period_month, rules);
 }
 
 function monthRange(year, month) {
@@ -52,13 +85,62 @@ function monthRange(year, month) {
   return { from, to };
 }
 
-/** One payslip as the employee may see it: no amounts until the formula is approved. */
 /** The flat monthly insurance deduction, if an admin has switched it on. */
 function insuranceFor(db) {
   if (!getSetting(db, 'payroll.insurance_enabled', false)) return 0;
   return Number(getSetting(db, 'payroll.insurance_monthly', 10)) || 0;
 }
 
+const figure = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const dayMonth = (date) => `${Number(date.slice(8, 10))}/${Number(date.slice(5, 7))}`;
+
+/** What each rule came to on a line. A month saved before the numbers could change has one part for each. */
+function ruleParts(breakdown, key) {
+  // By the hour, an hour not worked was never paid, so none of them was ever taken.
+  if (!breakdown || breakdown.payBasis === 'hourly') return [];
+  if (breakdown.ruleUse) return breakdown.ruleUse[key] || [];
+  const hour = breakdown.shiftHourlyRate ?? breakdown.hourlyRate ?? null;
+  const saved = {
+    late: [breakdown.latenessMultiplier ?? 2, breakdown.latenessHours, hour, breakdown.latenessDeduction],
+    // A month saved before leaving early had a number of its own used the one for lateness.
+    early: [breakdown.earlyDepartureMultiplier ?? breakdown.latenessMultiplier ?? 2, breakdown.earlyDepartureHours, hour, breakdown.earlyDepartureDeduction],
+    overtime: [breakdown.overtimeMultiplier ?? 1, breakdown.overtimeHours, hour, breakdown.overtimeAmount],
+    absence: [breakdown.absenceMultiplier ?? 3, breakdown.absentDays, breakdown.shiftRate, breakdown.absenceDeduction],
+  }[key];
+  const [times, quantity, price, amount] = saved.map((value) => (value == null ? null : Number(value)));
+  if (!(amount > 0)) return [];
+  // Two shifts with two prices: the assigned one would not explain the amount.
+  const explains = price != null && Math.abs(quantity * price * times - amount) < Math.max(1, amount * 0.02);
+  return [{ times, quantity, price: explains ? price : null, amount, since: null }];
+}
+
+const RULE_WORDS = {
+  late: ['ساعة تأخير', 'h late', 'للساعة', 'an hour', 'بسعر ساعة كل شفت', "at each shift's hourly price"],
+  early: ['ساعة انصراف مبكر', 'h early', 'للساعة', 'an hour', 'بسعر ساعة كل شفت', "at each shift's hourly price"],
+  overtime: ['ساعة إضافي', 'h overtime', 'للساعة', 'an hour', 'بسعر ساعة كل شفت', "at each shift's hourly price"],
+  absence: ['يوم غياب', 'days absent', 'للشفت', 'a shift', 'بسعر كل شفت', "at each shift's price"],
+};
+
+/** Every part as the sheet prints it: how much, at what price, times what, and from which day. */
+function ruleRows(breakdown, key) {
+  const [unitAr, unitEn, perAr, perEn, mixedAr, mixedEn] = RULE_WORDS[key];
+  const parts = ruleParts(breakdown, key);
+  return parts.map((part, index) => {
+    const next = parts[index + 1]?.since;
+    const whenAr = part.since ? ` · من ${dayMonth(part.since)}` : next ? ` · قبل ${dayMonth(next)}` : '';
+    const whenEn = part.since ? ` · from ${dayMonth(part.since)}` : next ? ` · before ${dayMonth(next)}` : '';
+    const quantity = figure.format(part.quantity);
+    return {
+      amount: part.amount,
+      times: part.times,
+      since: part.since,
+      reasonAr: `${quantity} ${unitAr} ${part.price == null ? mixedAr : `× ${figure.format(part.price)} جنيه ${perAr}`} × ${part.times}${whenAr}`,
+      reasonEn: `${quantity} ${unitEn} ${part.price == null ? mixedEn : `× ${figure.format(part.price)} EGP ${perEn}`} × ${part.times}${whenEn}`,
+    };
+  });
+}
+
+/** One payslip as the employee may see it: no amounts until the formula is approved. */
 export function ownPayslip(db, line) {
   const company = get(db, 'SELECT name_ar, name_en FROM companies ORDER BY id LIMIT 1');
   // The shift this person actually works, for the header of the sheet.
@@ -79,8 +161,11 @@ export function ownPayslip(db, line) {
   const shift = shiftForEmployee(db, assigned, line.employee_id);
   const breakdown = line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown ?? null : null;
   const adjustments = line.adjustments_json ? JSON.parse(line.adjustments_json) : null;
-  // A month saved before the rule changed keeps the multiplier it was priced with.
-  const earlyTimes = breakdown?.earlyDepartureMultiplier ?? breakdown?.latenessMultiplier ?? 2;
+  const loan = loanOnPayslip(db, line.run_id, line.employee_id);
+  const unpaidLeaveDays = Number(breakdown?.unpaidLeaveDays || 0);
+  const openWageDays = Number(breakdown?.openWageDays || 0);
+  const ruleDeductions = (key, name, labelAr, labelEn) =>
+    ruleRows(breakdown, key).map((row, index) => ({ ...row, key: index ? `${name}-${index + 1}` : name, labelAr, labelEn }));
   const deductions = [
     {
       key: 'insurance',
@@ -92,11 +177,12 @@ export function ownPayslip(db, line) {
     },
     {
       key: 'loan',
-      labelAr: 'خصم سلفة',
-      labelEn: 'Loan installment',
+      labelAr: 'خصم قسط السلفة',
+      labelEn: 'Loan instalment',
       amount: line.loan_amount ?? null,
-      reasonAr: 'قسط السلفة الشهري',
-      reasonEn: 'Monthly loan installment',
+      // With what was due, when the pay did not cover all of it.
+      reasonAr: [loan?.number ? `قسط ${loan.number} من ${loan.months}` : 'قسط السلفة الشهري', shortText(loan)].filter(Boolean).join(' · '),
+      reasonEn: [loan?.number ? `Instalment ${loan.number} of ${loan.months}` : 'Monthly loan instalment', shortText(loan, 'en')].filter(Boolean).join(' · '),
     },
     // A deduction the manager raised and the owner approved, with its reason.
     ...((adjustments?.deductionItems || []).map((item, index) => ({
@@ -107,25 +193,29 @@ export function ownPayslip(db, line) {
       reasonAr: item.reasonAr || 'خصم معتمد',
       reasonEn: item.reasonAr || 'Approved deduction',
     }))),
-    { key: 'absence', labelAr: 'خصم الغياب', labelEn: 'Absence', amount: breakdown?.absenceDeduction ?? null, reasonAr: `الغياب يُحسب ${breakdown?.absenceMultiplier ?? 3} أضعاف قيمة الشفت`, reasonEn: `Absence counts ${breakdown?.absenceMultiplier ?? 3}× the shift price` },
+    // By the month, a day of leave charged to pay takes one day's wage off.
+    {
+      key: 'unpaidLeave',
+      labelAr: 'إجازة من غير مرتب',
+      labelEn: 'Unpaid leave',
+      amount: breakdown?.unpaidLeaveDeduction ?? null,
+      reasonAr: `${unpaidLeaveDays} يوم × ${figure.format(breakdown?.unpaidLeaveDayRate || 0)} جنيه لليوم`,
+      reasonEn: `${unpaidLeaveDays} days × ${figure.format(breakdown?.unpaidLeaveDayRate || 0)} EGP a day`,
+    },
+    // And so does a day with one punch, until somebody completes it.
+    {
+      key: 'openDays',
+      labelAr: 'أيام ناقصها بصمة',
+      labelEn: 'Days missing a punch',
+      amount: breakdown?.openDayDeduction ?? null,
+      reasonAr: `${openWageDays} يوم × ${figure.format(breakdown?.openDayRate || 0)} جنيه لليوم، مش محسوبة لحد ما تكتمل`,
+      reasonEn: `${openWageDays} days × ${figure.format(breakdown?.openDayRate || 0)} EGP a day, not counted until completed`,
+    },
+    ...ruleDeductions('absence', 'absence', 'خصم الغياب', 'Absence'),
     // Leaving early is money too: the engine deducts it, so the sheet has to
     // show it, or the rows add up to a net nobody can reproduce.
-    {
-      key: 'earlyDeparture',
-      labelAr: 'خصم الانصراف المبكر',
-      labelEn: 'Early departure',
-      amount: breakdown?.earlyDepartureDeduction ?? null,
-      reasonAr: `${breakdown?.earlyDepartureHours ?? 0} ساعة انصراف مبكر × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} جنيه للساعة${earlyTimes === 1 ? '' : ` × ${earlyTimes}`}`,
-      reasonEn: `${breakdown?.earlyDepartureHours ?? 0} h early × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} per hour${earlyTimes === 1 ? '' : ` × ${earlyTimes}`}`,
-    },
-    {
-      key: 'lateness',
-      labelAr: 'خصم التأخير',
-      labelEn: 'Lateness',
-      amount: breakdown?.latenessDeduction ?? null,
-      reasonAr: `${breakdown?.latenessHours ?? 0} ساعة تأخير × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} جنيه للساعة × ${breakdown?.latenessMultiplier ?? 2}`,
-      reasonEn: `${breakdown?.latenessHours ?? 0} h late × ${breakdown?.shiftHourlyRate ?? breakdown?.hourlyRate ?? 0} per hour × ${breakdown?.latenessMultiplier ?? 2}`,
-    },
+    ...ruleDeductions('early', 'earlyDeparture', 'خصم الانصراف المبكر', 'Early departure'),
+    ...ruleDeductions('late', 'lateness', 'خصم التأخير', 'Lateness'),
   ];
   return {
     id: line.id,
@@ -143,6 +233,12 @@ export function ownPayslip(db, line) {
     nameAr: line.employee_name_ar,
     nameEn: line.employee_name_en,
     payBasis: line.pay_basis,
+    // A share of his own work: the fixed part is the monthly salary, when he has one.
+    payByPercent: Boolean(breakdown?.byPercent),
+    noAttendance: Boolean(breakdown?.noAttendance),
+    workPercent: line.work_percent ?? null,
+    workAmount: line.work_amount ?? null,
+    workShare: FORMULA_CONFIRMED ? breakdown?.workShare ?? 0 : null,
     currency: line.currency,
     shiftRate: line.shift_rate,
     monthlySalary: line.monthly_salary ?? breakdown?.monthlySalary ?? null,
@@ -154,6 +250,11 @@ export function ownPayslip(db, line) {
     workedShifts: line.worked_shifts,
     leaveShifts: line.leave_shifts,
     absentShifts: line.absent_shifts,
+    // Approved leave charged to pay: not paid, and not an absence.
+    unpaidLeaveDays,
+    // One punch of two: not paid and not an absence. A holiday among them is paid as one he did not work.
+    openDays: (breakdown?.openDayList || []).length,
+    openHolidays: (breakdown?.openDayList || []).filter((day) => day.holiday).length,
     // Withheld while the wage formula is still a draft.
     grossAmount: FORMULA_CONFIRMED ? line.gross_amount : null,
     deductionAmount: FORMULA_CONFIRMED ? line.deduction_amount : null,
@@ -170,7 +271,18 @@ export function ownPayslip(db, line) {
       amount: FORMULA_CONFIRMED ? item.amount : null,
     })),
     incentiveAmount: FORMULA_CONFIRMED ? line.incentive_amount : null,
+    // What the owner gave, each with its own occasion.
+    bonuses: (adjustments?.bonuses || []).map((item) => ({
+      kind: item.kind,
+      labelAr: BONUS_KINDS[item.kind]?.[0] || BONUS_KINDS.bonus[0],
+      labelEn: BONUS_KINDS[item.kind]?.[1] || BONUS_KINDS.bonus[1],
+      reasonAr: item.reason_ar,
+      amount: FORMULA_CONFIRMED ? item.amount : null,
+    })),
+    bonusAmount: FORMULA_CONFIRMED ? Number(line.bonus_amount || 0) : null,
     loanAmount: FORMULA_CONFIRMED ? line.loan_amount ?? 0 : null,
+    // The whole loan, which instalment this is, and what is left after it.
+    loan: FORMULA_CONFIRMED ? loan : null,
     deductionApprovedAmount: FORMULA_CONFIRMED ? adjustments?.deductionAmount ?? 0 : null,
     deductionItems: (adjustments?.deductionItems || []).map((item) => ({
       amount: FORMULA_CONFIRMED ? item.amount : null,
@@ -185,6 +297,7 @@ export function ownPayslip(db, line) {
     overtimeMinutes: breakdown?.overtimeMinutes ?? 0,
     overtimeHours: breakdown?.overtimeHours ?? 0,
     overtimeAmount: FORMULA_CONFIRMED ? breakdown?.overtimeAmount ?? null : null,
+    overtimeRows: FORMULA_CONFIRMED ? ruleRows(breakdown, 'overtime') : [],
     hourlyRate: breakdown?.hourlyRate ?? null,
     shiftHourlyRate: breakdown?.shiftHourlyRate ?? null,
     lateHours: breakdown?.latenessHours ?? 0,
@@ -192,8 +305,17 @@ export function ownPayslip(db, line) {
   };
 }
 
-function serializeRun(row) {
+/** Whose turn a month is: finance until it is sent, then the owner, then nobody. */
+const turnOf = (row) => (row.status !== 'draft' ? 'done' : row.submitted_at ? 'owner' : 'finance');
+
+function serializeRun(db, row) {
   return {
+    turn: turnOf(row),
+    submittedAt: row.submitted_at || null,
+    approvedByAr: row.approved_by_user_id ? accountName(db, row.approved_by_user_id) : null,
+    approvedByEn: row.approved_by_user_id ? accountName(db, row.approved_by_user_id, 'en') : null,
+    // Signed by the system manager in the owner's place.
+    standIn: Boolean(row.stand_in),
     id: row.id,
     periodYear: row.period_year,
     periodMonth: row.period_month,
@@ -269,6 +391,22 @@ export function runPriceGaps(db, runId) {
       snapshot = {};
     }
     const breakdown = snapshot.breakdown || {};
+    // His share cannot be worked out before finance types what his work came to.
+    if (breakdown.missingWork === true) {
+      gaps.push({
+        employeeId: line.employee_id,
+        employeeCode: line.employee_code,
+        nameAr: line.employee_name_ar,
+        nameEn: line.employee_name_en,
+        payBasis: line.pay_basis,
+        days: 0,
+        dates: [],
+        shiftNames: [],
+        workMissing: true,
+        reason: 'work-not-entered',
+      });
+      continue;
+    }
     const missing = breakdown.missingRate === true || snapshot.missingRate === true;
     if (!missing) continue;
     const detail = snapshot.missingRateDetail || breakdown.missingRateDetail || [];
@@ -283,6 +421,8 @@ export function runPriceGaps(db, runId) {
       dates: detail.map((item) => item.date).filter(Boolean),
       shiftNames,
       monthlyNoSalary: breakdown.missingMonthly === true,
+      // He works outside, so what is missing is his fixed part or his percentage.
+      outsideNoPay: breakdown.missingMonthly === true && breakdown.noAttendance === true,
       hourlyNoRate: breakdown.missingHourly === true,
       reason: breakdown.missingMonthly === true
         ? 'monthly-without-salary'
@@ -300,17 +440,57 @@ export function priceGapMessage(gaps) {
   const named = gaps.lines
     .slice(0, 3)
     .map((line) => {
+      if (line.workMissing) return `${line.nameAr} (قيمة شغله في الشهر لسه متكتبتش)`;
       if (line.noPrice) return `${line.nameAr} (مفيش سعر شفت متسجل)`;
+      if (line.outsideNoPay) return `${line.nameAr} (مندوب من غير مرتب ثابت ولا نسبة)`;
       if (line.monthlyNoSalary) return `${line.nameAr} (شهري بدون راتب شهري ولا سعر للشفت المسند)`;
       if (line.hourlyNoRate) return `${line.nameAr} (بالساعة بدون سعر للساعة)`;
-      const shifts = line.shiftNames.length ? `شفت ${line.shiftNames.join(' و ')}` : 'شفت غير محدد السعر';
+      const shifts = line.shiftNames.length ? line.shiftNames.join(' و ') : 'شفت غير محدد السعر';
       const days = line.days ? ` — ${line.days} يوم` : '';
       return `${line.nameAr} (${shifts}${days})`;
     })
     .join(' · ');
   const more = gaps.count > 3 ? ` وغيرهم ${gaps.count - 3}` : '';
+  if (gaps.lines.every((line) => line.workMissing)) {
+    return `الكشف ناقصه قيمة شغل ${gaps.count === 1 ? 'واحد' : gaps.count} بيقبض نسبة، فمينفعش يتعمد: ${named}${more}. اكتبها وبعدها اعتمده.`;
+  }
   return `الكشف فيه ${gaps.count} سطر من غير سعر شفت، فمينفعش يتعمد: ${named}${more}. حدد الأسعار وبعدها اعتمده.`;
 }
+
+/** Everybody a month pays, with all that pricing him reads from his file. */
+const payrollPeople = (db) =>
+  all(
+    db,
+    `SELECT e.id, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en,
+            e.shift_rate, e.basic_salary, e.pay_basis, e.monthly_salary, e.hourly_rate, e.pay_by_percent, e.work_percent,
+            e.shift_id, e.department_id, e.religion, ${OUTSIDE_ATTENDANCE} AS outside_attendance
+     FROM employees e WHERE e.archived_at IS NULL AND e.employment_status <> 'terminated' ORDER BY e.employee_code`,
+  );
+
+/**
+ * How one person is paid for a month. Somebody who works outside is never priced by
+ * the shift or the hour, and a price left from before he did is not his pay.
+ */
+function payTerms(db, employee, year, month) {
+  const basis = employee.pay_basis || 'per_shift';
+  const outside = Boolean(employee.outside_attendance);
+  const byPercent = Number(employee.pay_by_percent) === 1;
+  return {
+    payBasis: outside ? 'monthly' : basis,
+    monthlySalary: outside && basis !== 'monthly' ? null : employee.monthly_salary,
+    hourlyRate: employee.hourly_rate,
+    payByPercent: byPercent,
+    workPercent: byPercent ? employee.work_percent : null,
+    workAmount: byPercent
+      ? get(db, 'SELECT work_amount FROM employee_month_work WHERE employee_id = ? AND period_year = ? AND period_month = ?', [employee.id, year, month])?.work_amount ?? null
+      : null,
+  };
+}
+
+/** What the owner gives, apart from finance's own incentives: both are rows of `payroll_adjustments`. */
+export const BONUS_KINDS = { bonus: ['مكافأة', 'Bonus'], greeting: ['معايدة', 'Holiday gift'] };
+export const IS_BONUS = `source IN (${Object.keys(BONUS_KINDS).map((key) => `'${key}'`).join(', ')})`;
+const sumOf = (rows) => rows.reduce((total, row) => total + Number(row.amount || 0), 0);
 
 /** Every line of a run, priced from the days worked and the month's adjustments.
  *  Shared by run creation and by the refresh a newly approved deduction triggers,
@@ -322,17 +502,18 @@ export function priceGapMessage(gaps) {
  * so it prices the month with the same helpers the run uses. A test holds this
  * to the run's own figure for the same month, so the two cannot drift apart.
  */
-export function previewMonthLine(db, employee, year, month) {
+export function previewMonthLine(db, employee, year, month, rules = loadPayRules(db)) {
   const { from, to } = monthRange(year, month);
-  const pricing = dayPricing(db, employee, from, to, { payBasis: employee.pay_basis || 'per_shift' });
+  const terms = payTerms(db, employee, year, month);
+  const pricing = dayPricing(db, employee, from, to, { payBasis: terms.payBasis, rules });
   const insurance = insuranceFor(db);
-  const incentives = all(
-    db,
-    `SELECT amount FROM payroll_adjustments
-     WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive'`,
-    [employee.id, year, month],
-  );
-  const incentiveTotal = incentives.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const extras = (which) =>
+    sumOf(all(
+      db,
+      `SELECT amount FROM payroll_adjustments
+       WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive' AND ${which}`,
+      [employee.id, year, month],
+    ));
   const loanPart = loanInstallmentFor(db, employee.id, year, month);
   const deductionRows = all(
     db,
@@ -342,12 +523,11 @@ export function previewMonthLine(db, employee, year, month) {
   );
   const deductionItems = deductionRows.map((row) => ({ amount: Number(row.amount || 0) }));
   const pay = computePayFromDays({
-    payBasis: employee.pay_basis || 'per_shift',
+    ...terms,
     pricing,
-    monthlySalary: employee.monthly_salary,
-    hourlyRate: employee.hourly_rate,
     insuranceAmount: insurance,
-    incentiveAmount: incentiveTotal,
+    incentiveAmount: extras(`NOT ${IS_BONUS}`),
+    bonusAmount: extras(IS_BONUS),
     loanAmount: loanPart ? loanPart.amount : 0,
     deductionAmount: deductionItems.reduce((sum, item) => sum + item.amount, 0),
     deductionItems,
@@ -355,14 +535,9 @@ export function previewMonthLine(db, employee, year, month) {
   return { gross: pay.gross, deductions: pay.deductions, net: pay.net };
 }
 
-export function fillRunLines(db, runId, year, month) {
+export function fillRunLines(db, runId, year, month, rules = loadPayRules(db)) {
   const { from, to } = monthRange(year, month);
-    const employees = all(
-      db,
-      `SELECT id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en,
-              shift_rate, basic_salary, pay_basis, monthly_salary, hourly_rate, shift_id, department_id, religion
-       FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated' ORDER BY employee_code`,
-    );
+    const employees = payrollPeople(db);
     for (const employee of employees) {
       // The price of one shift. Never the old basic_salary: that figure was a
       // monthly number, and treating it as a shift price would multiply it.
@@ -370,23 +545,27 @@ export function fillRunLines(db, runId, year, month) {
       // Every attendance day is priced from the shift that day carried. The
       // legacy single price is only the price of the assigned shift, and a day
       // with no price is flagged instead of borrowing another shift's rate.
-      const pricing = dayPricing(db, employee, from, to, { payBasis: employee.pay_basis || 'per_shift' });
+      const terms = payTerms(db, employee, year, month);
+      const pricing = dayPricing(db, employee, from, to, { payBasis: terms.payBasis, rules });
       const counts = pricing.counts;
       // Snapshot only. The count that will be multiplied is left null until the
       // owner says whether it is worked or scheduled shifts.
       // Insurance and incentives are adjustment lines, frozen here.
       const insurance = insuranceFor(db);
-      const incentives = all(
+      const extras = all(
         db,
-        `SELECT id, amount, reason_ar FROM payroll_adjustments
-         WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive'`,
+        `SELECT id, amount, reason_ar, source, ${IS_BONUS} AS is_bonus FROM payroll_adjustments
+         WHERE employee_id = ? AND period_year = ? AND period_month = ? AND kind = 'incentive' ORDER BY id`,
         [employee.id, year, month],
       );
-      const incentiveTotal = incentives.reduce((sum, item) => sum + Number(item.amount || 0), 0);
-      // The loan installment this month, if the employee has an active loan. It is
-      // recorded against the month so a re-prepared run cannot charge it twice.
+      // Finance's incentives and the owner's bonuses are two columns and never one
+      // figure: each row is in exactly one of them.
+      const incentives = extras.filter((row) => !row.is_bonus).map(({ id, amount, reason_ar }) => ({ id, amount, reason_ar }));
+      const incentiveTotal = sumOf(incentives);
+      const bonuses = extras.filter((row) => row.is_bonus).map(({ id, amount, reason_ar, source }) => ({ id, amount, reason_ar, kind: source }));
+      const bonusTotal = sumOf(bonuses);
+      // The loan installment due this month, if the employee has an active loan.
       const loanPart = loanInstallmentFor(db, employee.id, year, month);
-      const loanAmount = loanPart ? loanPart.amount : 0;
       // Deductions the owner approved for this month, each with its reason.
       const deductionRows = all(
         db,
@@ -408,23 +587,21 @@ export function fillRunLines(db, runId, year, month) {
         'SELECT * FROM payroll_advances WHERE employee_id = ? AND period_year = ? AND period_month = ?',
         [employee.id, year, month],
       );
-      const payInputs = {
-        payBasis: employee.pay_basis || 'per_shift',
+      const pay = computePayFromDays({
+        ...terms,
         pricing,
-        monthlySalary: employee.monthly_salary,
-        hourlyRate: employee.hourly_rate,
         insuranceAmount: insurance,
         incentiveAmount: incentiveTotal,
-        loanAmount,
+        bonusAmount: bonusTotal,
+        loanAmount: loanPart ? loanPart.amount : 0,
         deductionAmount,
         deductionItems,
-      };
-      const pay = computePayFromDays({
-        ...payInputs,
         advanceAmount: Number(advanceRow?.amount || 0),
         advancePaidOn: advanceRow?.paid_on || null,
       });
       const rate = pay.breakdown.shiftRate;
+      // What the pay could cover of it: this, and not what was due, is what he paid back.
+      const loanAmount = pay.breakdown.loanAmount;
       run(
         db,
         `INSERT INTO payroll_lines
@@ -432,15 +609,16 @@ export function fillRunLines(db, runId, year, month) {
             shift_rate, monthly_salary, hourly_rate, worked_hours, paid_shifts, shift_count,
             scheduled_shifts, worked_shifts, leave_shifts, absent_shifts, gross_amount,
             deduction_amount, net_amount, currency, incentive_amount, insurance_amount, loan_amount,
-            adjustments_json, snapshot_json, computed_at, advance_amount, advance_paid_on, payable_amount)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            adjustments_json, snapshot_json, computed_at, advance_amount, advance_paid_on, payable_amount,
+            work_amount, work_percent, bonus_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           runId,
           employee.id,
           employee.employee_code,
           `${employee.first_name_ar} ${employee.last_name_ar}`,
           `${employee.first_name_en} ${employee.last_name_en}`,
-          employee.pay_basis || 'per_shift',
+          terms.payBasis,
           rate,
           pay.breakdown.monthlySalary,
           // The record's own rate, not a figure derived from a shift price.
@@ -461,9 +639,12 @@ export function fillRunLines(db, runId, year, month) {
           JSON.stringify({
             incentives,
             incentiveTotal,
+            bonuses,
+            bonusTotal,
             insurance,
             loanAmount,
             loanId: loanPart?.loan?.id ?? null,
+            loan: loanPart?.slipFor(loanAmount) ?? null,
             deductionItems,
             deductionAmount,
           }),
@@ -484,20 +665,136 @@ export function fillRunLines(db, runId, year, month) {
           pay.breakdown.advanceAmount,
           pay.breakdown.advancePaidOn,
           pay.breakdown.payableAmount,
+          pay.breakdown.workAmount,
+          pay.breakdown.workPercent,
+          bonusTotal,
         ],
       );
+      // Recorded against the month, so a re-prepared run cannot charge it twice. A month
+      // that could take nothing is recorded too, at zero: it is history, and it is used.
       if (loanPart) {
         recordLoanDeduction(db, {
           loanId: loanPart.loan.id,
           runId: Number(runId),
           year,
           month,
-          amount: loanPart.amount,
+          amount: loanAmount,
         });
       }
     }
 
   return employees.length;
+}
+
+/** Every line of a month as the sheet shows it: the screen, the PDF and the cash sheet read this. */
+export function runLines(db, runId) {
+  return all(
+    db,
+    `SELECT l.*, d.name_ar AS department_ar, d.name_en AS department_en,
+            e.pay_method AS employee_pay_method, e.bank_account AS employee_bank_account
+     FROM payroll_lines l
+     LEFT JOIN employees e ON e.id = l.employee_id
+     LEFT JOIN departments d ON d.id = e.department_id
+     WHERE l.run_id = ? ORDER BY l.employee_code`,
+    [Number(runId)],
+  ).map((line) => {
+    const snapshot = line.snapshot_json ? JSON.parse(line.snapshot_json) : null;
+    const breakdown = snapshot?.breakdown ?? null;
+    return {
+      id: line.id,
+      employeeId: line.employee_id,
+      employeeCode: line.employee_code,
+      // The department rides along so the payslip list can be searched by it.
+      departmentAr: line.department_ar,
+      departmentEn: line.department_en,
+      nameAr: line.employee_name_ar,
+      nameEn: line.employee_name_en,
+      payBasis: line.pay_basis,
+      shiftRate: line.shift_rate,
+      monthlySalary: line.monthly_salary ?? null,
+      // A share of his own work: its value this month, the percentage, and what it came to.
+      payByPercent: Boolean(breakdown?.byPercent),
+      workPercent: line.work_percent ?? null,
+      workAmount: line.work_amount ?? null,
+      workShare: breakdown?.workShare ?? 0,
+      missingWork: breakdown?.missingWork === true,
+      payMethod: linePayMethod(line),
+      hourlyRate: line.hourly_rate ?? null,
+      workedHours: line.worked_hours ?? null,
+      // A line with no days to price is not a missing price: flagging it put a
+      // false «الشفت من غير سعر» alarm on employees who had no shifts at all.
+      missingRate: snapshot
+        ? snapshot.missingRate === true
+        : line.shift_rate == null &&
+          Number(line.scheduled_shifts || 0) + Number(line.paid_shifts || 0) + Number(line.absent_shifts || 0) > 0,
+      missingRateDays: snapshot?.missingRateDays ?? 0,
+      shiftBreakdown: snapshot?.shiftBreakdown ?? null,
+      paidShifts: line.paid_shifts,
+      shiftCount: line.shift_count,
+      scheduledShifts: line.scheduled_shifts,
+      workedShifts: line.worked_shifts,
+      leaveShifts: line.leave_shifts,
+      absentShifts: line.absent_shifts,
+      // Overtime and lateness as money on the line itself, so the run sheet
+      // shows why the net differs from the gross instead of only the totals.
+      overtimeHours: breakdown?.overtimeHours ?? 0,
+      overtimeAmount: breakdown?.overtimeAmount ?? 0,
+      lateHours: breakdown?.latenessHours ?? 0,
+      latenessAmount: breakdown?.latenessDeduction ?? 0,
+      earlyAmount: breakdown?.earlyDepartureDeduction ?? 0,
+      // How each of them was worked out, a row for each value the number had.
+      ruleRows: Object.fromEntries(['absence', 'late', 'early', 'overtime'].map((key) => [key, ruleRows(breakdown, key)])),
+      // Leave charged to pay: the days, and what a monthly salary lost for them.
+      unpaidLeaveDays: breakdown?.unpaidLeaveDays ?? 0,
+      unpaidLeaveAmount: breakdown?.unpaidLeaveDeduction ?? 0,
+      // Days with one punch of two, and what a monthly salary lost for them.
+      openDays: (breakdown?.openDayList || []).length,
+      openDayAmount: breakdown?.openDayDeduction ?? 0,
+      incentiveAmount: line.incentive_amount,
+      // The owner's bonuses and holiday gifts, never inside the incentives.
+      bonusAmount: Number(line.bonus_amount || 0),
+      bonusItems: line.adjustments_json ? JSON.parse(line.adjustments_json).bonuses ?? [] : [],
+      insuranceAmount: line.insurance_amount,
+      loanAmount: line.loan_amount ?? null,
+      // The instalment of the month. More than what was taken when the pay did not cover it.
+      loanDue: breakdown?.loanDue ?? line.loan_amount ?? null,
+      deductionItems: line.adjustments_json ? JSON.parse(line.adjustments_json).deductionItems ?? [] : [],
+      grossAmount: line.gross_amount,
+      // Manager deductions approved for the month, on their own; the column
+      // keeps the total of every deduction, insurance and loans included.
+      deductionAmount: breakdown?.deductionAmount ?? 0,
+      totalDeductions: line.deduction_amount,
+      netAmount: line.net_amount,
+      // The advance handed over in cash earlier in the month, and what is
+      // still to pay on the usual day.
+      advanceAmount: Number(line.advance_amount || 0),
+      advancePaidOn: line.advance_paid_on || null,
+      payableAmount: Number(line.payable_amount ?? line.net_amount ?? 0),
+      currency: line.currency,
+      breakdown,
+    };
+  });
+}
+
+/**
+ * Whose pay does not cover his instalment, with what was due and what is taken. Finance
+ * reads it before sending the month. Somebody whose line has no price yet is not one of
+ * them: that is said where the missing price is.
+ */
+export const shortOfLoan = (lines) =>
+  lines
+    .filter((line) => Number(line.loanDue || 0) > Number(line.loanAmount || 0) && !line.missingRate && !line.missingWork)
+    .map((line) => ({ employeeId: line.employeeId, employeeCode: line.employeeCode, nameAr: line.nameAr, nameEn: line.nameEn, due: line.loanDue, amount: line.loanAmount }));
+
+/**
+ * A draft priced before an instalment was held to what the pay covers would record money
+ * nobody collected. It is priced again first.
+ */
+function refuseOldPrices(db, runId) {
+  const old = all(db, 'SELECT snapshot_json FROM payroll_lines WHERE run_id = ? AND loan_amount > 0', [runId])
+    .map((line) => JSON.parse(line.snapshot_json || '{}').breakdown)
+    .some((breakdown) => breakdown && breakdown.loanDue === undefined && roomForLoan(breakdown) < Number(breakdown.loanAmount || 0));
+  if (old) throw conflict('الكشف ده اتحسب قبل تعديل قسط السلفة، وفيه قسط أكبر من المرتب. المدير المالي يحسبه تاني وبعدها يتبعت ويتعمد.');
 }
 
 /** The bank's sheet in use: the last one uploaded. */
@@ -534,37 +831,124 @@ function describeTemplate(db, user) {
   };
 }
 
+/**
+ * Prices a draft again after finance changed something in it. A month that was
+ * already with the owner comes back to finance: he never approves figures that
+ * moved while he was looking at them.
+ */
+export function reprepareDraft(db, runRow) {
+  const lines = rebuildDraft(db, runRow);
+  if (runRow?.status === 'draft') run(db, 'UPDATE payroll_runs SET submitted_at = NULL WHERE id = ?', [runRow.id]);
+  return lines;
+}
+
+/** What a month's own lines say of its open days: whose, which date, what is missing, and what completing it brings. */
+function openDaysOf(db, runId) {
+  const shifts = new Map(all(db, 'SELECT id, name_ar, name_en FROM shifts').map((row) => [Number(row.id), row]));
+  const items = all(db, 'SELECT employee_id, employee_code, employee_name_ar, employee_name_en, snapshot_json FROM payroll_lines WHERE run_id = ? ORDER BY employee_code', [runId]).flatMap((line) =>
+    (JSON.parse(line.snapshot_json || '{}').breakdown?.openDayList || []).map((day) => ({
+      recordId: day.recordId,
+      employeeId: line.employee_id,
+      employeeCode: line.employee_code,
+      nameAr: line.employee_name_ar,
+      nameEn: line.employee_name_en,
+      date: day.date,
+      missing: day.missing,
+      holiday: day.holiday,
+      shiftAr: shifts.get(day.shiftId)?.name_ar || null,
+      shiftEn: shifts.get(day.shiftId)?.name_en || null,
+      amount: day.amount,
+    })),
+  );
+  return {
+    count: items.length,
+    people: new Set(items.map((item) => item.employeeId)).size,
+    amount: Math.round(items.reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100,
+    // By the hour nobody knows what a day comes to before its time is written.
+    unknown: items.filter((item) => item.amount == null).length,
+    items,
+  };
+}
+
+/**
+ * A day becomes open by the clock, when its shift ends, and stops being open when he
+ * checks out late: nobody changed anything a draft could hear of. So whoever opens the
+ * month, sends it or approves it gets it priced by the days as they are now. True when
+ * the figures moved. A month with the owner stays with him: it is he who is looking.
+ */
+export function refreshOpenDays(ctx, runRow) {
+  if (runRow?.status !== 'draft') return false;
+  const { from, to } = monthRange(runRow.period_year, runRow.period_month);
+  const inRun = new Set(all(ctx.db, 'SELECT employee_id FROM payroll_lines WHERE run_id = ?', [runRow.id]).map((row) => Number(row.employee_id)));
+  const ids = (days) => days.map((day) => day.recordId).sort((a, b) => a - b).join();
+  const priced = () => ids(openDaysOf(ctx.db, runRow.id).items);
+  const before = priced();
+  if (before === ids(openDays(ctx.db, { from, to }).filter((day) => inRun.has(day.employeeId)))) return false;
+  transaction(ctx.db, () => {
+    const employees = rebuildDraft(ctx.db, runRow);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'payroll.run.recompute', 'payroll_run', ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(runRow.id), JSON.stringify({ reason: 'open-days', year: runRow.period_year, month: runRow.period_month, employees }), ctx.ip || null],
+    );
+  });
+  return priced() !== before;
+}
+
+/** Nobody sends or approves figures that moved after he opened them: he sees the new ones first. */
+function refuseMovedFigures(ctx, runRow) {
+  if (!refreshOpenDays(ctx, runRow)) return;
+  throw conflict('فيه أيام بصمتها اتغيّرت وإنت فاتح الكشف، فاتحسب تاني. راجع الأرقام الجديدة وكمّل.', { repriced: true });
+}
+
+/** Each person hears of what the owner gave him when the month is approved, and not before. */
+function tellBonuses(db, runRow) {
+  for (const line of all(db, 'SELECT employee_id, adjustments_json FROM payroll_lines WHERE run_id = ? AND bonus_amount > 0', [runRow.id])) {
+    const bonuses = JSON.parse(line.adjustments_json || '{}').bonuses || [];
+    const [only] = bonuses;
+    notifyEmployee(db, line.employee_id, {
+      type: 'bonus',
+      titleAr: bonuses.length === 1 ? `ليك ${BONUS_KINDS[only.kind][0]}: ${only.reason_ar}` : `ليك مكافآت ومعايدات: ${bonuses.map((row) => row.reason_ar).join('، ')}`,
+      titleEn: bonuses.length === 1 ? `${BONUS_KINDS[only.kind][1]} for you: ${only.reason_ar}` : `Bonuses for you: ${bonuses.map((row) => row.reason_ar).join(', ')}`,
+      bodyAr: `هتلاقي المبلغ في كشف مرتبك لشهر ${monthText(runRow)}.`,
+      bodyEn: `The amount is on your payslip for ${monthText(runRow)}.`,
+      link: '#/my-payslips',
+    });
+  }
+}
+
 export function registerPayrollRoutes(router) {
   router.get('/api/payroll/runs', (ctx) => {
     requirePayrollView(ctx.user);
     return {
       formulaConfirmed: FORMULA_CONFIRMED,
       pendingQuestions: FORMULA_CONFIRMED ? [] : PENDING_QUESTIONS,
-      // Payslip printing is narrower than payroll itself, so the screen asks.
-      canPrintPayslips: canPrintAnyPayslip(ctx.db, ctx.user),
+      can: abilities(ctx.user),
+      canPrintPayslips: canPrintAnyPayslip(ctx.user),
       items: all(
         ctx.db,
         `SELECT r.*, (SELECT COUNT(*) FROM payroll_lines l WHERE l.run_id = r.id) AS lines
          FROM payroll_runs r ORDER BY r.period_year DESC, r.period_month DESC LIMIT 36`,
-      ).map((row) => ({ ...serializeRun(row), lines: Number(row.lines || 0) })),
+      ).map((row) => ({ ...serializeRun(ctx.db, row), lines: Number(row.lines || 0) })),
     };
   });
 
   /** Creates (or returns) the run for a month and snapshots every employee. */
   router.post('/api/payroll/runs', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const year = Number(body.year);
     const month = Number(body.month);
     if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
-      throw badRequest('year and month are required');
+      throw badRequest('اختار الشهر والسنة');
     }
     const existing = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month]);
     if (existing) {
       if (existing.status === 'approved' || existing.status === 'paid') {
-        throw conflict('This month is already approved; a new run would rewrite history');
+        throw conflict('الشهر ده معتمد خلاص، فمينفعش يتجهز تاني');
       }
-      return { run: serializeRun(existing), created: false };
+      return { run: serializeRun(ctx.db, existing), created: false };
     }
 
     const { from, to } = monthRange(year, month);
@@ -583,7 +967,7 @@ export function registerPayrollRoutes(router) {
        VALUES (?, ?, 'payroll.run.create', 'payroll_run', ?, ?, ?)`,
       [ctx.user.companyId, ctx.user.id, String(runId), JSON.stringify({ year, month, employees: employeeCount }), ctx.ip || null],
     );
-    return { run: serializeRun(get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [runId])), created: true };
+    return { run: serializeRun(ctx.db, get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [runId])), created: true };
   });
 
   /**
@@ -595,16 +979,14 @@ export function registerPayrollRoutes(router) {
    * re-create it. An approved or paid month is refused: its numbers are history.
    */
   router.post('/api/payroll/runs/:id/recompute', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
-    if (!runRow) throw notFound('Payroll run not found');
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
     if (!['draft'].includes(runRow.status)) {
       throw conflict('الكشف معتمد خلاص، ما ينفعش يتحسب تاني');
     }
     const before = get(ctx.db, 'SELECT COUNT(*) AS c, COALESCE(SUM(net_amount), 0) AS net FROM payroll_lines WHERE run_id = ?', [runRow.id]);
-    run(ctx.db, 'DELETE FROM loan_deductions WHERE run_id = ?', [runRow.id]);
-    run(ctx.db, 'DELETE FROM payroll_lines WHERE run_id = ?', [runRow.id]);
-    const employees = fillRunLines(ctx.db, runRow.id, runRow.period_year, runRow.period_month);
+    const employees = reprepareDraft(ctx.db, runRow);
     const after = get(ctx.db, 'SELECT COUNT(*) AS c, COALESCE(SUM(net_amount), 0) AS net FROM payroll_lines WHERE run_id = ?', [runRow.id]);
     run(
       ctx.db,
@@ -626,7 +1008,7 @@ export function registerPayrollRoutes(router) {
     );
     return {
       ok: true,
-      run: serializeRun(get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [runRow.id])),
+      run: serializeRun(ctx.db, get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [runRow.id])),
       employees,
       before: { lines: Number(before.c), net: Number(before.net) },
       after: { lines: Number(after.c), net: Number(after.net) },
@@ -640,15 +1022,6 @@ export function registerPayrollRoutes(router) {
     return { runRow, locked: Boolean(runRow && ['approved', 'paid'].includes(runRow.status)) };
   };
 
-  const advanceEmployees = (db) =>
-    all(
-      db,
-      `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
-              monthly_salary, hourly_rate, shift_id, department_id, religion
-       FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
-       ORDER BY employee_code`,
-    );
-
   // The month's gross per person: the run's own figure when the month has been
   // prepared, otherwise the same pricing the run would do.
   const grossForPeriod = (db, year, month, runRow) => {
@@ -659,28 +1032,21 @@ export function registerPayrollRoutes(router) {
       }
       return map;
     }
-    for (const employee of advanceEmployees(db)) {
-      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month).gross || 0));
+    const rules = loadPayRules(db);
+    for (const employee of payrollPeople(db)) {
+      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month, rules).gross || 0));
     }
     return map;
   };
 
   const money2 = (value) => Math.round(Number(value || 0) * 100) / 100;
 
-  /** Re-price a draft run so the lines carry the advance that was just recorded. */
-  const reprepareDraft = (db, runRow) => {
-    if (!runRow || runRow.status !== 'draft') return 0;
-    run(db, 'DELETE FROM loan_deductions WHERE run_id = ?', [runRow.id]);
-    run(db, 'DELETE FROM payroll_lines WHERE run_id = ?', [runRow.id]);
-    return fillRunLines(db, runRow.id, runRow.period_year, runRow.period_month);
-  };
-
   /**
    * The advance screen: every person in the month, their gross, the advance
    * already recorded and what is left to hand over on payday.
    */
   router.get('/api/payroll/advances', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const year = Number(ctx.query.get('year') || new Date().getFullYear());
     const month = Number(ctx.query.get('month') || new Date().getMonth() + 1);
     const percentInput = ctx.query.get('percent');
@@ -693,7 +1059,7 @@ export function registerPayrollRoutes(router) {
         row,
       ]),
     );
-    const items = advanceEmployees(ctx.db).map((employee) => {
+    const items = payrollPeople(ctx.db).map((employee) => {
       const grossAmount = money2(gross.get(Number(employee.id)) || 0);
       const row = saved.get(Number(employee.id));
       // Somebody already paid shows what he was paid, whatever is being previewed.
@@ -732,7 +1098,7 @@ export function registerPayrollRoutes(router) {
    * reads: the month's net, the advance and its date, then what is still due.
    */
   router.post('/api/payroll/advances', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const year = Number(body.year);
     const month = Number(body.month);
@@ -763,7 +1129,7 @@ export function registerPayrollRoutes(router) {
     let kept = 0;
     let written = 0;
     let total = 0;
-    for (const employee of advanceEmployees(ctx.db)) {
+    for (const employee of payrollPeople(ctx.db)) {
       if (only && !only.has(Number(employee.id))) continue;
       if (already.has(Number(employee.id))) {
         kept += 1;
@@ -803,7 +1169,7 @@ export function registerPayrollRoutes(router) {
 
   /** One person's advance changed by hand, or paid on a different day. */
   router.patch('/api/payroll/advances/:employeeId', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const employeeId = Number(ctx.params.employeeId);
     const year = Number(body.year);
@@ -859,7 +1225,7 @@ export function registerPayrollRoutes(router) {
 
   /** The advance is taken back, before the money is actually handed over. */
   router.delete('/api/payroll/advances/:employeeId', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const employeeId = Number(ctx.params.employeeId);
     const year = Number(ctx.query.get('year'));
     const month = Number(ctx.query.get('month'));
@@ -916,7 +1282,7 @@ export function registerPayrollRoutes(router) {
 
   /** A new template replaces the one in use, from the next file on. */
   router.post('/api/payroll/bank-template', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const content = Buffer.from(String(body.file || '').replace(/^data:[^,]+,/, ''), 'base64');
     if (!content.length) throw badRequest('اختار ملف البنك الأول');
@@ -944,8 +1310,9 @@ export function registerPayrollRoutes(router) {
 
   router.get('/api/payroll/runs/:id/bank-file', (ctx) => {
     requirePayrollView(ctx.user);
+    requirePrint(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
-    if (!runRow) throw notFound('Payroll run not found');
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
     if (!['approved', 'paid'].includes(runRow.status)) {
       throw conflict('ملف البنك بيتعمل بعد اعتماد الكشف');
     }
@@ -1061,86 +1428,33 @@ export function registerPayrollRoutes(router) {
   router.get('/api/payroll/runs/:id', (ctx) => {
     requirePayrollView(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
-    if (!runRow) throw notFound('Payroll run not found');
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
+    refreshOpenDays(ctx, runRow);
+    const lines = runLines(ctx.db, runRow.id);
     return {
-      run: serializeRun(runRow),
+      run: serializeRun(ctx.db, runRow),
+      can: abilities(ctx.user),
+      // Said before he sends or approves, and it stops nothing.
+      openDays: openDaysOf(ctx.db, runRow.id),
       formulaConfirmed: FORMULA_CONFIRMED,
       pendingQuestions: FORMULA_CONFIRMED ? [] : PENDING_QUESTIONS,
       // Shown before he presses approve, so the refusal is never a surprise.
       priceGaps: runPriceGaps(ctx.db, runRow.id),
-      canPrintPayslips: canPrintAnyPayslip(ctx.db, ctx.user),
-      lines: all(
-        ctx.db,
-        `SELECT l.*, d.name_ar AS department_ar, d.name_en AS department_en
-         FROM payroll_lines l
-         LEFT JOIN employees e ON e.id = l.employee_id
-         LEFT JOIN departments d ON d.id = e.department_id
-         WHERE l.run_id = ? ORDER BY l.employee_code`,
-        [runRow.id],
-      ).map((line) => ({
-        id: line.id,
-        employeeId: line.employee_id,
-        employeeCode: line.employee_code,
-        // The department rides along so the payslip list can be searched by it.
-        departmentAr: line.department_ar,
-        departmentEn: line.department_en,
-        nameAr: line.employee_name_ar,
-        nameEn: line.employee_name_en,
-        payBasis: line.pay_basis,
-        shiftRate: line.shift_rate,
-        monthlySalary: line.monthly_salary ?? null,
-        hourlyRate: line.hourly_rate ?? null,
-        workedHours: line.worked_hours ?? null,
-        // A line with no days to price is not a missing price: flagging it put a
-        // false «الشفت من غير سعر» alarm on employees who had no shifts at all.
-        missingRate: line.snapshot_json
-          ? JSON.parse(line.snapshot_json).missingRate === true
-          : line.shift_rate == null &&
-            Number(line.scheduled_shifts || 0) + Number(line.paid_shifts || 0) + Number(line.absent_shifts || 0) > 0,
-        missingRateDays: line.snapshot_json ? JSON.parse(line.snapshot_json).missingRateDays ?? 0 : 0,
-        shiftBreakdown: line.snapshot_json ? JSON.parse(line.snapshot_json).shiftBreakdown ?? null : null,
-        paidShifts: line.paid_shifts,
-        shiftCount: line.shift_count,
-        scheduledShifts: line.scheduled_shifts,
-        workedShifts: line.worked_shifts,
-        leaveShifts: line.leave_shifts,
-        absentShifts: line.absent_shifts,
-        // Overtime and lateness as money on the line itself, so the run sheet
-        // shows why the net differs from the gross instead of only the totals.
-        overtimeHours: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.overtimeHours ?? 0 : 0,
-        overtimeAmount: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.overtimeAmount ?? 0 : 0,
-        lateHours: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.latenessHours ?? 0 : 0,
-        latenessAmount: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.latenessDeduction ?? 0 : 0,
-        incentiveAmount: line.incentive_amount,
-        insuranceAmount: line.insurance_amount,
-        loanAmount: line.loan_amount ?? null,
-        deductionItems: line.adjustments_json ? JSON.parse(line.adjustments_json).deductionItems ?? [] : [],
-        grossAmount: line.gross_amount,
-        // Manager deductions approved for the month, on their own; the column
-        // keeps the total of every deduction, insurance and loans included.
-        deductionAmount: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown?.deductionAmount ?? 0 : 0,
-        totalDeductions: line.deduction_amount,
-        netAmount: line.net_amount,
-        // The advance handed over in cash earlier in the month, and what is
-        // still to pay on the usual day.
-        advanceAmount: Number(line.advance_amount || 0),
-        advancePaidOn: line.advance_paid_on || null,
-        payableAmount: Number(line.payable_amount ?? line.net_amount ?? 0),
-        currency: line.currency,
-        breakdown: line.snapshot_json ? JSON.parse(line.snapshot_json).breakdown ?? null : null,
-      })),
+      canPrintPayslips: canPrintAnyPayslip(ctx.user),
+      shortOfLoan: shortOfLoan(lines),
+      lines,
     };
   });
 
   /* ------------------------ incentives (حوافز) ------------------------- */
 
   router.get('/api/payroll/incentives', (ctx) => {
-    // Reading the bonuses is money visibility, not payroll administration: the
-    // finance manager and the accounts manager see them without being able to
-    // create or approve a run.
     requirePayrollView(ctx.user);
     const year = Number(ctx.query.get('year'));
     const month = Number(ctx.query.get('month'));
+    const closed = ['approved', 'paid'].includes(
+      get(ctx.db, 'SELECT status FROM payroll_runs WHERE period_year = ? AND period_month = ?', [year, month])?.status,
+    );
     const items = all(
       ctx.db,
       `SELECT a.*, e.employee_code, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en
@@ -1156,7 +1470,9 @@ export function registerPayrollRoutes(router) {
       nameEn: `${row.first_name_en} ${row.last_name_en}`,
       amount: row.amount,
       reasonAr: row.reason_ar,
-      frozen: Boolean(row.frozen_at),
+      // «bonus» or «greeting» is the owner's: finance sees it and cannot change it.
+      bonusKind: BONUS_KINDS[row.source] ? row.source : null,
+      frozen: Boolean(row.frozen_at) || closed,
       runId: row.run_id,
     }));
     return { items };
@@ -1167,7 +1483,7 @@ export function registerPayrollRoutes(router) {
    * when the run is prepared, so a later edit cannot move an approved payslip.
    */
   router.post('/api/payroll/incentives', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const employeeId = Number(body.employee_id);
     const year = Number(body.year);
@@ -1175,10 +1491,10 @@ export function registerPayrollRoutes(router) {
     const amount = Number(body.amount);
     const reason = String(body.reason_ar || '').trim();
     if (!employeeId || !Number.isFinite(year) || !Number.isFinite(month)) {
-      throw badRequest('employee_id, year and month are required');
+      throw badRequest('اختار الموظف والشهر والسنة');
     }
-    if (!Number.isFinite(amount) || amount === 0) throw badRequest('Write a bonus amount that is not zero');
-    if (!reason) throw badRequest('Write the reason for the bonus', { field: 'reason_ar' });
+    if (!Number.isFinite(amount) || amount === 0) throw badRequest('اكتب مبلغ للحافز أكبر من صفر');
+    if (!reason) throw badRequest('اكتب سبب الحافز', { field: 'reason_ar' });
     const employee = get(ctx.db, 'SELECT id FROM employees WHERE id = ?', [employeeId]);
     if (!employee) throw notFound('الموظف غير موجود');
 
@@ -1200,19 +1516,22 @@ export function registerPayrollRoutes(router) {
        VALUES (?, ?, 'payroll.incentive.add', 'payroll_adjustment', ?, ?, ?)`,
       [ctx.user.companyId, ctx.user.id, String(id), JSON.stringify({ employeeId, year, month, amount, reason }), ctx.ip],
     );
-    return {
-      id,
-      ok: true,
-      note: existingRun ? 'draft_run_will_pick_this_up_on_reprepare' : 'next_run_will_include_this',
-    };
+    // A month already prepared carries the bonus at once: nobody has to remember
+    // to compute it again before it is sent.
+    const reprepared = reprepareDraft(ctx.db, existingRun);
+    return { id, ok: true, reprepared };
   });
 
   router.delete('/api/payroll/incentives/:id', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const row = get(ctx.db, 'SELECT * FROM payroll_adjustments WHERE id = ?', [Number(ctx.params.id)]);
-    if (!row) throw notFound('Bonus not found');
-    if (row.frozen_at) throw conflict('هذا الحافز مجمّد في كشف معتمد، لا يمكن حذفه');
+    if (!row) throw notFound('الحافز ده مش موجود');
+    const month = get(ctx.db, 'SELECT * FROM payroll_runs WHERE period_year = ? AND period_month = ?', [row.period_year, row.period_month]);
+    if (row.kind !== 'incentive') throw notFound('الحافز ده مش موجود');
+    if (BONUS_KINDS[row.source]) throw forbidden('المكافآت والمعايدات بيضيفها صاحب العمل، وهو بس اللي يغيّرها');
+    if (row.frozen_at || ['approved', 'paid'].includes(month?.status)) throw conflict('الحافز ده في كشف معتمد، فمينفعش يتحذف');
     run(ctx.db, 'DELETE FROM payroll_adjustments WHERE id = ?', [row.id]);
+    reprepareDraft(ctx.db, month);
     run(
       ctx.db,
       `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, before_json, ip)
@@ -1232,15 +1551,6 @@ export function registerPayrollRoutes(router) {
    * row in payroll_adjustments, so the run picks it up like any other bonus and
    * the payslip prints it on its own line.
    */
-  const bonusPeople = (db) =>
-    all(
-      db,
-      `SELECT id, employee_code, first_name_ar, last_name_ar, shift_rate, basic_salary, pay_basis,
-              monthly_salary, hourly_rate, shift_id, department_id, religion
-       FROM employees WHERE archived_at IS NULL AND employment_status <> 'terminated'
-       ORDER BY employee_code`,
-    );
-
   const bonusGross = (db, year, month, runRow) => {
     const map = new Map();
     if (runRow) {
@@ -1249,14 +1559,15 @@ export function registerPayrollRoutes(router) {
       }
       return map;
     }
-    for (const employee of bonusPeople(db)) {
-      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month).gross || 0));
+    const rules = loadPayRules(db);
+    for (const employee of payrollPeople(db)) {
+      map.set(Number(employee.id), Number(previewMonthLine(db, employee, year, month, rules).gross || 0));
     }
     return map;
   };
 
   router.get('/api/payroll/incentives/bulk', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const year = Number(ctx.query.get('year') || new Date().getFullYear());
     const month = Number(ctx.query.get('month') || new Date().getMonth() + 1);
     const percentInput = ctx.query.get('percent');
@@ -1273,7 +1584,7 @@ export function registerPayrollRoutes(router) {
       ).map((row) => [Number(row.employee_id), row]),
     );
     const round = (value) => Math.round(Number(value || 0) * 100) / 100;
-    const items = bonusPeople(ctx.db).map((employee) => {
+    const items = payrollPeople(ctx.db).map((employee) => {
       const grossAmount = round(gross.get(Number(employee.id)) || 0);
       const row = saved.get(Number(employee.id));
       const rate = percent === null || !Number.isFinite(percent) ? Number(row?.percent ?? 0) : percent;
@@ -1304,7 +1615,7 @@ export function registerPayrollRoutes(router) {
   });
 
   router.post('/api/payroll/incentives/bulk', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const year = Number(body.year);
     const month = Number(body.month);
@@ -1324,7 +1635,7 @@ export function registerPayrollRoutes(router) {
     const label = `حافز جماعي ${percent}%`;
     let written = 0;
     let total = 0;
-    for (const employee of bonusPeople(ctx.db)) {
+    for (const employee of payrollPeople(ctx.db)) {
       const grossAmount = round(gross.get(Number(employee.id)) || 0);
       const amount = round((grossAmount * percent) / 100);
       if (!(amount > 0)) continue;
@@ -1370,7 +1681,7 @@ export function registerPayrollRoutes(router) {
 
   /** One person's bonus changed by hand, on top of the common percentage. */
   router.patch('/api/payroll/incentives/bulk/:employeeId', async (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const body = await ctx.body();
     const employeeId = Number(ctx.params.employeeId);
     const year = Number(body.year);
@@ -1452,7 +1763,7 @@ export function registerPayrollRoutes(router) {
        FROM payroll_lines l JOIN payroll_runs r ON r.id = l.run_id WHERE l.id = ?`,
       [Number(ctx.params.id)],
     );
-    if (!line) throw notFound('Payslip not found');
+    if (!line) throw notFound('القسيمة دي مش موجودة');
     // Someone else's payslip is refused outright, whatever the UI asks for.
     if (!ctx.user.employeeId || Number(line.employee_id) !== Number(ctx.user.employeeId)) throw forbidden();
     if (!['approved', 'paid'].includes(line.run_status)) throw forbidden();
@@ -1460,41 +1771,6 @@ export function registerPayrollRoutes(router) {
   });
 
   /* ---------------------------- payslip PDFs ---------------------------- */
-
-  /** The name of the account printing, for the sheet's footer. */
-  function printerName(db, user) {
-    const employee = user.employeeId
-      ? get(db, 'SELECT first_name_ar, last_name_ar FROM employees WHERE id = ?', [user.employeeId])
-      : null;
-    const full = employee ? `${employee.first_name_ar || ''} ${employee.last_name_ar || ''}`.trim() : '';
-    if (full) return full;
-    const row = get(db, 'SELECT username, email FROM users WHERE id = ?', [user.id]);
-    return row?.username || row?.email || '';
-  }
-
-  function printedAt() {
-    const stamp = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: 'Africa/Cairo',
-    }).format(new Date());
-    return stamp.replace('،', ' ·');
-  }
-
-  function sendPdf(ctx, buffer, filename) {
-    ctx.res.writeHead(200, {
-      'content-type': 'application/pdf',
-      'content-disposition': `attachment; filename="${filename}"`,
-      'content-length': buffer.length,
-      'cache-control': 'no-store',
-    });
-    ctx.res.end(buffer);
-    return undefined;
-  }
 
   function payslipLine(db, id) {
     return get(
@@ -1506,8 +1782,8 @@ export function registerPayrollRoutes(router) {
   }
 
   /**
-   * One employee's payslip as a PDF: the employee himself, or one of the three
-   * accounts the owner named. Refused on the server, not only hidden in the UI.
+   * One employee's payslip as a PDF: the employee himself, or an account that may
+   * print payroll. Refused on the server, not only hidden in the UI.
    */
   router.get('/api/payslips/:id/pdf', (ctx) => {
     const line = payslipLine(ctx.db, ctx.params.id);
@@ -1515,11 +1791,11 @@ export function registerPayrollRoutes(router) {
     if (!['approved', 'paid'].includes(line.run_status)) {
       throw conflict('الكشف لسه مسودة — اعتمده الأول وبعدها تنزل القسيمة');
     }
-    if (!canPrintPayslip(ctx.db, ctx.user, line)) throw forbidden(PAYSLIP_REFUSAL);
+    if (!canPrintPayslip(ctx.user, line)) throw forbidden(PAYSLIP_REFUSAL);
 
     const payslip = ownPayslip(ctx.db, line);
     const buffer = buildPayslipsPdf([payslip], {
-      printedBy: printerName(ctx.db, ctx.user),
+      printedBy: accountName(ctx.db, ctx.user.id),
       generatedAt: printedAt(),
     });
     run(
@@ -1544,10 +1820,10 @@ export function registerPayrollRoutes(router) {
 
   /**
    * The whole month as one file, an employee per page, so it can be printed once
-   * and the sheets handed out. Same three accounts, HR still excluded.
+   * and the sheets handed out. Same permission.
    */
   router.get('/api/payslips/run/:id/pdf', (ctx) => {
-    if (!canPrintAnyPayslip(ctx.db, ctx.user)) throw forbidden(PAYSLIP_REFUSAL);
+    if (!canPrintAnyPayslip(ctx.user)) throw forbidden(PAYSLIP_REFUSAL);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
     if (!runRow) throw notFound('كشف الرواتب غير موجود');
     if (runRow.status === 'draft') {
@@ -1563,7 +1839,7 @@ export function registerPayrollRoutes(router) {
     if (!lines.length) throw notFound('الكشف مافيهوش موظفين');
     const payslips = lines.map((line) => ownPayslip(ctx.db, line));
     const buffer = buildPayslipsPdf(payslips, {
-      printedBy: printerName(ctx.db, ctx.user),
+      printedBy: accountName(ctx.db, ctx.user.id),
       generatedAt: printedAt(),
     });
     run(
@@ -1591,9 +1867,9 @@ export function registerPayrollRoutes(router) {
    * money. An approved run is history and cannot be deleted from here.
    */
   router.delete('/api/payroll/runs/:id', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requirePrepare(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
-    if (!runRow) throw notFound('Payroll run not found');
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
     if (runRow.status !== 'draft') {
       throw conflict('الكشف معتمد، ما ينفعش يتمسح. الكشوف المعتمدة جزء من السجل.');
     }
@@ -1615,31 +1891,98 @@ export function registerPayrollRoutes(router) {
     return { ok: true };
   });
 
+  /** Finance is done with the month: it goes to the owner. */
+  router.post('/api/payroll/runs/:id/submit', (ctx) => {
+    requirePrepare(ctx.user);
+    const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
+    if (runRow.status !== 'draft') throw conflict('الكشف ده معتمد بالفعل');
+    if (runRow.submitted_at) throw conflict('الكشف اتبعت لصاحب العمل قبل كده، ومستني اعتماده');
+    refuseMovedFigures(ctx, runRow);
+    const gaps = runPriceGaps(ctx.db, runRow.id);
+    if (gaps.count) throw conflict(priceGapMessage(gaps), { priceGaps: gaps });
+    refuseOldPrices(ctx.db, runRow.id);
+    run(ctx.db, 'UPDATE payroll_runs SET submitted_at = ? WHERE id = ?', [new Date().toISOString(), runRow.id]);
+    run(
+      ctx.db,
+      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+       VALUES (?, ?, 'payroll.run.submit', 'payroll_run', ?, ?, ?)`,
+      [ctx.user.companyId, ctx.user.id, String(runRow.id), JSON.stringify({ year: runRow.period_year, month: runRow.period_month }), ctx.ip || null],
+    );
+    const open = openDaysOf(ctx.db, runRow.id).count;
+    tellAccounts(ctx.db, 'owner', ctx.user.id, {
+      type: 'payroll_submitted',
+      titleAr: 'كشف المرتبات مستني اعتمادك',
+      titleEn: 'A payroll month is waiting for your approval',
+      bodyAr: `كشف شهر ${monthText(runRow)} جاهز. راجعه واعتمده.${open ? ` فيه أيام ناقصها بصمة: ${open}، مش محسوبة.` : ''}`,
+      bodyEn: `Payroll for ${monthText(runRow)} is ready. Review it and approve it.${open ? ` Days missing a punch: ${open}, not counted.` : ''}`,
+      link: `#/payroll/${runRow.id}`,
+    });
+    return { ok: true, run: serializeRun(ctx.db, get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [runRow.id])) };
+  });
+
   /** Approving produces money, so it is refused while the formula is open. */
   router.post('/api/payroll/runs/:id/approve', (ctx) => {
-    requirePayrollAdmin(ctx.user);
+    requireApprove(ctx.user);
     const runRow = get(ctx.db, 'SELECT * FROM payroll_runs WHERE id = ?', [Number(ctx.params.id)]);
-    if (!runRow) throw notFound('Payroll run not found');
+    if (!runRow) throw notFound('كشف الشهر ده مش موجود');
     if (!FORMULA_CONFIRMED) {
       throw conflict('صيغة الأجر لم تُعتمد بعد، فلا يمكن اعتماد كشف الرواتب. الأسئلة المعلقة في التفاصيل.', {
         pendingQuestions: PENDING_QUESTIONS,
       });
     }
     if (runRow.status !== 'draft') throw conflict('الكشف ده معتمد بالفعل');
+    // Somebody who can prepare a month himself does not wait for finance to send it.
+    if (!runRow.submitted_at && !can(ctx.user, 'payroll.manage')) {
+      throw conflict('الكشف لسه عند المدير المالي. هيوصلك إشعار لما يبعته للاعتماد.');
+    }
+    refuseMovedFigures(ctx, runRow);
     // Money is never paid on a line the engine could not price. Server-side, so
     // calling the API directly is refused the same way the button is.
     const gaps = runPriceGaps(ctx.db, runRow.id);
     if (gaps.count) {
       throw conflict(priceGapMessage(gaps), { priceGaps: gaps });
     }
-    freezePayMethods(ctx.db, runRow.id);
-    run(ctx.db, "UPDATE payroll_runs SET status = 'approved', approved_by_user_id = ?, approved_at = ? WHERE id = ?", [
-      ctx.user.id,
-      new Date().toISOString(),
-      runRow.id,
-    ]);
-    // Approving the run takes the loan installment off the balance.
-    const appliedDeductions = applyLoanDeductions(ctx.db, runRow);
+    refuseOldPrices(ctx.db, runRow.id);
+    const standIn = isSystemManager(ctx.user);
+    // All of it or none of it: a month is never approved with its loans not taken.
+    const appliedDeductions = transaction(ctx.db, () => {
+      freezePayMethods(ctx.db, runRow.id);
+      run(ctx.db, "UPDATE payroll_runs SET status = 'approved', approved_by_user_id = ?, approved_at = ?, stand_in = ? WHERE id = ?", [
+        ctx.user.id,
+        new Date().toISOString(),
+        standIn ? 1 : 0,
+        runRow.id,
+      ]);
+      run(
+        ctx.db,
+        `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
+         VALUES (?, ?, 'payroll.run.approve', 'payroll_run', ?, ?, ?)`,
+        [
+          ctx.user.companyId,
+          ctx.user.id,
+          String(runRow.id),
+          JSON.stringify({ year: runRow.period_year, month: runRow.period_month, inPlaceOfOwner: standIn }),
+          ctx.ip || null,
+        ],
+      );
+      // Approving the run takes the loan installment off the balance. A later month that
+      // is already being prepared follows, if what was really taken changes it.
+      const applied = applyLoanDeductions(ctx.db, runRow);
+      for (const { id } of all(ctx.db, 'SELECT DISTINCT l.employee_id AS id FROM loan_deductions d JOIN loans l ON l.id = d.loan_id WHERE d.run_id = ?', [runRow.id])) {
+        priceLoansAgain(ctx, id, { reason: 'loan.month_before', whyAr: 'اتعتمد الشهر اللي قبله، واتغير الباقي من سلفة', whyEn: 'The month before it was approved and the balance of a loan changed' });
+      }
+      return applied;
+    });
+    tellAccounts(ctx.db, 'finance_manager', ctx.user.id, {
+      type: 'payroll_approved',
+      titleAr: 'كشف المرتبات اتعتمد',
+      titleEn: 'The payroll month is approved',
+      bodyAr: `كشف شهر ${monthText(runRow)} ${standIn ? 'اعتمده مدير النظام بدل صاحب العمل' : 'اعتمده صاحب العمل'}. تقدر تطبعه وتنزّل ملف البنك.`,
+      bodyEn: `Payroll for ${monthText(runRow)} was approved by ${standIn ? 'the system manager in place of the owner' : 'the owner'}. You can print it and download the bank file.`,
+      link: `#/payroll/${runRow.id}`,
+    });
+    tellBonuses(ctx.db, runRow);
     return { ok: true, status: 'approved', loanDeductionsApplied: appliedDeductions };
   });
 }

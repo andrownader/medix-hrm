@@ -208,6 +208,12 @@ async function main() {
     check('check-in is offered', before.body.canCheckIn === true);
     check('shift is attached', Boolean(before.body.shift?.start), before.body.shift);
 
+    // Out of the box a late day is priced by itself. A company may still choose to have it signed.
+    const lateSigned = await admin.request('PATCH', '/api/settings', {
+      settings: { 'attendance.approval_flags': ['late', 'out_of_geofence'] },
+    });
+    check('the days that wait for a manager are a setting', lateSigned.status === 200, lateSigned.body);
+
     const checkIn = await employee.post('/api/attendance/check-in', {
       method: 'gps',
       latitude: 30.0444,
@@ -382,7 +388,13 @@ async function main() {
       !managerEarly.body.items.some((item) => item.id === leaveApprovalId),
     );
     const ownerEarly = await admin.get(`/api/approvals/${leaveApprovalId}`);
-    check('the owner cannot decide out of order', ownerEarly.body.canDecide === false);
+    // This account is the system manager: before the owner's step he could only sign
+    // in the substitute's place, so the request is not in his list.
+    const ownerInboxEarly = await admin.get('/api/approvals/inbox');
+    check(
+      'it does not wait on the owner before his step',
+      ownerEarly.body.signsForOther === true && !ownerInboxEarly.body.items.some((item) => item.id === leaveApprovalId),
+    );
     const managerEarlyDetail = await manager.get(`/api/approvals/${leaveApprovalId}`);
     check('the manager cannot decide out of order either', managerEarlyDetail.body.canDecide === false);
 
@@ -451,7 +463,7 @@ async function main() {
     );
 
     // Many-to-many shifts: a request names the shifts it takes the employee away
-    // from, and each shift's general manager approves their own part.
+    // from. His unit has one manager, so there is one manager's step.
     const myShifts = await employee.get('/api/leaves/shifts');
     check('the employee sees the shifts they work', myShifts.status === 200 && myShifts.body.items.length >= 1, myShifts.body);
 
@@ -476,9 +488,8 @@ async function main() {
     check('both shifts are recorded on the request', (twoShiftLeave.body.shiftIds || []).length === 2, twoShiftLeave.body);
 
     const twoShiftDetail = await admin.get(`/api/approvals/${twoShiftLeave.body.approvalRequestId}`);
-    const shiftSteps = twoShiftDetail.body.approval.steps.filter((step) => step.approverRole === 'shift_manager');
-    check('each shift gets its own approval step', shiftSteps.length === 2, twoShiftDetail.body.approval.steps);
-    check('every shift step names its shift', shiftSteps.every((step) => step.shiftId), shiftSteps);
+    const managerSteps = twoShiftDetail.body.approval.steps.filter((step) => step.approverRole === 'department_manager');
+    check('one manager over both shifts signs once', managerSteps.length === 1, twoShiftDetail.body.approval.steps);
 
     const perShiftBalances = await employee.get('/api/leaves/balances');
     const casualRows = perShiftBalances.body.balances.filter((balance) => balance.key === 'casual');
@@ -553,7 +564,7 @@ async function main() {
     const created = await admin.post('/api/departments', {
       name_ar: 'الإنتاج',
       name_en: 'Production',
-      shift_id: morningShift.id,
+      manager_scope: 'shift',
     });
     check('the owner creates a department', created.status === 200 && Boolean(created.body.id), created.body);
     check('a code is generated when none is given', /^D-\d{3}$/.test(created.body.code || ''), created.body);
@@ -572,8 +583,8 @@ async function main() {
     const afterRename = await admin.get('/api/departments');
     const renamedRow = afterRename.body.items.find((row) => row.id === created.body.id);
     check('the new name is stored', renamedRow?.nameAr === 'الإنتاج والتعبئة', renamedRow);
-    check('the unit shows its shift', renamedRow?.shift?.id === morningShift.id, renamedRow);
-    check('the unit shows the shift general manager', Boolean(renamedRow?.manager), renamedRow);
+    const morningRow = (renamedRow?.shiftRows || []).find((row) => row.shiftId === morningShift.id);
+    check('the unit shows the manager of the shift', morningRow?.manager?.id === morningShift.managerEmployeeId, renamedRow);
 
     const shiftCreated = await admin.post('/api/shifts', {
       name_ar: 'وردية إضافية',
@@ -590,6 +601,9 @@ async function main() {
     const shiftReload = await admin.get('/api/shifts');
     const patchedShift = shiftReload.body.items.find((shift) => shift.id === shiftCreated.body.id);
     check('the shift keeps its manager', Boolean(patchedShift?.manager), patchedShift);
+    // He got a new seat, so he signs in again and it counts at once.
+    check('the manager is asked to sign in again', (await manager.get('/api/auth/me')).status === 401);
+    await manager.post('/api/auth/login', { email: 'manager@smarthrm.local', password: 'Manager@12345' });
     const employeeShift = await employee.post('/api/shifts', {
       name_ar: 'محاولة',
       start_time: '08:00',
@@ -663,13 +677,13 @@ async function main() {
     );
     check('the pay basis is recorded per employee', breakdown?.payBasis === 'per_shift', breakdown);
     check(
-      'lateness costs double the hourly price',
+      'lateness costs three times the hourly price',
       // Each day is priced from its own shift now, and the amounts are rounded
       // once at the end, so a one-cent difference from the single-shot figure is
       // the same rule, not a different one.
       Math.abs(
         (breakdown?.latenessDeduction || 0) -
-          Math.round((((breakdown?.lateMinutes || 0) / 60) * (breakdown?.hourlyRate || 0) * 2) * 100) / 100,
+          Math.round((((breakdown?.lateMinutes || 0) / 60) * (breakdown?.hourlyRate || 0) * 3) * 100) / 100,
       ) <= 0.01,
       breakdown,
     );

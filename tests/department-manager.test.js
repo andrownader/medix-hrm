@@ -125,8 +125,8 @@ async function main() {
     const people = (await admin.get('/api/employees', { pageSize: 200 })).body.items || [];
     check('the units are there', first.items.length > 0, first.items.length);
     check(
-      'every unit starts on a per-shift manager',
-      first.items.every((unit) => unit.managerScope === 'shift'),
+      'every unit of the demo starts with one manager of its own',
+      first.items.every((unit) => unit.managerScope === 'department'),
       first.items.map((unit) => [unit.id, unit.managerScope]),
     );
 
@@ -144,7 +144,6 @@ async function main() {
     let reread = (await admin.get('/api/departments')).body.items.find((item) => item.id === unit.id);
     check('the unit reports the single-manager setup', reread.managerScope === 'department', reread.managerScope);
     check('the responsible manager is the one chosen', reread.manager?.id === managerA.id, reread.manager);
-    check('the source is the unit, not the shift', reread.managerSource === 'department', reread.managerSource);
 
     // A second unit keeps its own person: the two never share a manager.
     await admin.patch(`/api/departments/${other.id}`, {
@@ -178,8 +177,8 @@ async function main() {
     const emptyRead = (await again.get('/api/departments')).body.items.find((item) => item.id === unit.id);
     check(
       'an empty seat shows no manager',
-      emptyRead.managerScope === 'department' && emptyRead.departmentManager === null,
-      { scope: emptyRead.managerScope, manager: emptyRead.departmentManager },
+      emptyRead.managerScope === 'department' && emptyRead.manager === null,
+      { scope: emptyRead.managerScope, manager: emptyRead.manager },
     );
     await again.patch(`/api/departments/${unit.id}`, {
       manager_scope: 'department',
@@ -196,10 +195,12 @@ async function main() {
     check('a unit can go back to per-shift managers', back.status === 200, back.body);
     const backRead = (await again.get('/api/departments')).body.items.find((item) => item.id === unit.id);
     check('the per-shift unit follows its shift again', backRead.managerScope === 'shift', backRead.managerScope);
+    const shiftsNow = (await again.get('/api/shifts')).body.items;
     check(
-      'and shows the shift manager',
-      backRead.manager?.id === backRead.shiftManager?.id,
-      { manager: backRead.manager, shift: backRead.shiftManager },
+      'and shows the manager of each shift',
+      backRead.manager === null && backRead.shiftRows.some((row) => row.manager) &&
+        backRead.shiftRows.every((row) => (row.manager?.id ?? null) === (shiftsNow.find((shift) => shift.id === row.shiftId)?.managerEmployeeId ?? null)),
+      backRead.shiftRows,
     );
 
     const employee = new Client();
@@ -212,63 +213,51 @@ async function main() {
 
     // The approval chain, read straight from the database the server just wrote.
     const { openDatabase } = await import('../src/db.js');
-    const { leaveApprovalLevels, resolveApproverEmployeeId } = await import('../src/services/approvals.js');
+    const { chainFor } = await import('../src/services/approval-policy.js');
+    const { whoSigns } = await import('../src/services/approvals.js');
     const db = openDatabase(DB_FILE);
     try {
       const shifts = db.prepare('SELECT id FROM shifts WHERE is_active = 1 ORDER BY id').all().map((row) => row.id);
-      const singleUnit = db
-        .prepare('SELECT id, manager_scope, manager_employee_id FROM departments WHERE id = ?')
-        .get(other.id);
-      const perShiftUnit = db
-        .prepare('SELECT id, manager_scope FROM departments WHERE id = ?')
-        .get(unit.id);
+      // An ordinary employee of a unit: somebody who manages nothing.
+      const memberOf = (unitId) =>
+        db
+          .prepare(
+            `SELECT * FROM employees e WHERE department_id = ? AND archived_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id)
+               AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.manager_employee_id = e.id)
+               AND NOT EXISTS (SELECT 1 FROM departments d WHERE d.manager_employee_id = e.id) LIMIT 1`,
+          )
+          .get(unitId);
+      const chain = (unitId, shiftIds) =>
+        chainFor(db, { companyId: 1, requestType: 'leave', requester: memberOf(unitId), shiftIds, substituteEmployeeId: 1 });
+      const roles = (steps) => steps.map((step) => step.role).join('>');
 
-      const singleChain = leaveApprovalLevels(db, shifts, { departmentId: singleUnit.id });
-      check(
-        'a single-manager unit approves once, then the owner',
-        singleChain.length === 3 &&
-          singleChain[0].role === 'substitute' &&
-          singleChain[1].role === 'department_manager' &&
-          singleChain[2].role === 'owner',
-        singleChain,
-      );
+      const singleChain = chain(other.id, shifts);
+      check('a single-manager unit approves once, then the owner', roles(singleChain) === 'substitute>department_manager>owner', singleChain);
 
-      // A shift with nobody in the manager seat adds no step, so a request can
-      // never sit waiting on an approver who does not exist.
-      const managerless = db.prepare('SELECT id FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1').get().id;
-      db.prepare('UPDATE shifts SET manager_employee_id = NULL WHERE id = ?').run(managerless);
-      const emptySeatChain = leaveApprovalLevels(db, [managerless], { departmentId: perShiftUnit.id });
+      const perShiftChain = chain(unit.id, shifts);
+      const managers = new Set(db.prepare('SELECT manager_employee_id AS id FROM shifts WHERE is_active = 1').all().map((row) => row.id));
       check(
-        'a shift with no manager leaves no dead step',
-        emptySeatChain.length === 2 && emptySeatChain[1].role === 'owner',
-        emptySeatChain,
-      );
-      db.prepare('UPDATE shifts SET manager_employee_id = ? WHERE id = ?').run(1, managerless);
-
-      const perShiftChain = leaveApprovalLevels(db, shifts, { departmentId: perShiftUnit.id });
-      check(
-        'a per-shift unit keeps one step per shift',
-        perShiftChain.length >= 3 &&
-          perShiftChain.slice(1, -1).every((level) => level.role === 'shift_manager') &&
-          perShiftChain[perShiftChain.length - 1].role === 'owner',
+        'a per-shift unit has a step for each manager of the shifts',
+        perShiftChain.filter((step) => step.role === 'department_manager').length === managers.size && perShiftChain.at(-1).role === 'owner',
         perShiftChain,
       );
 
-      const requester = db
-        .prepare('SELECT * FROM employees WHERE department_id = ? AND archived_at IS NULL LIMIT 1')
-        .get(singleUnit.id);
-      if (requester) {
-        const approver = resolveApproverEmployeeId(db, 'department_manager', requester, {
-          departmentId: singleUnit.id,
-        });
-        check(
-          'the single manager is the approver for that unit',
-          approver === singleUnit.manager_employee_id,
-          { approver, expected: singleUnit.manager_employee_id },
-        );
-      } else {
-        console.log('  (no employee in that unit to resolve an approver for; skipped)');
-      }
+      // A shift with nobody in the manager seat still has its step: it waits on the
+      // system manager, and is never lost in silence.
+      const managerless = shifts[0];
+      const had = db.prepare('SELECT manager_employee_id AS id FROM shifts WHERE id = ?').get(managerless).id;
+      db.prepare('UPDATE shifts SET manager_employee_id = NULL WHERE id = ?').run(managerless);
+      const emptySeat = chain(unit.id, [managerless]);
+      const step = { approver_role: 'department_manager', shift_id: managerless };
+      const signs = whoSigns(db, step, memberOf(unit.id));
+      check('a shift with no manager keeps its step', roles(emptySeat) === 'substitute>department_manager>owner', emptySeat);
+      check(
+        'and it waits on the system manager',
+        signs.standIn && signs.why === 'none' && db.prepare('SELECT r.key FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?').get(signs.accounts[0].userId).key === 'super_admin',
+        signs,
+      );
+      db.prepare('UPDATE shifts SET manager_employee_id = ? WHERE id = ?').run(had, managerless);
     } finally {
       db.close();
     }

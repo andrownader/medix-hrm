@@ -1,125 +1,138 @@
-import { can } from '../auth.js';
-import { all, get, run, getSetting, companyTimezone } from '../db.js';
-import { badRequest, conflict, forbidden, notFound } from '../http.js';
-import { applyPermissionCover, computeMetrics, getShift } from '../services/attendance.js';
-import { shiftForRecord } from '../services/shift-times.js';
-import { requirePerm, scopeFor } from './core.js';
-import { approverHasAccount, canDecide, decideApproval, getApproval, inboxFor, notifyStepApprovers } from '../services/approvals.js';
+import { all, get, run, companyTimezone } from '../db.js';
+import { badRequest, forbidden, notFound } from '../http.js';
+import { getShift, refreshLateness, workingDays } from '../services/attendance.js';
+import { parseWeeklyOff, worksOn } from '../services/weekly-off.js';
+import { requirePerm } from './core.js';
+import {
+  decideApproval,
+  getApproval,
+  inboxFor,
+  isPrivate,
+  maySee,
+  personOf,
+  refusalOf,
+  requestsFor,
+  signing,
+  stepsOf,
+  tellWaitingSigners,
+} from '../services/approvals.js';
+import { fillFreePlaces, leaveCharges, sumCharges, takeLeaveDays } from '../services/leave-days.js';
+import { reportFor } from '../services/photos.js';
+import { actsAsOwner } from '../services/seats.js';
 import { serializeRecord } from './attendance.js';
-import { addDays, eachDate, toDateString, weekdayOf } from '../time.js';
-import { isWorkingDay } from '../services/attendance.js';
+import { eachDate, toDateString } from '../time.js';
+import { nextPeriod } from '../services/loan-table.js';
+import { priceLoansAgain } from './draft-months.js';
+import { fundDetail, settleFund } from './fellowship.js';
+import { loanOutlook } from './loans.js';
 import { fillRunLines } from './payroll.js';
+
+/** The database writes its own times in UTC without saying so; the screens read ISO. */
+const iso = (value) => (value && !value.includes('T') ? `${value.replace(' ', 'T')}Z` : value);
+
+/** One request in a list. */
+const shapeRow = (row) => ({
+  id: row.id,
+  requestType: row.request_type,
+  requestId: row.request_id,
+  titleAr: row.title_ar,
+  titleEn: row.title_en,
+  status: row.status,
+  currentLevel: row.current_level,
+  totalLevels: row.total_levels,
+  createdAt: iso(row.created_at),
+  decidedAt: iso(row.decided_at),
+  requester: {
+    id: row.requester_employee_id,
+    code: row.employee_code,
+    nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
+    nameEn: `${row.first_name_en} ${row.last_name_en}`,
+    departmentAr: row.department_ar,
+    departmentEn: row.department_en,
+  },
+});
+
+/** A request the caller may read, or an answer that does not say whether it exists. */
+function readable(ctx) {
+  const approval = getApproval(ctx.db, Number(ctx.params.id));
+  if (!approval || hiddenFrom(ctx, approval)) throw notFound('الطلب ده مش موجود');
+  if (!maySee(ctx.db, ctx.user, approval.id)) throw forbidden();
+  return approval;
+}
+
+/** A loan or a request to the fund that this account may not know of: it answers like a number never used. */
+const hiddenFrom = (ctx, approval) => isPrivate(approval) && !maySee(ctx.db, ctx.user, approval.id);
+
+/** For whoever signs a loan from the list: what the employee still owes, and when this one would start. */
+function owedBeside(db, row) {
+  if (row.request_type !== 'loan' || row.status !== 'pending') return {};
+  const loan = get(db, 'SELECT * FROM loans WHERE id = ?', [row.request_id]);
+  const outlook = loan && loanOutlook(db, loan);
+  return outlook?.openLeft ? { openLeft: outlook.openLeft, startsMonth: outlook.starts } : {};
+}
+
+/** What HR put right afterwards on the permit or the day a request was about: who, when and why. */
+function correctionsOf(db, approval) {
+  const rows =
+    approval.request_type === 'permission'
+      ? all(
+          db,
+          `SELECT actor_user_id AS user_id, created_at, json_extract(after_json, '$.reason') AS reason,
+                  json_extract(after_json, '$.status') AS status
+           FROM audit_logs WHERE action = 'permission.correct' AND entity_type = 'permission_request' AND entity_id = ? ORDER BY id`,
+          [String(approval.request_id)],
+        )
+      : approval.request_type === 'attendance'
+        ? all(
+            db,
+            `SELECT corrected_by_user_id AS user_id, created_at, reason, NULL AS status
+             FROM attendance_corrections WHERE attendance_record_id = ? ORDER BY id`,
+            [approval.request_id],
+          )
+        : [];
+  return rows.map((row) => ({ by: personOf(db, row.user_id), at: iso(row.created_at), reason: row.reason, status: row.status }));
+}
+
+/** What a user may do with a request: sign it, and whether that is in somebody's place. */
+function rights(ctx, approval) {
+  const may = signing(ctx.db, ctx.user, approval);
+  return { canDecide: Boolean(may), signsForOther: Boolean(may?.standIn) };
+}
 
 export function registerApprovalRoutes(router) {
   router.get('/api/approvals/inbox', (ctx) => {
-    requirePerm(ctx.user, 'notifications.view');
-    const items = inboxFor(ctx.db, ctx.user).map((row) => ({
-      id: row.id,
-      requestType: row.request_type,
-      requestId: row.request_id,
-      titleAr: row.title_ar,
-      titleEn: row.title_en,
-      status: row.status,
-      currentLevel: row.current_level,
-      totalLevels: row.total_levels,
-      approverRole: row.approver_role,
-      createdAt: row.created_at,
-      requester: {
-        id: row.requester_employee_id,
-        code: row.employee_code,
-        nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
-        nameEn: `${row.first_name_en} ${row.last_name_en}`,
-        departmentAr: row.department_ar,
-        departmentEn: row.department_en,
-      },
-    }));
+    const items = inboxFor(ctx.db, ctx.user).map((row) => ({ ...shapeRow(row), approverRole: row.approver_role, ...owedBeside(ctx.db, row) }));
     return { items, count: items.length };
   });
 
   router.get('/api/approvals', (ctx) => {
     const status = ctx.query.get('status') || 'pending';
-    const type = ctx.query.get('type');
-    const scope = scopeFor(ctx.db, ctx.user);
-    const filters = ['ar.status = ?'];
-    const params = [status];
-    if (type) {
-      filters.push('ar.request_type = ?');
-      params.push(type);
-    }
-    if (scope.selfOnly) {
-      // Own requests, plus anything this person is an approver on.
-      filters.push(
-        `(ar.requester_employee_id = ? OR EXISTS (
-           SELECT 1 FROM approval_steps s2
-           WHERE s2.approval_request_id = ar.id
-             AND (s2.approver_employee_id = ? OR s2.approver_role = ?)
-         ))`,
-      );
-      params.push(scope.employeeId, scope.employeeId ?? -1, ctx.user.role);
-    } else if (scope.departmentIds) {
-      filters.push(`e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`);
-      params.push(...scope.departmentIds);
-      // A loan is between the employee and the money seats; its title carries the amount.
-      if (!can(ctx.user, 'loans.view_all')) {
-        filters.push("(ar.request_type <> 'loan' OR ar.requester_employee_id = ?)");
-        params.push(ctx.user.employeeId ?? -1);
-      }
-    }
-    const items = all(
-      ctx.db,
-      `SELECT ar.*, e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en, e.employee_code,
-              d.name_ar AS department_ar, d.name_en AS department_en
-       FROM approval_requests ar
-       JOIN employees e ON e.id = ar.requester_employee_id
-       JOIN departments d ON d.id = e.department_id
-       WHERE ${filters.join(' AND ')}
-       ORDER BY ar.created_at DESC LIMIT 100`,
-      params,
-    );
+    const items = requestsFor(ctx.db, ctx.user, { status, type: ctx.query.get('type') || undefined });
     return {
-      items: items.map((row) => ({
-        id: row.id,
-        requestType: row.request_type,
-        requestId: row.request_id,
-        titleAr: row.title_ar,
-        titleEn: row.title_en,
-        status: row.status,
-        currentLevel: row.current_level,
-        totalLevels: row.total_levels,
-        createdAt: row.created_at,
-        decidedAt: row.decided_at,
-        requester: {
-          id: row.requester_employee_id,
-          code: row.employee_code,
-          nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
-          nameEn: `${row.first_name_en} ${row.last_name_en}`,
-          departmentAr: row.department_ar,
-          departmentEn: row.department_en,
-        },
-      })),
+      items: items.map((row) => {
+        if (row.status !== 'pending') return shapeRow(row);
+        const approval = getApproval(ctx.db, row.id);
+        return { ...shapeRow(row), ...owedBeside(ctx.db, row), ...rights(ctx, approval), turn: stepsOf(ctx.db, approval).find((step) => step.state === 'now') || null };
+      }),
+    };
+  });
+
+  /** The road of one request, for whoever asked for it and whoever may read it. */
+  router.get('/api/approvals/:id/steps', (ctx) => {
+    const approval = readable(ctx);
+    return {
+      id: approval.id,
+      status: approval.status,
+      titleAr: approval.title_ar,
+      titleEn: approval.title_en,
+      createdAt: iso(approval.created_at),
+      steps: stepsOf(ctx.db, approval),
+      corrections: correctionsOf(ctx.db, approval),
     };
   });
 
   router.get('/api/approvals/:id', (ctx) => {
-    const approval = getApproval(ctx.db, Number(ctx.params.id));
-    if (!approval) throw notFound('Approval request not found');
-    const scope = scopeFor(ctx.db, ctx.user);
-    const isParticipant = approval.requester_employee_id === ctx.user.employeeId;
-    // A step can be held by a role rather than a named employee (the loan chain
-    // is: the owner, the finance manager, the accounts manager). Whoever holds
-    // the role of the current step must be able to open it, which is the same
-    // rule that lets them decide on it. Once the request is settled there is no
-    // current step any more, so a holder of any step in the chain keeps read
-    // access to what they signed; deciding again is refused by decideApproval.
-    const isStepApprover =
-      approval.steps.some((s) => s.approver_employee_id === ctx.user.employeeId) ||
-      holdsAccountStep(approval, ctx.user) ||
-      canDecide(ctx.db, ctx.user, approval);
-    // A step holder must be able to open the request they are asked to decide,
-    // even when their role is otherwise scoped to their own records.
-    if (scope.selfOnly && !isParticipant && !isStepApprover) throw forbidden();
-    if (scope.departmentIds && !isParticipant && !isStepApprover) throw forbidden();
-
+    const approval = readable(ctx);
     const requester = get(
       ctx.db,
       `SELECT e.*, d.name_ar AS department_ar, d.name_en AS department_en
@@ -128,9 +141,6 @@ export function registerApprovalRoutes(router) {
     );
 
     let detail = null;
-    // The step the request is standing on, used below to say whether the owner can
-    // move it on.
-    const currentStep = approval.steps.find((s) => s.level === approval.current_level) || null;
     if (approval.request_type === 'leave') {
       const leave = get(
         ctx.db,
@@ -155,6 +165,7 @@ export function registerApprovalRoutes(router) {
             startDate: leave.start_date,
             endDate: leave.end_date,
             days: leave.days,
+            charges: sumCharges(leaveCharges(ctx.db, leave)),
             reason: leave.reason,
             contactDuringLeave: leave.contact_during_leave,
             shifts: all(
@@ -171,7 +182,7 @@ export function registerApprovalRoutes(router) {
               startTime: row.start_time,
               endTime: row.end_time,
             })),
-            attachmentNote: leave.attachment_path,
+            report: reportFor(ctx.db, ctx.user, leave),
             substitute: leave.substitute_employee_id
               ? {
                   id: leave.substitute_employee_id,
@@ -188,8 +199,20 @@ export function registerApprovalRoutes(router) {
       const record = get(ctx.db, 'SELECT * FROM attendance_records WHERE id = ?', [approval.request_id]);
       detail = record ? { kind: 'attendance', record: serializeRecord(record) } : null;
     } else if (approval.request_type === 'permission') {
-      const request = get(ctx.db, 'SELECT * FROM permission_requests WHERE id = ?', [approval.request_id]);
-      detail = request ? { kind: 'permission', ...request } : null;
+      const permit = get(ctx.db, 'SELECT * FROM permission_requests WHERE id = ?', [approval.request_id]);
+      const shift = permit && getShift(ctx.db, permit.shift_id);
+      detail = permit
+        ? {
+            kind: 'permission',
+            permitKind: permit.kind,
+            date: permit.request_date,
+            startTime: permit.start_time,
+            endTime: permit.end_time,
+            minutes: permit.minutes,
+            reason: permit.reason,
+            shift: shift && { id: shift.id, nameAr: shift.name_ar, nameEn: shift.name_en },
+          }
+        : null;
     } else if (approval.request_type === 'loan') {
       const loan = get(ctx.db, 'SELECT * FROM loans WHERE id = ?', [approval.request_id]);
       if (loan) {
@@ -198,30 +221,24 @@ export function registerApprovalRoutes(router) {
           'SELECT period_year, period_month, amount, applied_at FROM loan_deductions WHERE loan_id = ? ORDER BY period_year, period_month',
           [loan.id],
         );
-        const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [loan.employee_id]);
         const currentShift = get(
           ctx.db,
           `SELECT s.name_ar, s.name_en FROM employee_shifts es JOIN shifts s ON s.id = es.shift_id
            WHERE es.employee_id = ? ORDER BY es.is_primary DESC LIMIT 1`,
           [loan.employee_id],
         );
-        // Until the money is released, say which month the first installment will
-        // come from: the month after the release, as the owner decided.
-        const expectedMonth = (() => {
-          if (loan.first_deduction_month) return loan.first_deduction_month;
-          const today = toDateString(new Date(), companyTimezone(ctx.db));
-          const next = new Date(`${today}T00:00:00Z`);
-          next.setUTCMonth(next.getUTCMonth() + 1);
-          return next.toISOString().slice(0, 7);
-        })();
+        // What he still owes on other loans, and the months this one would run: the
+        // month after the release, or after the last instalment of the one before it.
+        const outlook = loanOutlook(ctx.db, loan);
         // The owner may change the amount or the months at his own step. When he
         // does, the number the employee asked for stays on the request, so the
         // finance and accounts steps see both figures instead of only the new one.
         const corrections = all(
           ctx.db,
-          `SELECT a.before_json, a.after_json, a.created_at, u.username, u.email, e.first_name_ar, e.last_name_ar
+          `SELECT a.before_json, a.after_json, a.created_at, r.name_ar AS role_ar, e.first_name_ar, e.last_name_ar
            FROM audit_logs a
            LEFT JOIN users u ON u.id = a.actor_user_id
+           LEFT JOIN roles r ON r.id = u.role_id
            LEFT JOIN employees e ON e.id = u.employee_id
            WHERE a.action = 'loan.adjust' AND a.entity_type = 'loan' AND a.entity_id = ?
            ORDER BY a.id`,
@@ -241,7 +258,7 @@ export function registerApprovalRoutes(router) {
           }
           return {
             at: row.created_at,
-            by: [row.first_name_ar, row.last_name_ar].filter(Boolean).join(' ') || row.username || row.email || null,
+            by: [row.first_name_ar, row.last_name_ar].filter(Boolean).join(' ') || row.role_ar || null,
             fromAmount: before?.amount ?? null,
             fromMonths: before?.months ?? null,
             toAmount: after?.amount ?? null,
@@ -251,7 +268,10 @@ export function registerApprovalRoutes(router) {
         const firstCorrection = corrections[0] || null;
         detail = {
           kind: 'loan',
-          expectedFirstDeductionMonth: expectedMonth,
+          expectedFirstDeductionMonth: outlook.starts || loan.first_deduction_month,
+          expectedLastDeductionMonth: outlook.ends,
+          openLoans: outlook.openLoans,
+          openLeft: outlook.openLeft,
           id: loan.id,
           amount: loan.amount,
           months: loan.months,
@@ -264,14 +284,13 @@ export function registerApprovalRoutes(router) {
           remainingAmount: loan.remaining_amount,
           status: loan.status,
           reason: loan.reason,
-          firstDeductionMonth: loan.first_deduction_month,
+          firstDeductionMonth: loan.status === 'pending' ? null : outlook.starts || loan.first_deduction_month,
           requestedAt: loan.requested_at,
           approvedAt: loan.approved_at,
-          shiftRate: employee?.shift_rate ?? null,
           shiftAr: currentShift?.name_ar ?? null,
           shiftEn: currentShift?.name_en ?? null,
           canAdjust: Boolean(
-            ctx.user.role === 'super_admin' &&
+            actsAsOwner(ctx.user) &&
               loan.status === 'pending' &&
               Number(approval.current_level) === 1,
           ),
@@ -283,6 +302,8 @@ export function registerApprovalRoutes(router) {
           })),
         };
       }
+    } else if (approval.request_type === 'fellowship') {
+      detail = fundDetail(ctx, approval);
     }
 
     return {
@@ -295,28 +316,10 @@ export function registerApprovalRoutes(router) {
         status: approval.status,
         currentLevel: approval.current_level,
         totalLevels: approval.total_levels,
-        createdAt: approval.created_at,
-        decidedAt: approval.decided_at,
-        steps: approval.steps.map((s) => ({
-          level: s.level,
-          approverRole: s.approver_role,
-          approverAccounts: s.approver_employee_id
-            ? accountUsernamesForEmployee(ctx.db, s.approver_employee_id)
-            : accountUsernames(ctx.db, s.approver_role),
-          shiftId: s.shift_id,
-          shift: s.shift_id
-            ? {
-                id: s.shift_id,
-                nameAr: get(ctx.db, 'SELECT name_ar FROM shifts WHERE id = ?', [s.shift_id])?.name_ar,
-                nameEn: get(ctx.db, 'SELECT name_en FROM shifts WHERE id = ?', [s.shift_id])?.name_en,
-              }
-            : null,
-          approverEmployeeId: s.approver_employee_id,
-          approver: approverName(ctx.db, s.approver_employee_id),
-          status: s.status,
-          comment: s.comment,
-          decidedAt: s.decided_at,
-        })),
+        createdAt: iso(approval.created_at),
+        decidedAt: iso(approval.decided_at),
+        steps: stepsOf(ctx.db, approval),
+        corrections: correctionsOf(ctx.db, approval),
       },
       requester: {
         id: requester.id,
@@ -329,112 +332,45 @@ export function registerApprovalRoutes(router) {
         jobTitleEn: requester.job_title_en,
       },
       detail,
-      canDecide: canDecide(ctx.db, ctx.user, approval),
-      // A step that names a person with no login can be moved by the owner, and
-      // only that kind of step: see the skip-step route below.
-      canMoveStep: Boolean(
-        ctx.user.role === 'super_admin' &&
-          approval.status === 'pending' &&
-          currentStep &&
-          currentStep.status === 'pending' &&
-          currentStep.approver_employee_id &&
-          !approverHasAccount(ctx.db, currentStep.approver_employee_id),
-      ),
+      ...rights(ctx, approval),
     };
   });
 
   /**
-   * Moving a step that nobody can sign.
-   *
-   * A step that names a person with no active login cannot be decided by anyone:
-   * not by that person, and not by the owner, who never signs for a named
-   * colleague. The owner may move that step on, and only that kind of step: a
-   * step whose person does have an account is never taken away from them here.
-   */
-  router.post('/api/approvals/:id/skip-step', async (ctx) => {
-    if (ctx.user.role !== 'super_admin') throw forbidden('الخطوة دي بتتحرك من صاحب العمل بس');
-    const approval = getApproval(ctx.db, Number(ctx.params.id));
-    if (!approval) throw notFound('الطلب غير موجود');
-    if (approval.status !== 'pending') throw conflict('الطلب اتقفل خلاص، مفيش خطوة تتحرك');
-    const current = approval.steps.find((s) => s.level === approval.current_level);
-    if (!current || current.status !== 'pending') throw conflict('مفيش خطوة بانتظار');
-    if (!current.approver_employee_id) {
-      throw badRequest('الخطوة دي مش مربوطة بشخص، فاعتمدها من هنا على طول');
-    }
-    if (approverHasAccount(ctx.db, current.approver_employee_id)) {
-      throw conflict('الخطوة دي ليها حساب دخول، فصاحبها هو اللي يعتمدها');
-    }
-    const next = approval.steps.find((s) => s.level > approval.current_level && s.status === 'pending');
-    if (!next) {
-      throw conflict('دي آخر خطوة، فمينفعش تتخطى: اعمل حساب دخول للشخص اللي فيها');
-    }
-    const body = await ctx.body().catch(() => ({}));
-    const comment = String(
-      body.comment || 'اتخطت من صاحب العمل: الشخص اللي في الخطوة دي ماعندهوش حساب دخول',
-    ).slice(0, 300);
-    run(
-      ctx.db,
-      'UPDATE approval_steps SET status = ?, comment = ?, decided_at = ?, approver_user_id = ? WHERE id = ?',
-      ['skipped', comment, new Date().toISOString(), ctx.user.id, current.id],
-    );
-    run(ctx.db, 'UPDATE approval_requests SET current_level = ? WHERE id = ?', [next.level, approval.id]);
-    run(
-      ctx.db,
-      `INSERT INTO audit_logs (company_id, actor_user_id, action, entity_type, entity_id, after_json, ip)
-       VALUES (?, ?, 'approval.step.skipped', 'approval_request', ?, ?, ?)`,
-      [
-        ctx.user.companyId,
-        ctx.user.id,
-        String(approval.id),
-        JSON.stringify({ level: current.level, movedTo: next.level, reason: 'no_account' }),
-        ctx.ip,
-      ],
-    );
-    notifyStepApprovers(ctx.db, approval.company_id, next, {
-      titleAr: 'طلب جديد بانتظار موافقتك',
-      titleEn: 'A request is waiting for your approval',
-      bodyAr: approval.title_ar || '',
-      bodyEn: approval.title_en || '',
-    });
-    const after = getApproval(ctx.db, approval.id);
-    return { ok: true, currentLevel: next.level, canDecide: canDecide(ctx.db, ctx.user, after) };
-  });
-
-  /**
-   * Bulk approval. Each request is decided on its own, through the same guarded
-   * path as a single decision: the level must belong to this approver, the
-   * request must still be pending, and every approval writes its own audit row.
-   * Whatever cannot be decided is reported back with its reason instead of
-   * being quietly counted as done.
+   * Bulk approval of what waits on the caller: exactly the requests in his list.
+   * Signing in somebody's place is done from the request itself, one at a time.
+   * Each request goes through the same guarded path as a single decision and
+   * writes its own audit row, and whatever is not decided says why.
    */
   router.post('/api/approvals/bulk', async (ctx) => {
     const body = await ctx.body();
-    const decision = body.decision === 'approve' ? 'approve' : null;
-    if (!decision) throw badRequest('Bulk decisions are limited to approve');
+    if (body.decision !== 'approve') throw badRequest('القرار الجماعي للموافقة بس. الرفض لكل طلب لوحده ومعاه السبب');
     const type = body.type ? String(body.type) : null;
-    if (type && !['permission', 'leave', 'loan', 'attendance'].includes(type)) {
+    if (type && !['permission', 'leave', 'loan', 'attendance', 'fellowship'].includes(type)) {
       throw badRequest('Unknown request type');
     }
     const ids = Array.isArray(body.ids)
       ? [...new Set(body.ids.map(Number).filter((value) => Number.isInteger(value) && value > 0))]
       : [];
-    if (!ids.length && !type) throw badRequest('Choose the requests or a request type');
-    if (ids.length > 200) throw badRequest('At most 200 requests in one action');
+    if (!ids.length && !type) throw badRequest('اختار الطلبات أو نوع الطلب');
+    if (ids.length > 200) throw badRequest('أقصى عدد في المرة الواحدة 200 طلب');
 
     const candidateIds = ids.length
       ? ids
-      : all(
-          ctx.db,
-          "SELECT id FROM approval_requests WHERE status = 'pending' AND request_type = ? ORDER BY id",
-          [type],
-        ).map((row) => Number(row.id));
+      : inboxFor(ctx.db, ctx.user).filter((row) => row.request_type === type).map((row) => Number(row.id));
 
     const batchId = `batch-${Date.now()}-${Math.round(Math.random() * 1e6)}`;
     const results = [];
     for (const approvalId of candidateIds) {
       const approval = getApproval(ctx.db, approvalId);
-      if (!approval) {
+      if (!approval || hiddenFrom(ctx, approval)) {
         results.push({ id: approvalId, ok: false, reason: 'not_found' });
+        continue;
+      }
+      const mine = approval.status === 'pending' && signing(ctx.db, ctx.user, approval)?.mine;
+      // A request the caller may not read is not described to him.
+      if (!mine && !maySee(ctx.db, ctx.user, approvalId)) {
+        results.push({ id: approvalId, ok: false, reason: 'not_your_level' });
         continue;
       }
       const summary = {
@@ -449,7 +385,7 @@ export function registerApprovalRoutes(router) {
         results.push({ ...summary, ok: false, reason: 'already_decided', status: approval.status });
         continue;
       }
-      if (!canDecide(ctx.db, ctx.user, approval)) {
+      if (!mine) {
         results.push({ ...summary, ok: false, reason: 'not_your_level' });
         continue;
       }
@@ -457,7 +393,7 @@ export function registerApprovalRoutes(router) {
         const decided = decideApproval(ctx.db, {
           approvalId,
           user: ctx.user,
-          decision,
+          decision: 'approve',
           comment: null,
           ip: ctx.ip,
           batchId,
@@ -472,7 +408,7 @@ export function registerApprovalRoutes(router) {
     const approvedCount = results.filter((item) => item.ok).length;
     return {
       batchId,
-      decision,
+      decision: 'approve',
       requested: results.length,
       approved: approvedCount,
       skipped: results.length - approvedCount,
@@ -482,92 +418,35 @@ export function registerApprovalRoutes(router) {
 
   router.post('/api/approvals/:id/decide', async (ctx) => {
     const body = await ctx.body();
-    const decision = body.decision === 'reject' ? 'reject' : body.decision === 'approve' ? 'approve' : null;
+    const decision = ['approve', 'reject'].includes(body.decision) ? body.decision : null;
     if (!decision) throw badRequest('decision must be "approve" or "reject"');
-    const comment = body.comment ? String(body.comment).slice(0, 500) : null;
+    const comment = body.comment ? String(body.comment).trim().slice(0, 500) : null;
+    // Whoever asked reads why he was refused.
+    if (decision === 'reject' && !comment) throw badRequest('اكتب سبب الرفض، صاحب الطلب هيقراه', { field: 'comment' });
+    const asked = getApproval(ctx.db, Number(ctx.params.id));
+    if (asked && hiddenFrom(ctx, asked)) throw notFound('الطلب ده مش موجود');
 
-    const result = decideApproval(ctx.db, {
+    return decideApproval(ctx.db, {
       approvalId: Number(ctx.params.id),
       user: ctx.user,
       decision,
       comment,
+      ip: ctx.ip,
       onFinal: (approved, approval) => applyOutcome(ctx, approval, approved),
     });
-    return result;
   });
 }
 
-/**
- * The accounts that hold a role, by username. The owner, the finance manager and
- * the accounts manager approve as accounts, so the chain names "dr.ramy", not an
- * employee record that happens to be linked to the admin login.
- */
-function accountUsernames(db, roleKey) {
-  if (!roleKey) return [];
-  const key = roleKey === 'owner' ? 'super_admin' : roleKey;
-  if (!['super_admin', 'finance_manager', 'accountant', 'hr_manager'].includes(key)) return [];
-  return all(
-    db,
-    `SELECT u.username, u.email FROM users u JOIN roles r ON r.id = u.role_id
-     WHERE r.key = ? AND u.is_active = 1 ORDER BY u.id`,
-    [key],
-  ).map((row) => row.username || row.email);
-}
-
-/** The account roles: their steps are held by an account, not one employee. */
-const ACCOUNT_STEP_ROLE = {
-  owner: 'super_admin',
-  super_admin: 'super_admin',
-  hr_manager: 'hr_manager',
-  finance_manager: 'finance_manager',
-  accountant: 'accountant',
-};
+/* ------------------------------ what follows ------------------------------ */
 
 /**
- * Whether this user holds any step of the chain by account role. Used for read
- * access, so an approver can open what they signed after the request settled.
- */
-export function holdsAccountStep(approval, user) {
-  return (approval.steps || []).some((step) => ACCOUNT_STEP_ROLE[step.approver_role] === user.role);
-}
-
-/** The accounts behind a step that names one employee, so the step shows that person only. */
-function accountUsernamesForEmployee(db, employeeId) {
-  return all(
-    db,
-    'SELECT username, email FROM users WHERE employee_id = ? AND is_active = 1 ORDER BY id',
-    [Number(employeeId)],
-  ).map((row) => row.username || row.email);
-}
-
-/** The name behind an approval step, so the chain shows people, not just roles. */
-function approverName(db, employeeId) {
-  if (!employeeId) return null;
-  const row = get(
-    db,
-    `SELECT id, employee_code, first_name_ar, last_name_ar, first_name_en, last_name_en
-     FROM employees WHERE id = ?`,
-    [employeeId],
-  );
-  if (!row) return null;
-  return {
-    id: row.id,
-    code: row.employee_code,
-    nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
-    nameEn: `${row.first_name_en} ${row.last_name_en}`,
-  };
-}
-
-/** Side effects that belong to each request type, applied once the chain settles. */
-/**
- * Rebuilds the draft payroll run for the month a permission belongs to.
+ * Rebuilds the draft payroll run for the month a permit belongs to.
  *
  * Only a draft: a run the owner has already approved is history, and quietly
  * changing a number he signed would be worse than the disagreement. The rebuild
  * is audited with its reason, so the change is visible in the log.
  */
-function recomputeDraftMonth(ctx, request) {
-  if (!request) return null;
+export function recomputeDraftMonth(ctx, request, reason) {
   const year = Number(String(request.request_date).slice(0, 4));
   const month = Number(String(request.request_date).slice(5, 7));
   if (!Number.isInteger(year) || !Number.isInteger(month)) return null;
@@ -588,17 +467,14 @@ function recomputeDraftMonth(ctx, request) {
       ctx.user.companyId,
       ctx.user.id,
       String(runRow.id),
-      JSON.stringify({ reason: 'permission.approved', permissionRequestId: request.id, year, month, employees }),
+      JSON.stringify({ reason, permissionRequestId: request.id, year, month, employees }),
       ctx.ip || null,
     ],
   );
   return runRow.id;
 }
 
-/**
- * Exported so the tests can drive the real approval side effects (the leave
- * balance deduction, the attendance status) without going through HTTP.
- */
+/** What each kind of request does once it is settled. Runs in the same transaction as the last signature. */
 export function applyOutcome(ctx, approval, approved) {
   const now = new Date().toISOString();
   if (approval.request_type === 'attendance') {
@@ -620,54 +496,20 @@ export function applyOutcome(ctx, approval, approved) {
       now,
       leave.id,
     ]);
-    if (!approved) return;
-
-    const leaveType = get(ctx.db, 'SELECT * FROM leave_types WHERE id = ?', [leave.leave_type_id]);
-    const year = Number(leave.start_date.slice(0, 4));
-    if (leaveType?.deducts_balance) {
-      // Every shift the request covers pays its own share of the days.
-      const covered = all(
-        ctx.db,
-        'SELECT shift_id, days FROM leave_request_shifts WHERE leave_request_id = ?',
-        [leave.id],
-      );
-      const rows = covered.length ? covered : [{ shift_id: null, days: leave.days }];
-      for (const row of rows) {
-        const balance = get(
-          ctx.db,
-          `SELECT * FROM leave_balances
-           WHERE employee_id = ? AND leave_type_id = ? AND year = ? AND shift_id IS ?`,
-          [leave.employee_id, leave.leave_type_id, year, row.shift_id],
-        );
-        if (balance) {
-          run(ctx.db, 'UPDATE leave_balances SET used_days = used_days + ? WHERE id = ?', [
-            row.days,
-            balance.id,
-          ]);
-        }
-      }
-      if (leaveType.key === 'regular') {
-        run(ctx.db, 'UPDATE employees SET annual_leave_balance = MAX(0, annual_leave_balance - ?) WHERE id = ?', [
-          leave.days,
-          leave.employee_id,
-        ]);
-      }
-      if (leaveType.key === 'sick') {
-        run(ctx.db, 'UPDATE employees SET sick_leave_balance = MAX(0, sick_leave_balance - ?) WHERE id = ?', [
-          leave.days,
-          leave.employee_id,
-        ]);
-      }
+    if (!approved) {
+      fillFreePlaces(ctx.db, leave);
+      return;
     }
+    takeLeaveDays(ctx.db, leave);
 
     // Reflect the leave on the attendance calendar for today onwards.
     const employee = get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [leave.employee_id]);
-    const shift = get(ctx.db, 'SELECT * FROM shifts WHERE id = ?', [employee.shift_id]);
-    const tz = companyTimezone(ctx.db);
-    const today = toDateString(new Date(), tz);
+    const shift = getShift(ctx.db, employee.shift_id);
+    const off = parseWeeklyOff(employee.weekly_off_days);
+    const today = toDateString(new Date(), companyTimezone(ctx.db));
     for (const date of eachDate(leave.start_date, leave.end_date)) {
       if (date < today) continue;
-      if (shift && !isWorkingDay(shift, date)) continue;
+      if ((shift || off) && !worksOn(off, date, workingDays(shift))) continue;
       const exists = get(
         ctx.db,
         'SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ? ORDER BY id LIMIT 1',
@@ -681,6 +523,8 @@ export function applyOutcome(ctx, approval, approved) {
         [employee.id, date, employee.shift_id, employee.branch_id, `leave_request:${leave.id}`],
       );
     }
+    // A manager's leave that has already started hands his waiting requests over.
+    if (leave.start_date <= today && today <= leave.end_date) tellWaitingSigners(ctx.db);
     return;
   }
 
@@ -690,46 +534,12 @@ export function applyOutcome(ctx, approval, approved) {
       now,
       approval.request_id,
     ]);
-    // An approved permission is not lateness. When the punch was recorded before
-    // the permission was signed, the record is corrected now so the payslip and
-    // the screen agree with the approval.
-    if (approved) {
-      const request = get(ctx.db, 'SELECT * FROM permission_requests WHERE id = ?', [approval.request_id]);
-      // Worked out again from the punch, so a second permission for the same day
-      // is added to the first one's cover and never taken off twice.
-      const records = request
-        ? all(
-            ctx.db,
-            `SELECT * FROM attendance_records
-             WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND late_minutes > 0
-               AND COALESCE(is_cancelled, 0) = 0 AND (? IS NULL OR shift_id = ?)`,
-            [request.employee_id, request.request_date, request.shift_id, request.shift_id],
-          )
-        : [];
-      for (const record of records) {
-        const shift = shiftForRecord(
-          ctx.db,
-          getShift(ctx.db, record.shift_id) || get(ctx.db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1'),
-          record,
-        );
-        if (!shift) continue;
-        const raw = computeMetrics({
-          shift,
-          workDate: record.work_date,
-          checkInAt: record.check_in_at,
-          checkOutAt: record.check_out_at,
-          timeZone: companyTimezone(ctx.db),
-        });
-        const { covered, metrics } = applyPermissionCover(ctx.db, record.employee_id, record.work_date, raw, record.shift_id);
-        if (!covered || metrics.lateMinutes >= Number(record.late_minutes)) continue;
-        run(ctx.db, 'UPDATE attendance_records SET late_minutes = ?, status = ?, updated_at = ? WHERE id = ?', [
-          metrics.lateMinutes, metrics.status, now, record.id,
-        ]);
-      }
-      // A month that was prepared before this signature still carries the
-      // deduction. Rebuild that draft so the payslip and the permission cannot
-      // disagree. An approved or paid month is history and is never rewritten.
-      recomputeDraftMonth(ctx, request);
+    const permit = approved ? get(ctx.db, 'SELECT * FROM permission_requests WHERE id = ?', [approval.request_id]) : null;
+    if (permit) {
+      // An approved permit is not lateness: a punch recorded before it was signed
+      // is corrected now, and so is a month prepared before it.
+      refreshLateness(ctx.db, permit.employee_id, permit.request_date);
+      recomputeDraftMonth(ctx, permit, 'permission.approved');
     }
     return;
   }
@@ -738,29 +548,26 @@ export function applyOutcome(ctx, approval, approved) {
     const loan = get(ctx.db, 'SELECT * FROM loans WHERE id = ?', [approval.request_id]);
     if (!loan) return;
     if (!approved) {
-      const rejectedStep = approval.steps?.find((step) => step.status === 'rejected');
-      run(ctx.db, "UPDATE loans SET status = 'rejected', decision_note = ? WHERE id = ?", [
-        rejectedStep?.comment || null,
-        loan.id,
-      ]);
+      run(ctx.db, "UPDATE loans SET status = 'rejected', decision_note = ? WHERE id = ?", [refusalOf(ctx.db, approval), loan.id]);
       return;
     }
     // The last yes releases the money. The owner decided the first installment
     // comes from the month AFTER the release, so a November loan starts in the
     // December payroll.
-    const tz = companyTimezone(ctx.db);
-    const released = toDateString(new Date(), tz);
-    const next = new Date(`${released}T00:00:00Z`);
-    next.setUTCMonth(next.getUTCMonth() + 1);
+    const released = toDateString(new Date(), companyTimezone(ctx.db));
     // A start month already agreed with finance wins over the automatic one.
-    const month = loan.first_deduction_month || next.toISOString().slice(0, 7);
+    // Somebody still repaying another loan starts this one after it: the table moves
+    // it by itself, so the month kept here is only the earliest it may start.
+    const month = loan.first_deduction_month || nextPeriod(released.slice(0, 7));
     run(
       ctx.db,
       `UPDATE loans SET status = 'approved', approved_at = ?, first_deduction_month = ?, remaining_amount = ?
        WHERE id = ?`,
       [now, month, loan.amount, loan.id],
     );
+    priceLoansAgain(ctx, loan.employee_id, { reason: 'loan.approved', whyAr: 'اتصرفت سلفة جديدة', whyEn: 'A new loan was released' });
+    return;
   }
-}
 
-export { weekdayOf, addDays };
+  if (approval.request_type === 'fellowship') settleFund(ctx, approval, approved);
+}

@@ -51,8 +51,9 @@ export async function renderAnnouncements(ctx) {
           h('p', { style: { whiteSpace: 'pre-wrap' } }, message),
         ),
         footer: [
-          h('button', { class: 'btn ghost', onclick: () => { dialog.close(); resolve(false); } }, t('common.cancel', 'إلغاء')),
-          h('button', { class: 'btn primary', onclick: () => { dialog.close(); resolve(true); } }, t('ann.send', 'إرسال الإشعار')),
+          // Answered before it closes: closing answers «no» by itself, and the first answer stands.
+          h('button', { class: 'btn ghost', onclick: () => { resolve(false); dialog.close(); } }, t('common.cancel', 'إلغاء')),
+          h('button', { class: 'btn primary', onclick: () => { resolve(true); dialog.close(); } }, t('ann.send', 'إرسال الإشعار')),
         ],
         onClose: () => resolve(false),
       });

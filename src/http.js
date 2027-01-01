@@ -12,7 +12,7 @@ export class ApiError extends Error {
 }
 
 export const badRequest = (message, details) => new ApiError(400, 'bad_request', message, details);
-export const unauthorized = (message = 'Authentication required') => new ApiError(401, 'unauthorized', message);
+export const unauthorized = (message = 'سجّل دخولك الأول') => new ApiError(401, 'unauthorized', message);
 export const forbidden = (message = 'مالكش صلاحية للعملية دي') => new ApiError(403, 'forbidden', message);
 export const notFound = (message = 'Not found') => new ApiError(404, 'not_found', message);
 export const conflict = (message, details) => new ApiError(409, 'conflict', message, details);
@@ -65,7 +65,7 @@ export async function readJsonBody(req, limitBytes = 1_000_000) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > limitBytes) throw badRequest('Request body too large');
+    if (size > limitBytes) throw badRequest('اللي بتبعته حجمه كبير');
     chunks.push(chunk);
   }
   if (!chunks.length) return {};

@@ -16,7 +16,7 @@ CREATE TABLE approval_policies (
 CREATE TABLE "approval_requests" (
       id                     INTEGER PRIMARY KEY,
       company_id             INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-      request_type           TEXT NOT NULL CHECK (request_type IN ('leave','permission','attendance','loan')),
+      request_type           TEXT NOT NULL CHECK (request_type IN ('leave','permission','attendance','loan','fellowship')),
       request_id             INTEGER NOT NULL,
       requester_employee_id  INTEGER NOT NULL REFERENCES employees(id),
       title_ar               TEXT,
@@ -29,9 +29,9 @@ CREATE TABLE "approval_requests" (
       decided_at             TEXT
     );
 
-CREATE TABLE approval_steps (
+CREATE TABLE "approval_steps" (
   id                   INTEGER PRIMARY KEY,
-  approval_request_id  INTEGER NOT NULL REFERENCES approval_requests(id) ON DELETE CASCADE,
+  approval_request_id  INTEGER NOT NULL REFERENCES "approval_requests"(id) ON DELETE CASCADE,
   level                INTEGER NOT NULL,
   approver_role        TEXT NOT NULL,
   shift_id             INTEGER REFERENCES shifts(id),
@@ -41,7 +41,7 @@ CREATE TABLE approval_steps (
                        CHECK (status IN ('pending','approved','rejected','skipped')),
   comment              TEXT,
   decided_at           TEXT
-);
+, stand_in INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE attendance_corrections (
   id                    INTEGER PRIMARY KEY,
@@ -183,7 +183,16 @@ CREATE TABLE deduction_requests (
   decision_note            TEXT,
   adjustment_id            INTEGER,
   created_at               TEXT NOT NULL DEFAULT (datetime('now'))
-);
+, stand_in INTEGER NOT NULL DEFAULT 0, max_amount REAL, direct INTEGER NOT NULL DEFAULT 0);
+
+CREATE TABLE department_managers (
+    id            INTEGER PRIMARY KEY,
+    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    shift_id      INTEGER REFERENCES shifts(id) ON DELETE CASCADE,
+    employee_id   INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (department_id, shift_id, employee_id)
+  );
 
 CREATE TABLE department_shifts (
   id                  INTEGER PRIMARY KEY,
@@ -207,7 +216,7 @@ CREATE TABLE departments (
   cost_center TEXT,
   is_active  INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-, manager_employee_id INTEGER REFERENCES employees(id), manager_scope TEXT NOT NULL DEFAULT 'shift');
+, manager_employee_id INTEGER REFERENCES employees(id), manager_scope TEXT NOT NULL DEFAULT 'shift', is_chemists INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE employee_documents (
   id           INTEGER PRIMARY KEY,
@@ -223,6 +232,18 @@ CREATE TABLE employee_documents (
   uploaded_by_user_id INTEGER REFERENCES users(id),
   uploaded_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE employee_month_work (
+    id                 INTEGER PRIMARY KEY,
+    employee_id        INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    period_year        INTEGER NOT NULL,
+    period_month       INTEGER NOT NULL CHECK (period_month BETWEEN 1 AND 12),
+    work_amount        REAL NOT NULL CHECK (work_amount >= 0),
+    note               TEXT,
+    entered_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (employee_id, period_year, period_month)
+  );
 
 CREATE TABLE employee_shift_rates (
   id          INTEGER PRIMARY KEY,
@@ -301,7 +322,26 @@ CREATE TABLE employees (
   archived_at             TEXT,
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
-, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT, bank_order INTEGER);
+, bank_name TEXT, bank_account TEXT, allow_any_location INTEGER NOT NULL DEFAULT 0, pay_method TEXT NOT NULL DEFAULT 'bank', religion TEXT, bank_order INTEGER, free_leave_days REAL, weekly_off_days TEXT, pay_by_percent INTEGER NOT NULL DEFAULT 0, work_percent REAL);
+
+CREATE TABLE fellowship_requests (
+    id                  INTEGER PRIMARY KEY,
+    company_id          INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    employee_id         INTEGER NOT NULL REFERENCES employees(id),
+    approval_request_id INTEGER,
+    reason              TEXT NOT NULL CHECK (reason IN ('marriage','engagement','newborn','death')),
+    amount              REAL NOT NULL,
+    approved_amount     REAL,
+    note                TEXT,
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending','approved','rejected','cancelled')),
+    decision_note       TEXT,
+    requested_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at          TEXT,
+    paid_on             TEXT,
+    paid_by_user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL
+  );
 
 CREATE TABLE holidays (
   id          INTEGER PRIMARY KEY,
@@ -311,7 +351,7 @@ CREATE TABLE holidays (
   holiday_date TEXT NOT NULL,          -- YYYY-MM-DD
   is_recurring INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-, scope TEXT NOT NULL DEFAULT 'all');
+, scope TEXT NOT NULL DEFAULT 'all', is_expected INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE kiosk_devices (
     id                 INTEGER PRIMARY KEY,
@@ -349,6 +389,16 @@ CREATE TABLE leave_balances (
   carried_over   REAL NOT NULL DEFAULT 0,
   UNIQUE (employee_id, leave_type_id, shift_id, year)
 );
+
+CREATE TABLE leave_request_days (
+    id               INTEGER PRIMARY KEY,
+    leave_request_id INTEGER NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+    employee_id      INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    shift_id         INTEGER REFERENCES shifts(id),
+    work_date        TEXT NOT NULL,
+    charge           TEXT NOT NULL CHECK (charge IN ('free','balance','pay')),
+    UNIQUE (leave_request_id, shift_id, work_date)
+  );
 
 CREATE TABLE leave_request_shifts (
   id                INTEGER PRIMARY KEY,
@@ -405,6 +455,30 @@ CREATE TABLE loan_deductions (
         UNIQUE (loan_id, period_year, period_month)
       );
 
+CREATE TABLE loan_month_changes (
+    id                 INTEGER PRIMARY KEY,
+    loan_id            INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    period             TEXT NOT NULL,
+    amount             REAL NOT NULL CHECK (amount >= 0),
+    reason             TEXT,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (loan_id, period)
+  );
+
+CREATE TABLE loan_payments (
+    id                  INTEGER PRIMARY KEY,
+    loan_id             INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    amount              REAL NOT NULL CHECK (amount > 0),
+    paid_on             TEXT NOT NULL,
+    note                TEXT,
+    recorded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    voided_at           TEXT,
+    voided_by_user_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    void_reason         TEXT
+  );
+
 CREATE TABLE loans (
         id                    INTEGER PRIMARY KEY,
         company_id            INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -457,6 +531,15 @@ CREATE TABLE notifications (
   read_at    TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE pay_rules (
+    id                 INTEGER PRIMARY KEY,
+    key                TEXT NOT NULL CHECK (key IN ('late','early','overtime','absence')),
+    value              REAL NOT NULL CHECK (value >= 0),
+    effective_from     TEXT NOT NULL,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 
 CREATE TABLE payroll_adjustments (
     id                 INTEGER PRIMARY KEY,
@@ -513,7 +596,7 @@ CREATE TABLE payroll_lines (
   net_amount         REAL,
   currency           TEXT,
   snapshot_json      TEXT,
-  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, hourly_rate REAL, worked_hours REAL, advance_amount REAL, advance_paid_on TEXT, payable_amount REAL, pay_method TEXT, bank_account TEXT,
+  computed_at        TEXT, incentive_amount REAL, insurance_amount REAL, adjustments_json TEXT, loan_amount REAL, hourly_rate REAL, worked_hours REAL, advance_amount REAL, advance_paid_on TEXT, payable_amount REAL, pay_method TEXT, bank_account TEXT, work_amount REAL, work_percent REAL, bonus_amount REAL,
   UNIQUE (run_id, employee_id)
 );
 
@@ -529,7 +612,7 @@ CREATE TABLE payroll_runs (
   created_by_user_id  INTEGER REFERENCES users(id),
   approved_by_user_id INTEGER REFERENCES users(id),
   approved_at         TEXT,
-  created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at          TEXT NOT NULL DEFAULT (datetime('now')), submitted_at TEXT, stand_in INTEGER NOT NULL DEFAULT 0,
   UNIQUE (company_id, period_year, period_month)
 );
 
@@ -583,6 +666,19 @@ CREATE TABLE qr_tokens (
     expires_at           TEXT NOT NULL,
     used_at              TEXT,
     used_by_employee_id  INTEGER REFERENCES employees(id)
+  );
+
+CREATE TABLE request_photos (
+    id                  INTEGER PRIMARY KEY,
+    request_kind        TEXT NOT NULL CHECK (request_kind IN ('leave','fellowship')),
+    request_id          INTEGER NOT NULL,
+    employee_id         INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    mime_type           TEXT NOT NULL,
+    byte_size           INTEGER NOT NULL,
+    content             BLOB,
+    uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    uploaded_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at          TEXT
   );
 
 CREATE TABLE role_permissions (
@@ -714,9 +810,15 @@ CREATE INDEX idx_employees_manager ON employees(manager_id);
 
 CREATE INDEX idx_events_employee ON attendance_events(employee_id, occurred_at);
 
+CREATE INDEX idx_fellowship_employee ON fellowship_requests(employee_id, status);
+
 CREATE INDEX idx_leave_adjustments_person ON leave_adjustments(employee_id, year);
 
+CREATE INDEX idx_leave_days_person ON leave_request_days(employee_id, work_date);
+
 CREATE INDEX idx_leave_employee ON leave_requests(employee_id, start_date);
+
+CREATE INDEX idx_loan_payments_loan ON loan_payments(loan_id);
 
 CREATE INDEX idx_loans_employee ON loans(employee_id, status);
 
@@ -733,6 +835,8 @@ CREATE INDEX idx_penalty_catalogue_company ON penalty_catalogue(company_id, is_a
 CREATE INDEX idx_permission_requests_employee_date ON permission_requests(employee_id, request_date);
 
 CREATE INDEX idx_qr_tokens_device ON qr_tokens(kiosk_device_id);
+
+CREATE INDEX idx_request_photos_request ON request_photos(request_kind, request_id);
 
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 

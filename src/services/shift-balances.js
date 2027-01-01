@@ -1,5 +1,6 @@
 import { all, get, run, getSetting } from '../db.js';
 import { LEAVE_TYPES } from '../leave-types.js';
+import { isRepresentative } from './representatives.js';
 
 /**
  * What a shift entitles one of its employees to, falling back to the company
@@ -25,11 +26,12 @@ export function entitlementForShift(db, shiftId, type, year) {
  *
  * An employee on two shifts holds two separate balances for each leave type.
  * Whenever memberships change, or a balance is asked for, this fills in any row
- * that is missing so nothing is silently unbounded.
+ * that is missing so nothing is silently unbounded. A representative has no leave,
+ * so nothing is opened for him.
  */
 export function ensureBalancesForEmployee(db, employeeId, year = new Date().getFullYear()) {
   const memberships = all(db, 'SELECT shift_id FROM employee_shifts WHERE employee_id = ?', [employeeId]);
-  if (!memberships.length) return 0;
+  if (!memberships.length || isRepresentative(db, employeeId)) return 0;
   // Uncapped types (مرضي) hold no balance at all.
   const types = all(db, 'SELECT * FROM leave_types WHERE is_active = 1').filter((type) => {
     const definition = LEAVE_TYPES.find((candidate) => candidate.key === type.key);
@@ -56,4 +58,29 @@ export function ensureBalancesForEmployee(db, employeeId, year = new Date().getF
     }
   }
   return added;
+}
+
+/**
+ * The year a person starts with: one balance for each leave type, as his file opens
+ * with. Somebody who was a representative gets it when he stops being one; a balance
+ * he had before is left as it is.
+ */
+export function openBalances(db, employeeId, year = new Date().getFullYear()) {
+  const entitled = (key) => {
+    const definition = LEAVE_TYPES.find((candidate) => candidate.key === key);
+    return definition ? Number(getSetting(db, definition.entitlementSetting, definition.defaultEntitlement)) : 0;
+  };
+  if (!get(db, 'SELECT id FROM leave_balances WHERE employee_id = ? LIMIT 1', [employeeId])) {
+    // The older numbers kept on the file itself, which are empty on a representative's.
+    run(db, 'UPDATE employees SET annual_leave_balance = ?, sick_leave_balance = ? WHERE id = ? AND annual_leave_balance = 0 AND sick_leave_balance = 0', [
+      Number(getSetting(db, 'leave.annual_entitlement', 15)), Number(getSetting(db, 'leave.sick_entitlement', 14)), employeeId,
+    ]);
+  }
+  for (const type of all(db, 'SELECT id, key FROM leave_types WHERE is_active = 1')) {
+    if (get(db, 'SELECT id FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND year = ?', [employeeId, type.id, year])) continue;
+    run(db, 'INSERT INTO leave_balances (employee_id, leave_type_id, year, entitled_days) VALUES (?, ?, ?, ?)', [
+      employeeId, type.id, year, entitled(type.key),
+    ]);
+  }
+  ensureBalancesForEmployee(db, employeeId, year);
 }

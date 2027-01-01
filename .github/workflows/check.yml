@@ -18,11 +18,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Read on the run's own page: which parts of the system the change touches.
+      - name: What this change touches
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+        run: node scripts/what-changed.mjs "$BASE" --md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Nothing private, everything parses
         run: node scripts/check-source.mjs
       - name: The Worker builds

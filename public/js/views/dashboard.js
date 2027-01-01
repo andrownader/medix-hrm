@@ -16,7 +16,9 @@ import {
   confirmDialog,
 } from '../ui.js';
 import { can, canOpenPage } from '../app.js';
+import { askRefusal, stepsButton, turnText } from '../request-steps.js';
 import { punchPanel } from './attendance.js';
+import { egp, fill, monthText } from './loan-page.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
@@ -169,6 +171,54 @@ function dayPanel(data) {
   );
 }
 
+/* --------------------------- waiting for the reader ----------------------- */
+
+async function decide(ctx, item, decision) {
+  let comment = null;
+  if (decision === 'reject') {
+    comment = await askRefusal(i18n.pick(item, 'title'));
+    if (!comment) return;
+  } else if (['loan', 'fellowship'].includes(item.request_type)) {
+    // Money is asked about once; the rest is one tap. Of a loan, with what he still owes.
+    const detail = item.request_type === 'loan' ? (await api.approval(item.id).catch(() => null))?.detail : null;
+    const owes = detail?.openLeft ? `. ${fill('loan.owesOther', { left: egp(detail.openLeft), month: monthText(detail.expectedFirstDeductionMonth) })}` : '';
+    const sure = await confirmDialog({ title: t('appr.approveConfirm'), text: `${i18n.pick(item, 'title')}${owes}`, confirmLabel: t('common.approve') });
+    if (!sure) return;
+  }
+  try {
+    await api.decide(item.id, { decision, comment });
+    toast(t('appr.decided'), 'success');
+    ctx.refresh();
+  } catch (error) {
+    toast(error.message, 'error', 5000);
+  }
+}
+
+/** The requests that wait on the reader, signed from the home page. */
+function waitingRows(ctx, items) {
+  // Without the approvals page the details open from the list itself.
+  const open = (item) => ctx.navigate(canOpenPage('approvals') ? `#/approvals/${item.id}` : '#/approvals');
+  return items.map((item) =>
+    h(
+      'div',
+      { class: 'approval-item' },
+      avatar(i18n.pick(item.requester, 'name')),
+      h(
+        'button',
+        { class: 'body link-body', type: 'button', onclick: () => open(item) },
+        h('div', { class: 'title' }, i18n.pick(item.requester, 'name')),
+        h('div', { class: 'meta' }, i18n.pick(item, 'title')),
+      ),
+      h(
+        'div',
+        { class: 'btn-row item-actions' },
+        h('button', { class: 'btn sm ghost', onclick: () => decide(ctx, item, 'reject') }, t('common.reject')),
+        h('button', { class: 'btn sm primary', onclick: () => decide(ctx, item, 'approve') }, t('common.approve')),
+      ),
+    ),
+  );
+}
+
 /* ----------------------------- the month's pay ---------------------------- */
 
 /** Where the month stands, read from its sheet: nothing here is worked out. */
@@ -250,26 +300,6 @@ async function adminDashboard(ctx, data) {
     ),
   });
 
-  async function decide(item, decision) {
-    // Money and refusals are asked about once; the rest is one tap.
-    if (decision === 'reject' || item.request_type === 'loan') {
-      const sure = await confirmDialog({
-        title: t(decision === 'approve' ? 'appr.approveConfirm' : 'appr.rejectConfirm'),
-        text: i18n.pick(item, 'title'),
-        confirmLabel: t(decision === 'approve' ? 'common.approve' : 'common.reject'),
-        danger: decision === 'reject',
-      });
-      if (!sure) return;
-    }
-    try {
-      await api.decide(item.id, { decision, comment: null });
-      toast(t('appr.decided'), 'success');
-      ctx.refresh();
-    } catch (error) {
-      toast(error.message, 'error', 5000);
-    }
-  }
-
   const pendingCard = card({
     title: t('dash.waitingTitle'),
     sub:
@@ -279,29 +309,7 @@ async function adminDashboard(ctx, data) {
     flush: true,
     actions: h('button', { class: 'btn sm soft', onclick: () => ctx.navigate('#/approvals') }, t('common.all')),
     body: data.pendingApprovals.length
-      ? data.pendingApprovals.map((item) =>
-          h(
-            'div',
-            { class: 'approval-item' },
-            avatar(i18n.pick(item.requester || item, 'name')),
-            h(
-              'button',
-              { class: 'body link-body', type: 'button', onclick: () => ctx.navigate(`#/approvals/${item.id}`) },
-              h('div', { class: 'title' }, i18n.pick(item.requester || {}, 'name')),
-              h('div', { class: 'meta' }, i18n.pick(item, 'title')),
-            ),
-            h(
-              'div',
-              { class: 'btn-row item-actions' },
-              item.canDecide
-                ? [
-                    h('button', { class: 'btn sm ghost', onclick: () => decide(item, 'reject') }, t('common.reject')),
-                    h('button', { class: 'btn sm primary', onclick: () => decide(item, 'approve') }, t('common.approve')),
-                  ]
-                : h('button', { class: 'btn sm ghost', onclick: () => ctx.navigate(`#/approvals/${item.id}`) }, t('common.view')),
-            ),
-          ),
-        )
+      ? waitingRows(ctx, data.pendingApprovals)
       : emptyState(t('dash.noPending'), '', 'checkCircle'),
   });
 
@@ -358,7 +366,7 @@ function greeting(ctx) {
 /* -------------------------------- employee ------------------------------- */
 
 /** His month as a row of days: blue he came, amber late, red absent. */
-function monthCard(data, rows) {
+function monthCard(data, rows, daysOff = []) {
   const byDay = new Map();
   const rank = { absent: 0, on_leave: 1, present: 2 };
   for (const row of rows) {
@@ -367,6 +375,7 @@ function monthCard(data, rows) {
     const had = byDay.get(row.workDate);
     if (!had || (rank[row.status] ?? 2) >= (rank[had.status] ?? 2)) byDay.set(row.workDate, { tone, status: row.status });
   }
+  for (const date of daysOff) if (!byDay.has(date)) byDay.set(date, { tone: 'off', status: 'weekend' });
   const days = [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b));
   const month = data.month;
   const facts = [
@@ -395,11 +404,131 @@ function monthCard(data, rows) {
   });
 }
 
+/** One thing of his on a card: what it is, the figure, a line under it, and what he can do about it. */
+function ownCard({ title, figure, line, action, onOpen }) {
+  return card({
+    title,
+    className: 'own-card',
+    body: [
+      h('div', { class: 'own-figure' }, figure ? h('b', { class: 'num' }, figure) : null, h('div', { class: 'muted' }, line)),
+      onOpen ? h('button', { class: 'btn soft sm', type: 'button', onclick: onOpen }, action) : null,
+    ],
+  });
+}
+
+/**
+ * A representative's home: his loan, the fund, his payslip and what was sent to him.
+ * He has no attendance and no leave, so nothing here asks for them.
+ */
+async function representativeHome(ctx, data) {
+  const quiet = (promise) => promise.catch(() => null);
+  const [loans, slips, news] = await Promise.all([
+    canOpenPage('loans') ? quiet(api.get('/api/loans/mine')) : null,
+    canOpenPage('my-payslips') ? quiet(api.get('/api/payroll/my-payslips')) : null,
+    quiet(api.notifications()),
+  ]);
+  const money = (value) => `${i18n.fmtNumber(value, Number(value) % 1 ? 2 : 0)} ${t('common.egp')}`;
+  const open = (loans?.items || []).filter((loan) => loan.status === 'approved' && Number(loan.remainingAmount) > 0);
+  const asked = (loans?.items || []).some((loan) => loan.status === 'pending');
+  const slip = slips?.items?.[0];
+  const slipMonth = slip ? i18n.fmtDate(new Date(slip.periodYear, slip.periodMonth - 1, 1), { day: undefined, month: 'long' }) : null;
+  const latest = (news?.items || []).slice(0, 5);
+
+  const cards = [
+    loans && ownCard({
+      title: t('repHome.loan'),
+      figure: open.length ? money(open.reduce((sum, loan) => sum + Number(loan.remainingAmount), 0)) : null,
+      line: [open.length ? t('repHome.loanLeft') : null, asked ? t('repHome.loanWaiting') : null].filter(Boolean).join(' · ') || t('repHome.loanNone'),
+      action: t(open.length || asked ? 'repHome.loanOpen' : 'repHome.loanAsk'),
+      onOpen: () => ctx.navigate('#/loans'),
+    }),
+    canOpenPage('fellowship') && ownCard({
+      title: t('repHome.fund'),
+      figure: data.fund ? money(data.fund.amount) : null,
+      line: data.fund ? `${t(`status.${data.fund.status}`)} · ${i18n.fmtDate(data.fund.requestedAt.slice(0, 10))}` : t('repHome.fundNone'),
+      action: t(data.fund?.status === 'pending' ? 'repHome.fundOpen' : 'repHome.fundAsk'),
+      onOpen: () => ctx.navigate('#/fellowship'),
+    }),
+    slips && ownCard({
+      title: t('repHome.payslip'),
+      figure: slip ? money(slip.netAmount) : null,
+      line: slipMonth || t('repHome.payslipNone'),
+      action: t('repHome.payslipOpen'),
+      onOpen: slip ? () => ctx.navigate('#/my-payslips') : null,
+    }),
+  ].filter(Boolean);
+
+  const newsCard = card({
+    title: t('repHome.news'),
+    flush: true,
+    actions: latest.length ? h('button', { class: 'btn sm soft', type: 'button', onclick: () => ctx.navigate('#/notifications') }, t('common.all')) : null,
+    body: latest.length
+      ? latest.map((item) =>
+          h(
+            'button',
+            { class: `notif own-news${item.read_at ? '' : ' unread'}`, type: 'button', onclick: () => item.link && ctx.navigate(item.link) },
+            h('div', { class: 'ico' }, '•'),
+            h(
+              'div',
+              { class: 'body' },
+              h('div', { class: 't' }, i18n.pick({ titleAr: item.title_ar, titleEn: item.title_en }, 'title')),
+              h('div', { class: 'd' }, i18n.pick({ bodyAr: item.body_ar, bodyEn: item.body_en }, 'body')),
+            ),
+          ),
+        )
+      : emptyState(t('repHome.newsNone'), '', 'bell'),
+  });
+
+  return h(
+    'div',
+    { class: 'grid' },
+    pageHead({ title: greeting(ctx), sub: i18n.fmtDate(data.date, { weekday: 'long' }) }),
+    h('div', { class: 'grid cols-3' }, cards),
+    data.waitingForMe?.length ? card({ title: t('home.waiting'), flush: true, body: waitingRows(ctx, data.waitingForMe) }) : null,
+    data.myRequests?.length ? roadCardOf(data.myRequests) : null,
+    data.deductions?.count ? deductionsCardOf(data.deductions) : null,
+    newsCard,
+  );
+}
+
+/** His own requests on their way, each with whose turn it is. */
+const roadCardOf = (requests) =>
+  card({
+    title: t('home.myRequests'),
+    flush: true,
+    body: requests.map((item) =>
+      h(
+        'div',
+        { class: 'approval-item' },
+        h('div', { class: 'body' }, h('div', { class: 'title' }, i18n.pick(item, 'title')), h('div', { class: 'meta' }, turnText(item.turn))),
+        stepsButton(item.id),
+      ),
+    ),
+  });
+
+/** What was taken off him this month, in his own name, with the reason it was raised for. */
+const deductionsCardOf = (deductions) =>
+  card({
+    title: t('dash.myDeductions'),
+    sub: `${i18n.fmtNumber(deductions.count)} · ${i18n.fmtNumber(deductions.total, 2)} ${t('common.egp')}`,
+    body: deductions.items.length
+      ? deductions.items.map((item) =>
+          h(
+            'div',
+            { class: 'bar-row' },
+            h('span', { class: 'bar-label' }, item.reasonAr),
+            h('span', { class: 'bar-value num' }, `${i18n.fmtNumber(item.amount, 2)} ${t('common.egp')}`),
+          ),
+        )
+      : emptyState(t('dash.noDeductions'), ''),
+  });
+
 async function employeeDashboard(ctx, data) {
   const employee = data.employee;
   if (!employee) {
     return h('div', {}, pageHead({ title: greeting(ctx) }), card({ title: t('noEmployee.title'), body: h('p', { class: 'muted' }, t('noEmployee.body')) }));
   }
+  if (data.representative) return representativeHome(ctx, data);
   const punches = ctx.user.employeeId && canOpenPage('attendance-me') && can('attendance.check_self');
   const [today, history, permits] = await Promise.all([
     punches ? api.today().catch(() => null) : null,
@@ -420,6 +549,7 @@ async function employeeDashboard(ctx, data) {
       ? quick('#/permits', 'hourglass', t('appr.type.permission'), hoursLeft === null ? '' : `${t('dash.left')} ${i18n.fmtNumber(hoursLeft, hoursLeft % 1 ? 1 : 0)} ${t('common.hours')}`)
       : null,
     can('loans.view_self') && canOpenPage('loans') ? quick('#/loans', 'wallet', t('appr.type.loan')) : null,
+    can('fellowship.request') && canOpenPage('fellowship') ? quick('#/fellowship', 'users', t('appr.type.fellowship')) : null,
   ].filter(Boolean);
 
   const askCard = asks.length
@@ -429,6 +559,11 @@ async function employeeDashboard(ctx, data) {
         body: h('div', { class: 'quick-row' }, asks),
       })
     : null;
+
+  const waitingCard = data.waitingForMe?.length
+    ? card({ title: t('home.waiting'), flush: true, body: waitingRows(ctx, data.waitingForMe) })
+    : null;
+  const roadCard = data.myRequests?.length ? roadCardOf(data.myRequests) : null;
 
   const balances = card({
     title: t('dash.myBalance'),
@@ -463,23 +598,7 @@ async function employeeDashboard(ctx, data) {
       : emptyState(t('common.noData'), ''),
   });
 
-  // What was taken off him this month, in his own name, with the reason the
-  // deduction was raised for.
-  const deductions = data.deductions || { count: 0, total: 0, items: [] };
-  const deductionsCard = card({
-    title: t('dash.myDeductions'),
-    sub: `${i18n.fmtNumber(deductions.count)} · ${i18n.fmtNumber(deductions.total, 2)} ${t('common.egp')}`,
-    body: deductions.items.length
-      ? deductions.items.map((item) =>
-          h(
-            'div',
-            { class: 'bar-row' },
-            h('span', { class: 'bar-label' }, item.reasonAr),
-            h('span', { class: 'bar-value num' }, `${i18n.fmtNumber(item.amount, 2)} ${t('common.egp')}`),
-          ),
-        )
-      : emptyState(t('dash.noDeductions'), ''),
-  });
+  const deductionsCard = deductionsCardOf(data.deductions || { count: 0, total: 0, items: [] });
 
   const recent = card({
     title: t('att.history'),
@@ -505,8 +624,9 @@ async function employeeDashboard(ctx, data) {
       'div',
       { class: 'grid split-1-2 home-top' },
       today ? punchPanel(ctx, today) : null,
-      h('div', { class: 'grid' }, monthCard(data, history?.rows || []), askCard),
+      h('div', { class: 'grid' }, monthCard(data, history?.rows || [], history?.daysOff), askCard),
     ),
+    waitingCard || roadCard ? h('div', { class: `grid${waitingCard && roadCard ? ' cols-2' : ''}` }, waitingCard, roadCard) : null,
     h('div', { class: 'grid cols-2' }, balances, deductionsCard),
     recent,
   );

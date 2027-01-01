@@ -1,6 +1,7 @@
 import { PdfDocument, A4 } from './pdf/document.js';
 import { DICT } from '../public/js/dict.js';
 import { readBundled } from './files.js';
+import { shortText } from './services/loan-table.js';
 
 /**
  * The official payslip, as a PDF file.
@@ -50,16 +51,31 @@ function count(value) {
 
 /* ------------------------------ the rows ------------------------------- */
 
+const basisText = (payslip) => ar(`pay.basis.${payslip.payByPercent ? 'percent' : payslip.payBasis || 'per_shift'}`);
+/** «قيمة الشغل 20,000 × 10%»: what the share was worked out from. */
+const workShareText = (payslip) =>
+  ar('pay.workShareHow').replace('{work}', count(payslip.workAmount)).replace('{percent}', count(payslip.workPercent));
+
+/** «مش محسوبة لحد ما تكتمل», and how many of them are holidays paid as not worked. */
+const openDaysText = (payslip) =>
+  ar('pay.openDaysWhy') + (payslip.openHolidays ? `. ${ar('pay.openDaysHoliday').replace('{n}', count(payslip.openHolidays))}` : '');
+
 /** The rows of one payslip, in the same order and wording as the screen. */
 export function payslipRows(payslip) {
   const monthly = payslip.payBasis === 'monthly';
+  // Paid for his work: a fixed part when he has one, his share, and no shifts to count.
+  const byPercent = Boolean(payslip.payByPercent);
+  const { noAttendance } = payslip;
   const earnings = [
-    { label: ar('pay.basis'), detail: ar(`pay.basis.${payslip.payBasis || 'per_shift'}`), amount: '' },
-    monthly
-      ? { label: ar('emp.monthlySalary'), detail: ar('pay.fullMonth'), amount: amount(payslip.monthlySalary) }
+    { label: ar('pay.basis'), detail: basisText(payslip), amount: '' },
+    monthly && !(byPercent && !payslip.monthlySalary)
+      ? { label: ar(byPercent ? 'pay.fixedPartShort' : 'emp.monthlySalary'), detail: ar('pay.fullMonth'), amount: amount(payslip.monthlySalary) }
       : null,
-    { label: ar('emp.shiftRate'), detail: '', amount: amount(payslip.shiftRate) },
-    {
+    byPercent && payslip.workPercent
+      ? { label: ar('pay.workShareRow'), detail: workShareText(payslip), amount: amount(payslip.workShare) }
+      : null,
+    noAttendance ? null : { label: ar('emp.shiftRate'), detail: '', amount: amount(payslip.shiftRate) },
+    noAttendance ? null : {
       label: ar('pay.paidShifts'),
       detail: `${count(payslip.workedShifts)} ${ar('pay.presentShifts')} · ${count(payslip.leaveShifts)} ${ar('pay.leaveShifts')}`,
       amount: count(payslip.paidShifts),
@@ -79,21 +95,41 @@ export function payslipRows(payslip) {
     { label: ar('pay.workedShifts'), detail: '', amount: count(payslip.workedShifts) },
     { label: ar('pay.leaveShifts'), detail: '', amount: count(payslip.leaveShifts) },
     { label: ar('pay.absentShifts'), detail: '', amount: count(payslip.absentShifts) },
-  ];
+    Number(payslip.unpaidLeaveDays || 0) > 0
+      ? { label: ar('pay.unpaidLeave'), detail: ar('pay.unpaidLeaveWhy'), amount: count(payslip.unpaidLeaveDays) }
+      : null,
+    Number(payslip.openDays || 0) > 0
+      ? { label: ar('pay.openDays'), detail: openDaysText(payslip), amount: count(payslip.openDays) }
+      : null,
+  ].filter(Boolean);
+
+  // The whole loan, which instalment this is, what was taken, and what is left.
+  const { loan } = payslip;
+  const loanRows = loan
+    ? [
+        { section: ar('pay.sectionLoan') },
+        { label: ar('pay.loanTotal'), detail: '', amount: amount(loan.total) },
+        // A month that took nothing is no instalment, so it has no number.
+        { label: ar('pay.loanNumber'), detail: '', amount: loan.number ? ar('pay.loanNumberOf').replace('{k}', loan.number).replace('{n}', loan.months) : ar('loan.state.none') },
+        { label: ar('pay.loanThis'), detail: shortText(loan), amount: amount(loan.amount) },
+        { label: ar('pay.loanLeft'), detail: '', amount: amount(loan.left) },
+      ]
+    : [];
 
   const incentives = [
-    {
-      label: ar('pay.overtime'),
-      detail: `${count(payslip.overtimeHours)} ${ar('pay.hours')} × ${number.format(Number(payslip.shiftHourlyRate ?? payslip.hourlyRate ?? 0))} ${ar('pay.perHour')} × 1`,
-      amount: amount(payslip.overtimeAmount),
-    },
+    ...((payslip.overtimeRows || []).length
+      ? payslip.overtimeRows.map((row) => ({ label: ar('pay.overtime'), detail: row.reasonAr, amount: amount(row.amount) }))
+      : noAttendance ? [] : [{ label: ar('pay.overtime'), detail: '', amount: amount(0), muted: true }]),
     ...(payslip.incentives || []).map((item) => ({
       label: ar('pay.incentives'),
       detail: item.reasonAr || '',
       amount: amount(item.amount),
     })),
   ];
-  if (!(payslip.incentives || []).length) {
+  // What the owner gave, each on a line of its own with its occasion.
+  const bonuses = (payslip.bonuses || []).map((item) => ({ label: item.labelAr, detail: item.reasonAr || '', amount: amount(item.amount) }));
+  incentives.push(...bonuses);
+  if (!(payslip.incentives || []).length && !bonuses.length) {
     incentives.push({ label: ar('pay.incentives'), detail: ar('pay.noIncentives'), amount: '', muted: true });
   }
 
@@ -133,8 +169,7 @@ export function payslipRows(payslip) {
   return [
     { section: ar('pay.sectionEarnings') },
     ...earnings,
-    { section: ar('pay.sectionAttendance') },
-    ...attendance,
+    ...(noAttendance ? [] : [{ section: ar('pay.sectionAttendance') }, ...attendance]),
     { section: ar('pay.sectionIncentives') },
     ...incentives,
     { section: ar('pay.sectionDeductions') },
@@ -142,6 +177,7 @@ export function payslipRows(payslip) {
     ...writtenOff,
     { label: ar('pay.net'), detail: '', amount: amount(payslip.netAmount), strong: !advanceRows.length, total: !advanceRows.length },
     ...advanceRows,
+    ...loanRows,
   ];
 }
 
@@ -194,43 +230,50 @@ function drawPayslip(page, payslip, { printedBy }) {
     : ar('emp.notSet');
   field(page, ar('common.employee', 'الموظف'), payslip.nameAr, { x: RIGHT - 265, top: 114, width: 265 });
   field(page, ar('login.code'), payslip.employeeCode, { x: RIGHT - 265, top: 134, width: 265 });
-  field(page, ar('common.shift'), shift, { x: RIGHT - 265, top: 154, width: 265 });
+  if (!payslip.noAttendance) field(page, ar('common.shift'), shift, { x: RIGHT - 265, top: 154, width: 265 });
   field(page, ar('pay.period'), period(payslip), { x: LEFT, top: 114, width: 250 });
-  field(page, ar('pay.basis'), ar(`pay.basis.${payslip.payBasis || 'per_shift'}`), { x: LEFT, top: 134, width: 250 });
+  field(page, ar('pay.basis'), basisText(payslip), { x: LEFT, top: 134, width: 250 });
 
   // Table.
   let top = 186;
   page.rect(LEFT, top, WIDTH, 22, '#eef2f7');
   page.text(ar('pay.item'), COL.item.x, top + 6, { size: 9, color: '#334155', align: 'right', width: COL.item.width });
   page.text(ar('pay.details'), COL.detail.x, top + 6, { size: 9, color: '#334155', align: 'right', width: COL.detail.width });
-  page.text(`${ar('pay.amountShort')}${currency ? ` (${currency})` : ''}`, COL.amount.x, top + 6, {
+  page.text(`${ar('pay.amountShort')}${currency ? ` · ${currency}` : ''}`, COL.amount.x, top + 6, {
     size: 9, color: '#334155', align: 'right', width: COL.amount.width,
   });
   top += 22;
 
-  for (const row of payslipRows(payslip)) {
+  // A month with everything in it is tightened to stay on its one page.
+  const rows = payslipRows(payslip).map((row) => {
+    // A long reason wraps onto the next lines instead of being cut off.
+    const lines = row.detail ? page.document.font.wrap(row.detail, 8.5, COL.detail.width).slice(0, 3) : [];
+    return { ...row, lines, height: row.section ? 20 : Math.max(row.strong ? 22 : 18, lines.length > 1 ? 6 + lines.length * 11 : 0) };
+  });
+  const spare = A4.height - 150 - top - rows.reduce((sum, row) => sum + row.height, 0);
+  const trim = spare < 0 ? Math.min(4, -spare / rows.length) : 0;
+  for (const row of rows) {
+    const height = row.height - trim;
+    const lift = trim / 2;
     if (row.section) {
-      page.rect(LEFT, top, WIDTH, 20, '#f8fafc');
-      page.text(row.section, COL.item.x, top + 5, { size: 9.5, color: '#0f172a', align: 'right', width: COL.item.width });
-      top += 20;
+      page.rect(LEFT, top, WIDTH, height, '#f8fafc');
+      page.text(row.section, COL.item.x, top + 5 - lift, { size: 9.5, color: '#0f172a', align: 'right', width: COL.item.width });
+      top += height;
       continue;
     }
-    // A long reason wraps onto a second line instead of being cut off.
-    const lines = row.detail ? page.document.font.wrap(row.detail, 8.5, COL.detail.width).slice(0, 2) : [];
-    const height = Math.max(row.strong ? 22 : 18, lines.length > 1 ? 28 : 0);
     if (row.strong) page.rect(LEFT, top, WIDTH, height, '#eef2f7');
-    page.text(row.label || '', COL.item.x, top + 4, {
+    page.text(row.label || '', COL.item.x, top + 4 - lift, {
       size: row.strong ? 10 : 9.5,
       color: row.muted ? '#6b7280' : '#111827',
       align: 'right',
       width: COL.item.width,
     });
-    lines.forEach((line, index) => {
-      page.text(line, COL.detail.x, top + 5 + index * 11, {
+    row.lines.forEach((line, index) => {
+      page.text(line, COL.detail.x, top + 5 - lift + index * 11, {
         size: 8.5, color: '#6b7280', align: 'right', width: COL.detail.width,
       });
     });
-    page.text(row.amount || '', COL.amount.x, top + (row.strong ? 5 : 4), {
+    page.text(row.amount || '', COL.amount.x, top + (row.strong ? 5 : 4) - lift, {
       size: row.strong ? 11 : 9.5,
       color: row.muted ? '#6b7280' : '#111827',
       align: 'right',

@@ -26,8 +26,12 @@ import {
   clearSessionCookie,
   unauthorized,
 } from '../http.js';
-import { STEP_IS_MINE, canDecide, getApproval, stepIsMineParams } from '../services/approvals.js';
+import { getApproval, inboxFor, requestsFor, stepsOf } from '../services/approvals.js';
+import { IN_PEOPLE, scopeFor } from '../services/managers.js';
+import { auditFor } from '../services/audit-view.js';
 import { unreadCount } from '../services/notify.js';
+import { REPRESENTATIVE, STAFF_ROLES, notRepresentative } from '../services/representatives.js';
+import { isHisDayOff, parseWeeklyOff } from '../services/weekly-off.js';
 import { addDays, minutesOfDay, toDateString } from '../time.js';
 import { companyTimezone } from '../db.js';
 import { leaveBalancesFor } from '../leave-balances.js';
@@ -46,6 +50,9 @@ function shapeCompany(row) {
   };
 }
 
+/** Whose records an account may read; kept here for the modules that ask this one. */
+export { scopeFor };
+
 export function requirePerm(user, permission) {
   if (!can(user, permission)) throw forbidden();
 }
@@ -53,7 +60,7 @@ export function requirePerm(user, permission) {
 /** A locked account cannot go on guessing its current password or PIN from inside. */
 function refuseWhileLocked(user) {
   if (user?.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-    throw new ApiError(429, 'too_many_attempts', 'Too many failed attempts. Try again later.');
+    throw new ApiError(429, 'too_many_attempts', 'محاولات غلط كتير. جرّب تاني بعد شوية');
   }
 }
 
@@ -63,8 +70,9 @@ export function registerCoreRoutes(router) {
   router.get('/api/health', () => ({ ok: true, time: new Date().toISOString() }));
 
   /**
-   * Two ways in: an employee code with a PIN, or an email with a password.
-   * Both share the same failed-attempt counter and lockout window.
+   * The sign-in page sends one body for every role: `employee_code` holds a code
+   * or a username, `pin` a PIN or a password. The older `email` + `password`
+   * body still works. Both share the failed-attempt counter and lockout window.
    */
   router.post('/api/auth/login', async (ctx) => {
     const body = await ctx.body();
@@ -78,7 +86,7 @@ export function registerCoreRoutes(router) {
     let user;
     let accepts = (stored) => verifyPassword(password, stored.password_hash);
     if (employeeCode) {
-      if (!pin) throw badRequest('Employee code and PIN are required');
+      if (!pin) throw badRequest('اكتب الكود والرقم السري');
       user = get(
         ctx.db,
         `SELECT u.* FROM users u JOIN employees e ON e.id = u.employee_id
@@ -86,25 +94,26 @@ export function registerCoreRoutes(router) {
         [employeeCode],
       );
       const byCode = Boolean(user);
-      // The staff side takes what the person was handed: a code or a sign-in
-      // name, with a PIN or a password. The sheet HR prints has names and
-      // passwords, and most accounts never had a PIN.
+      // It takes what the person was handed: a code or a sign-in name, with a
+      // PIN or a password. The sheet HR prints has names and passwords, and most
+      // accounts never had a PIN.
       if (!user) {
         user = get(ctx.db, 'SELECT * FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)', [employeeCode, employeeCode]);
       }
-      if (!user) {
-        verifyPin(pin, DUMMY_PASSWORD_HASH);
-        throw unauthorized('Invalid email or password');
-      }
       // Codes are easy to guess, so a code opens only a staff account with a
       // password. Whoever manages others signs in with a name, as before.
-      const role = get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
-      const mayUsePassword = user.password_hash && (!byCode || role === 'employee');
-      if (!user.pin_hash && !mayUsePassword) throw unauthorized('This employee has no PIN yet. Ask HR to issue one.');
+      const role = user && get(ctx.db, 'SELECT key FROM roles WHERE id = ?', [user.role_id])?.key;
+      const mayUsePassword = user?.password_hash && (!byCode || STAFF_ROLES.includes(role));
+      // Nothing here can open. Answered as for a name nobody has: a reason of its
+      // own would say that the code is a manager's.
+      if (!user?.pin_hash && !mayUsePassword) {
+        verifyPin(pin, DUMMY_PASSWORD_HASH);
+        throw unauthorized('الاسم أو كلمة السر مش صح');
+      }
       accepts = (stored) => (stored.pin_hash && verifyPin(pin, stored.pin_hash)) || (mayUsePassword && verifyPassword(secret, stored.password_hash));
     } else {
-      if (!email || !password) throw badRequest('Email and password are required');
-      // A manager may sign in with a username such as "mr.taha", or with an email.
+      if (!email || !password) throw badRequest('اكتب الاسم وكلمة السر');
+      // A manager may sign in with a username such as "lab.manager", or with an email.
       user = get(
         ctx.db,
         'SELECT * FROM users WHERE lower(email) = lower(?) OR lower(username) = lower(?)',
@@ -112,14 +121,15 @@ export function registerCoreRoutes(router) {
       );
       if (!user) {
         verifyPassword(password, DUMMY_PASSWORD_HASH);
-        throw unauthorized('Invalid email or password');
+        throw unauthorized('الاسم أو كلمة السر مش صح');
       }
     }
 
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-      throw unauthorized('Too many failed attempts. Try again later.');
+      // The code says why; the page that shows it never reads the words.
+      throw new ApiError(401, 'too_many_attempts', 'محاولات غلط كتير. جرّب تاني بعد شوية');
     }
-    if (!user.is_active) throw unauthorized('This account is disabled');
+    if (!user.is_active) throw unauthorized('الحساب ده موقوف. كلّم مدير النظام');
 
     const valid = accepts(user);
     if (!valid) {
@@ -131,7 +141,7 @@ export function registerCoreRoutes(router) {
         lockedUntil,
         user.id,
       ]);
-      throw unauthorized('Invalid email or password');
+      throw unauthorized('الاسم أو كلمة السر مش صح');
     }
 
     run(
@@ -157,16 +167,16 @@ export function registerCoreRoutes(router) {
     const currentPin = body.current_pin != null ? String(body.current_pin).trim() : '';
     const newPin = body.new_pin != null ? String(body.new_pin).trim() : '';
     if (!isValidPin(newPin)) {
-      throw badRequest('The PIN must be 4 to 6 digits and not a simple sequence', { field: 'new_pin' });
+      throw badRequest('الرقم السري من 4 لـ 6 أرقام، ومش متسلسل زي 1234', { field: 'new_pin' });
     }
     const row = get(ctx.db, 'SELECT * FROM users WHERE id = ?', [ctx.user.id]);
-    if (!row?.pin_hash) throw badRequest('This account has no PIN');
+    if (!row?.pin_hash) throw badRequest('الحساب ده مالوش رقم سري');
     refuseWhileLocked(row);
     if (!verifyPin(currentPin, row.pin_hash)) {
       recordFailedAttempt(ctx.db, row.id);
-      throw unauthorized('The current PIN is wrong');
+      throw unauthorized('الرقم السري الحالي غلط');
     }
-    if (currentPin === newPin) throw badRequest('Choose a PIN different from the current one');
+    if (currentPin === newPin) throw badRequest('اختار رقم سري غير الحالي');
     run(
       ctx.db,
       `UPDATE users SET pin_hash = ?, must_change_pin = 0, pin_updated_at = datetime('now'),
@@ -201,7 +211,7 @@ export function registerCoreRoutes(router) {
     const { locale, theme } = await ctx.body();
     const nextLocale = locale === 'en' || locale === 'ar' ? locale : null;
     const nextTheme = theme === 'light' || theme === 'dark' ? theme : null;
-    if (!nextLocale && !nextTheme) throw badRequest('Nothing to update');
+    if (!nextLocale && !nextTheme) throw badRequest('مفيش حاجة اتغيرت');
     if (nextLocale) run(ctx.db, 'UPDATE users SET locale = ? WHERE id = ?', [nextLocale, ctx.user.id]);
     if (nextTheme) run(ctx.db, 'UPDATE users SET theme = ? WHERE id = ?', [nextTheme, ctx.user.id]);
     return { ok: true, locale: nextLocale, theme: nextTheme };
@@ -210,18 +220,18 @@ export function registerCoreRoutes(router) {
   router.post('/api/auth/change-password', async (ctx) => {
     const { currentPassword, newPassword } = await ctx.body();
     const minLength = Number(getSetting(ctx.db, 'security.password_min_length', 8));
-    if (!currentPassword || !newPassword) throw badRequest('Current and new password are required');
+    if (!currentPassword || !newPassword) throw badRequest('اكتب كلمة السر الحالية والجديدة');
     if (String(newPassword).length < minLength) {
-      throw badRequest(`Password must be at least ${minLength} characters`);
+      throw badRequest(`كلمة السر لازم تكون ${minLength} حروف على الأقل`);
     }
     const row = get(ctx.db, 'SELECT password_hash, must_change_password, locked_until FROM users WHERE id = ?', [ctx.user.id]);
     refuseWhileLocked(row);
     if (!verifyPassword(currentPassword, row.password_hash)) {
       recordFailedAttempt(ctx.db, ctx.user.id);
-      throw badRequest('Current password is incorrect');
+      throw badRequest('كلمة السر الحالية غلط');
     }
     if (String(newPassword) === String(currentPassword)) {
-      throw badRequest('Choose a password different from the current one');
+      throw badRequest('اختار كلمة سر غير الحالية');
     }
     run(
       ctx.db,
@@ -302,15 +312,18 @@ export function registerCoreRoutes(router) {
     const tz = companyTimezone(ctx.db);
     const today = toDateString(new Date(), tz);
     const scope = scopeFor(ctx.db, ctx.user);
+    // These figures are about attendance, and a representative has none to be missing from.
+    const teamFilter = `${scope.people ? `AND e.id ${IN_PEOPLE}` : ''} AND ${notRepresentative()}`;
+    const team = scope.people ? [scope.people] : [];
 
-    if (ctx.user.role === 'employee') return employeeDashboard(ctx, today);
+    if (STAFF_ROLES.includes(ctx.user.role)) return employeeDashboard(ctx, today);
 
     const params = [];
-    let where = 'ar.work_date = ?';
+    let where = `ar.work_date = ? AND ${notRepresentative()}`;
     params.push(today);
-    if (scope.departmentIds) {
-      where += ` AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})`;
-      params.push(...scope.departmentIds);
+    if (scope.people) {
+      where += ` AND e.id ${IN_PEOPLE}`;
+      params.push(scope.people);
     }
 
     const totals = get(
@@ -330,34 +343,15 @@ export function registerCoreRoutes(router) {
 
     const employeeCount = get(
       ctx.db,
-      scope.departmentIds
-        ? `SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation') AND department_id IN (${scope.departmentIds.map(() => '?').join(',')})`
-        : "SELECT COUNT(*) AS c FROM employees WHERE employment_status IN ('active','probation')",
-      scope.departmentIds || [],
+      `SELECT COUNT(*) AS c FROM employees e WHERE e.employment_status IN ('active','probation') ${teamFilter}`,
+      team,
     );
 
-    // "Waiting for you" means the current step is actually yours: the same
-    // predicate the approvals inbox uses. Counting every pending request here
-    // made the dashboard say two were waiting while the inbox said none.
-    const mineParams = stepIsMineParams(ctx.user);
-
-    const pendingApprovals = get(
-      ctx.db,
-      `SELECT COUNT(*) AS c FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND ${STEP_IS_MINE}`,
-      mineParams,
-    );
-
-    // Everything still moving at somebody else's step. The owner is shown it as
-    // in progress, never as work waiting for him.
-    const inProgressApprovals = get(
-      ctx.db,
-      `SELECT COUNT(*) AS c FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       WHERE ar.status = 'pending' AND s.status = 'pending' AND NOT ${STEP_IS_MINE}`,
-      mineParams,
-    );
+    // "Waiting for you" is the approvals list itself, so the two never disagree.
+    // What he may read and is at somebody else's step is in progress.
+    const waiting = inboxFor(ctx.db, ctx.user);
+    const waitingIds = new Set(waiting.map((row) => row.id));
+    const inProgress = requestsFor(ctx.db, ctx.user, { status: 'pending' }).filter((row) => !waitingIds.has(row.id));
 
     const trend = [];
     for (let i = 13; i >= 0; i -= 1) {
@@ -369,8 +363,8 @@ export function registerCoreRoutes(router) {
            SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
            SUM(CASE WHEN ar.status = 'absent' THEN 1 ELSE 0 END) AS absent
          FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
-         WHERE ar.work_date = ? ${scope.departmentIds ? `AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',')})` : ''}`,
-        scope.departmentIds ? [date, ...scope.departmentIds] : [date],
+         WHERE ar.work_date = ? ${teamFilter}`,
+        scope.people ? [date, scope.people] : [date],
       );
       trend.push({
         date,
@@ -388,16 +382,14 @@ export function registerCoreRoutes(router) {
               SUM(CASE WHEN ar.late_minutes > 0 THEN 1 ELSE 0 END) AS late,
               COUNT(ar.id) AS total
        FROM departments d
-       LEFT JOIN employees e ON e.department_id = d.id AND e.employment_status IN ('active','probation')
+       ${scope.people ? '' : 'LEFT '}JOIN employees e ON e.department_id = d.id AND e.employment_status IN ('active','probation')
+       ${teamFilter}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
-       ${scope.departmentIds ? `WHERE d.id IN (${scope.departmentIds.map(() => '?').join(',')})` : ''}
        GROUP BY d.id ORDER BY d.id`,
-      scope.departmentIds ? [today, ...scope.departmentIds] : [today],
+      scope.people ? [scope.people, today] : [today],
     ).map((unit) => ({ ...unit, nameAr: unit.name_ar, nameEn: unit.name_en }));
 
-    const departmentFilter = scope.departmentIds
-      ? `AND e.department_id IN (${scope.departmentIds.map(() => '?').join(',') || 'NULL'})`
-      : '';
+
 
     const byBranch = all(
       ctx.db,
@@ -407,10 +399,10 @@ export function registerCoreRoutes(router) {
               COUNT(ar.id) AS total
        FROM branches b
        LEFT JOIN employees e ON e.branch_id = b.id AND e.employment_status IN ('active','probation')
-         ${departmentFilter}
+         ${teamFilter}
        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
        GROUP BY b.id ORDER BY b.id`,
-      [...(scope.departmentIds || []), today],
+      [...team, today],
     ).map((branch) => ({ ...branch, nameAr: branch.name_ar, nameEn: branch.name_en }));
 
     const recentActivity = all(
@@ -419,10 +411,10 @@ export function registerCoreRoutes(router) {
               e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en, e.employee_code
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
        WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL
-         ${scope.selfOnly ? 'AND e.id = ?' : departmentFilter}
+         ${scope.selfOnly ? 'AND e.id = ?' : teamFilter}
        ORDER BY ar.check_in_at DESC LIMIT 8`,
       // Names of who came in: a manager's own people, and only himself for finance and accounts.
-      [today, ...(scope.selfOnly ? [scope.employeeId ?? -1] : scope.departmentIds || [])],
+      [today, ...(scope.selfOnly ? [scope.employeeId ?? -1] : team)],
     ).map((row) => ({
       ...row,
       firstNameAr: row.first_name_ar,
@@ -432,15 +424,16 @@ export function registerCoreRoutes(router) {
     }));
 
     // Who has no record at all today and no approved leave covering it. They are
-    // "not recorded yet", which is not the same as absent.
+    // "not recorded yet", which is not the same as absent. His fixed day off is not waited for.
     const notRecorded = get(
       ctx.db,
       `SELECT COUNT(*) AS c FROM employees e
-       WHERE e.employment_status IN ('active','probation') ${departmentFilter}
+       WHERE e.employment_status IN ('active','probation') ${teamFilter}
          AND NOT EXISTS (SELECT 1 FROM attendance_records ar WHERE ar.employee_id = e.id AND ar.work_date = ?)
+         AND NOT ${isHisDayOff('?')}
          AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.employee_id = e.id AND lr.status = 'approved'
                            AND ? BETWEEN lr.start_date AND lr.end_date)`,
-      [...(scope.departmentIds || []), today, today],
+      [...team, today, today, today],
     );
 
     // Today by shift: when it runs, how many belong to it, and the minute each
@@ -449,17 +442,17 @@ export function registerCoreRoutes(router) {
       ctx.db,
       `SELECT COALESCE(ar.shift_id, e.shift_id) AS shift_id, ar.check_in_at, ar.late_minutes
        FROM attendance_records ar JOIN employees e ON e.id = ar.employee_id
-       WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL ${departmentFilter}
+       WHERE ar.work_date = ? AND ar.check_in_at IS NOT NULL ${teamFilter}
        ORDER BY ar.check_in_at`,
-      [today, ...(scope.departmentIds || [])],
+      [today, ...team],
     );
     const shiftBoard = all(
       ctx.db,
       `SELECT s.id, s.name_ar, s.name_en, s.start_time, s.end_time,
               (SELECT COUNT(*) FROM employees e
-                WHERE e.shift_id = s.id AND e.employment_status IN ('active','probation') ${departmentFilter}) AS staff
+                WHERE e.shift_id = s.id AND e.employment_status IN ('active','probation') ${teamFilter}) AS staff
        FROM shifts s WHERE s.is_active = 1 ORDER BY s.start_time, s.id`,
-      scope.departmentIds || [],
+      team,
     )
       .map((shift) => ({
         id: shift.id,
@@ -474,33 +467,9 @@ export function registerCoreRoutes(router) {
       }))
       .filter((shift) => shift.staff || shift.arrivals.length);
 
-    const pendingList = all(
-      ctx.db,
-      `SELECT ar.id, ar.request_type, ar.title_ar, ar.title_en, ar.created_at, ar.current_level, ar.total_levels,
-              e.first_name_ar, e.last_name_ar, e.first_name_en, e.last_name_en
-       FROM approval_requests ar
-       JOIN approval_steps s ON s.approval_request_id = ar.id AND s.level = ar.current_level
-       JOIN employees e ON e.id = ar.requester_employee_id
-       WHERE ar.status = 'pending' AND s.status = 'pending'
-         AND ${STEP_IS_MINE}
-       ORDER BY ar.created_at DESC LIMIT 5`,
-      mineParams,
-    ).map((row) => ({
-      // The list also carries steps the owner only watches over. Whether he may
-      // sign this one is asked of the rule that will judge the signature.
-      canDecide: canDecide(ctx.db, ctx.user, getApproval(ctx.db, row.id)),
-      ...row,
-      titleAr: row.title_ar,
-      titleEn: row.title_en,
-      requester: {
-        nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
-        nameEn: `${row.first_name_en} ${row.last_name_en}`,
-      },
-    }));
-
     return {
       date: today,
-      scope: scope.departmentIds ? 'department' : 'company',
+      scope: scope.people ? 'department' : 'company',
       kpis: {
         totalEmployees: Number(employeeCount?.c || 0),
         presentToday: Number(totals?.present || 0),
@@ -510,8 +479,8 @@ export function registerCoreRoutes(router) {
         notRecordedToday: Number(notRecorded?.c || 0),
         remoteToday: Number(totals?.remote || 0),
         workingNow: Number(totals?.working_now || 0),
-        pendingApprovals: Number(pendingApprovals?.c || 0),
-        inProgressApprovals: Number(inProgressApprovals?.c || 0),
+        pendingApprovals: waiting.length,
+        inProgressApprovals: inProgress.length,
       },
       trend,
       byDepartment,
@@ -519,7 +488,7 @@ export function registerCoreRoutes(router) {
       shiftBoard,
       nowMinute: minutesOfDay(new Date(), tz),
       recentActivity,
-      pendingApprovals: pendingList,
+      pendingApprovals: waiting.slice(0, 5).map(waitingRow),
     };
   });
 
@@ -594,7 +563,7 @@ export function registerCoreRoutes(router) {
     requirePerm(ctx.user, 'audit.view');
     const limit = Math.min(Number(ctx.query.get('limit') || 50), 200);
     return {
-      items: all(
+      items: auditFor(ctx.user, all(
         ctx.db,
         `SELECT a.*, u.email AS actor_email, u.username AS actor_username,
                 TRIM(COALESCE(e.first_name_ar, '') || ' ' || COALESCE(e.last_name_ar, '')) AS actor_name_ar,
@@ -604,7 +573,7 @@ export function registerCoreRoutes(router) {
          LEFT JOIN employees e ON e.id = u.employee_id
          ORDER BY a.id DESC LIMIT ?`,
         [limit],
-      ),
+      )),
     };
   });
 }
@@ -693,19 +662,24 @@ export function publicUser(db, row) {
   };
 }
 
-export function scopeFor(db, user) {
-  if (user.role === 'super_admin' || user.role === 'hr_manager') return { all: true };
-  if (user.role === 'department_manager') {
-    const emp = user.employeeId
-      ? get(db, 'SELECT department_id FROM employees WHERE id = ?', [user.employeeId])
-      : null;
-    return { departmentIds: emp ? [emp.department_id] : [] };
-  }
-  return { selfOnly: true, employeeId: user.employeeId };
-}
+/** A request that waits on the reader, as the home page lists it. */
+const waitingRow = (row) => ({
+  id: row.id,
+  request_type: row.request_type,
+  titleAr: row.title_ar,
+  titleEn: row.title_en,
+  canDecide: true,
+  requester: {
+    nameAr: `${row.first_name_ar} ${row.last_name_ar}`,
+    nameEn: `${row.first_name_en} ${row.last_name_en}`,
+  },
+});
 
 function employeeDashboard(ctx, today) {
   const employeeId = ctx.user.employeeId;
+  // A representative's home is about his money and his messages. Days he worked before
+  // he became one stay on his file, and are not shown here as if they went on.
+  const outside = ctx.user.role === REPRESENTATIVE;
   // An account with no employee file behind it (an admin-only login, or a login
   // made before the record) has no figures to show. Say so instead of crashing.
   if (!employeeId) {
@@ -730,6 +704,8 @@ function employeeDashboard(ctx, today) {
       balances: [],
       deductions: { count: 0, total: 0, items: [] },
       pendingApprovals: 0,
+      myRequests: [],
+      waitingForMe: [],
       recent: [],
     };
   }
@@ -765,19 +741,29 @@ function employeeDashboard(ctx, today) {
      FROM attendance_records WHERE employee_id = ? AND work_date BETWEEN ? AND ?`,
     [employeeId, monthStart, today],
   );
-  const pending = get(
+  // His own requests on their way, each with whose turn it is, and the ones that
+  // wait on him: a colleague's leave he was named the substitute of.
+  const myRequests = all(
     ctx.db,
-    `SELECT COUNT(*) AS c FROM approval_requests WHERE requester_employee_id = ? AND status = 'pending'`,
+    `SELECT id FROM approval_requests WHERE requester_employee_id = ? AND status = 'pending' ORDER BY id DESC`,
     [employeeId],
-  );
+  ).map((row) => getApproval(ctx.db, row.id));
   // One line per leave type, on the shift he is on: the same list the profile
   // shows, so the two screens cannot disagree.
-  const balances = leaveBalancesFor(
+  const balances = outside ? [] : leaveBalancesFor(
     ctx.db,
     employeeId,
     get(ctx.db, 'SELECT * FROM employees WHERE id = ?', [employeeId]),
   );
-  const recent = all(
+  const fund = outside
+    ? get(
+        ctx.db,
+        `SELECT amount, approved_amount, status, requested_at, paid_on FROM fellowship_requests
+         WHERE employee_id = ? ORDER BY id DESC LIMIT 1`,
+        [employeeId],
+      )
+    : null;
+  const recent = outside ? [] : all(
     ctx.db,
     `SELECT work_date, status, check_in_at, check_out_at, late_minutes, worked_minutes
      FROM attendance_records WHERE employee_id = ? ORDER BY work_date DESC LIMIT 7`,
@@ -807,8 +793,16 @@ function employeeDashboard(ctx, today) {
   return {
     date: today,
     scope: 'self',
+    representative: outside,
+    fund: fund && {
+      amount: Number(fund.approved_amount ?? fund.amount),
+      status: fund.status,
+      requestedAt: fund.requested_at,
+      paidOn: fund.paid_on,
+    },
     employee: {
       id: employee.id,
+      weeklyOffDays: parseWeeklyOff(employee.weekly_off_days),
       code: employee.employee_code,
       nameAr: `${employee.first_name_ar} ${employee.last_name_ar}`,
       nameEn: `${employee.first_name_en} ${employee.last_name_en}`,
@@ -847,7 +841,14 @@ function employeeDashboard(ctx, today) {
     },
     balances,
     deductions,
-    pendingApprovals: Number(pending?.c || 0),
+    pendingApprovals: myRequests.length,
+    myRequests: myRequests.slice(0, 5).map((approval) => ({
+      id: approval.id,
+      titleAr: approval.title_ar,
+      titleEn: approval.title_en,
+      turn: stepsOf(ctx.db, approval).find((step) => step.state === 'now') || null,
+    })),
+    waitingForMe: inboxFor(ctx.db, ctx.user).map(waitingRow),
     recent,
   };
 }

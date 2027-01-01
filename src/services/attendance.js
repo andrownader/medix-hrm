@@ -1,4 +1,6 @@
-import { all, get, getSetting, companyTimezone } from '../db.js';
+import { all, get, getSetting, run, companyTimezone } from '../db.js';
+import { DEFAULT_APPROVAL_FLAGS } from '../defaults.js';
+import { shiftForRecord } from './shift-times.js';
 import {
   addDays,
   localParts,
@@ -74,6 +76,30 @@ export function shiftWindow(shift) {
 /** How long before a shift a punch is still an early arrival for it. */
 const EARLY_ARRIVAL_MS = 2 * 60 * 60 * 1000;
 
+/** The moment the shift of a day starts, as an instant: a punch belongs to the start nearest to it. */
+function shiftStart({ geo, workDate, checkInAt, timeZone }) {
+  const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
+  let shiftDate = baseDate;
+  if (checkInAt) {
+    // A shift that crosses midnight may have started the evening before; a shift that
+    // starts just after midnight may be punched just before it.
+    const away = (date) => new Date(checkInAt).getTime() - new Date(zonedToUtc(date, geo.startMin, timeZone)).getTime();
+    if (geo.crossesMidnight) {
+      const before = addDays(baseDate, -1);
+      if (Math.abs(away(before)) < Math.abs(away(baseDate))) shiftDate = before;
+    }
+    const next = addDays(baseDate, 1);
+    if (away(next) < 0 && away(next) >= -EARLY_ARRIVAL_MS && away(baseDate) > 0) shiftDate = next;
+  }
+  return new Date(zonedToUtc(shiftDate, geo.startMin, timeZone));
+}
+
+/** The moment the shift of a day is over. */
+export function shiftEnd({ shift, workDate, checkInAt = null, timeZone }) {
+  const geo = shiftWindow(shift);
+  return new Date(shiftStart({ geo, workDate, checkInAt, timeZone }).getTime() + geo.endDelta * 60000);
+}
+
 /**
  * Computes lateness, early departure, worked time and overtime for one record.
  *
@@ -98,26 +124,13 @@ export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZon
   };
   if (!checkInAt) return result;
 
-  const baseDate = workDate || toDateString(new Date(checkInAt), timeZone);
-  // The start this punch belongs to is the nearest one. A shift that crosses
-  // midnight may have started the evening before; a shift that starts just after
-  // midnight may be punched just before it.
-  const away = (date) => new Date(checkInAt).getTime() - new Date(zonedToUtc(date, geo.startMin, timeZone)).getTime();
-  let shiftDate = baseDate;
-  if (geo.crossesMidnight) {
-    const before = addDays(baseDate, -1);
-    if (Math.abs(away(before)) < Math.abs(away(baseDate))) shiftDate = before;
-  }
-  const next = addDays(baseDate, 1);
-  if (away(next) < 0 && away(next) >= -EARLY_ARRIVAL_MS && away(baseDate) > 0) shiftDate = next;
-
-  const startInstant = zonedToUtc(shiftDate, geo.startMin, timeZone);
-  const inDelta = (new Date(checkInAt).getTime() - new Date(startInstant).getTime()) / 60000;
+  const startInstant = shiftStart({ geo, workDate, checkInAt, timeZone }).getTime();
+  const inDelta = (new Date(checkInAt).getTime() - startInstant) / 60000;
   const allowedLate = geo.graceMinutes + geo.flexibleWindow;
   result.lateMinutes = Math.max(0, Math.round(inDelta - allowedLate));
 
   if (checkOutAt) {
-    const outDelta = (new Date(checkOutAt).getTime() - new Date(startInstant).getTime()) / 60000;
+    const outDelta = (new Date(checkOutAt).getTime() - startInstant) / 60000;
     result.earlyDepartureMinutes = Math.max(0, Math.round(geo.endDelta - outDelta));
     const gross = minutesBetween(checkInAt, checkOutAt);
     result.workedMinutes = Math.max(0, gross - geo.breakMinutes);
@@ -136,12 +149,7 @@ export function computeMetrics({ shift, workDate, checkInAt, checkOutAt, timeZon
 export function approvalReasons(db, record) {
   const mode = getSetting(db, 'attendance.approval_mode', 'exceptions');
   if (mode === 'none') return [];
-  const flags = getSetting(db, 'attendance.approval_flags', [
-    'late',
-    'early_departure',
-    'out_of_geofence',
-    'overtime',
-  ]);
+  const flags = getSetting(db, 'attendance.approval_flags', DEFAULT_APPROVAL_FLAGS);
   const reasons = [];
   if (mode === 'all') reasons.push('all_checkins');
   if (flags.includes('late') && Number(record.late_minutes) > 0) reasons.push('late');
@@ -168,6 +176,8 @@ export { addDays, weekdayOf };
  * are not counted here.
  */
 const LATE_COVERING_KINDS = ['late_arrival', 'hourly', 'work_from_home', 'business_mission', 'external_work'];
+/** Permits for the day itself: with no times written they cover all of it. */
+const WHOLE_DAY_KINDS = ['work_from_home', 'business_mission', 'external_work'];
 
 export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, shiftId = null) {
   const late = Number(lateMinutes || 0);
@@ -198,6 +208,7 @@ export function permissionCoverForLate(db, employeeId, workDate, lateMinutes, sh
     const start = parseHm(row.start_time);
     const end = parseHm(row.end_time);
     if (start != null && end != null && end > start) covered += end - start;
+    else if (WHOLE_DAY_KINDS.includes(row.kind) && !row.start_time && !row.end_time) return late;
   }
   return Math.min(late, covered);
 }
@@ -209,6 +220,39 @@ export function applyPermissionCover(db, employeeId, workDate, metrics, shiftId 
   const lateMinutes = Math.max(0, Number(metrics.lateMinutes) - covered);
   const status = lateMinutes > 0 ? 'late' : Number(metrics.earlyDepartureMinutes) > 0 ? 'early_departure' : 'present';
   return { covered, metrics: { ...metrics, lateMinutes, status } };
+}
+
+/**
+ * Works the lateness of a day out again from its punches and the permits approved
+ * for it now. Signing a permit only ever takes lateness off; when HR takes a permit
+ * back (`mayRise`), what it covered comes back too.
+ */
+export function refreshLateness(db, employeeId, workDate, { mayRise = false } = {}) {
+  const records = all(
+    db,
+    `SELECT * FROM attendance_records
+     WHERE employee_id = ? AND work_date = ? AND check_in_at IS NOT NULL AND COALESCE(is_cancelled, 0) = 0`,
+    [Number(employeeId), String(workDate)],
+  );
+  for (const record of records) {
+    const shift = getShift(db, record.shift_id) || get(db, 'SELECT * FROM shifts WHERE is_active = 1 ORDER BY id LIMIT 1');
+    if (!shift) continue;
+    const punched = computeMetrics({
+      shift: shiftForRecord(db, shift, record),
+      workDate: record.work_date,
+      checkInAt: record.check_in_at,
+      checkOutAt: record.check_out_at,
+      timeZone: companyTimezone(db),
+    });
+    const { metrics } = applyPermissionCover(db, record.employee_id, record.work_date, punched, record.shift_id);
+    const had = Number(record.late_minutes || 0);
+    if (metrics.lateMinutes === had || (metrics.lateMinutes > had && !mayRise)) continue;
+    // A status somebody chose by hand, such as a business trip, stays.
+    const status = ['present', 'late', 'early_departure'].includes(record.status) ? metrics.status : record.status;
+    run(db, 'UPDATE attendance_records SET late_minutes = ?, status = ?, updated_at = ? WHERE id = ?', [
+      metrics.lateMinutes, status, new Date().toISOString(), record.id,
+    ]);
+  }
 }
 
 /**

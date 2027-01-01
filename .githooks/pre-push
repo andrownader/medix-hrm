@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs before every push from this computer. A broken change does not leave it.
+exec node scripts/guard.mjs --quick

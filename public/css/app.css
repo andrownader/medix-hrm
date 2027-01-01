@@ -414,38 +414,6 @@ input, select, textarea, button {
 .login-lab-mark { height: 32px; width: auto; flex: none; }
 .login-card h2 { font-size: 28px; }
 .login-card .sub { color: var(--muted); font-size: 15px; line-height: 1.65; margin-block: 4px 20px; }
-/* Two kinds of account, side by side, so nobody hunts for the other one. */
-.login-modes { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 5px; margin-block-end: 20px; border-radius: 19px; background: var(--bg-soft); }
-.login-modes::before {
-  content: "";
-  position: absolute;
-  inset-block: 5px;
-  inset-inline-start: 5px;
-  width: calc(50% - 5px);
-  border-radius: 15px;
-  background: var(--card);
-  box-shadow: var(--shadow-sm);
-  transition: inset-inline-start 0.28s var(--ease);
-}
-[data-theme="dark"] .login-modes::before, [data-theme="dark"] .tab.active { background: var(--royal-100); }
-[data-theme="dark"] .login-modes button.active, [data-theme="dark"] .tab.active { color: #dbe7ff; }
-.login-modes.second::before { inset-inline-start: 50%; }
-.login-modes button {
-  position: relative;
-  min-height: 46px;
-  border: 0;
-  border-radius: 15px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 15px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  transition: color 0.2s var(--ease);
-}
-.login-modes button.active { color: var(--royal-600); }
 .login-card .field { margin-block-end: 15px; }
 .login-card .field label { font-size: 14px; }
 .input-box { position: relative; }
@@ -1266,6 +1234,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--card); color: var(--royal-600); box-shadow: var(--shadow-xs); }
+[data-theme="dark"] .tab.active { background: var(--royal-100); color: #dbe7ff; }
 .tab-pane { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); margin-block-start: 16px; }
 .tab-pane[hidden] { display: none; }
 .tab-pane:not([hidden]) { animation: fadeUp 0.25s var(--ease); }
@@ -2299,19 +2268,11 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   body:has(.payroll-run-sheet) .card { break-inside: auto; }
   body:has(.payroll-run-sheet) .card-head { display: none; }
   body:has(.payroll-run-sheet) .table-wrap { overflow: visible !important; }
-  body:has(.payroll-run-sheet) table.table {
-    width: 100% !important;
-    font-size: 7.4pt;
-  }
   body:has(.payroll-run-sheet) table.table th {
-    font-size: 6.6pt;
-    letter-spacing: 0;
-    padding: 3px 3px;
     background: #eef2f8 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  body:has(.payroll-run-sheet) table.table td { padding: 2.6px 3px; }
   /* Nothing scrolls on paper, so the pinned columns go back to being cells. */
   body:has(.payroll-run-sheet) table.table th.sticky-col,
   body:has(.payroll-run-sheet) table.table td.sticky-col {
@@ -2331,33 +2292,7 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
      the pill column is redundant on paper and gives the width back. */
   body:has(.payroll-run-sheet) table.table th:last-child,
   body:has(.payroll-run-sheet) table.table td:last-child { display: none; }
-  /* A printed sheet has no scrollbar: a table wider than the paper loses its
-     last columns (the net pay on the payroll sheet). Shrink type and padding
-     so the widest sheet fits the printable width instead. */
   .table-wrap { overflow: visible !important; }
-  body:has(.payroll-run-sheet) table.table,
-  body:has(.report-sheet) table.table {
-    font-size: 6.2pt !important;
-    letter-spacing: 0;
-  }
-  /* Numbers must not break: "8,90 0" on a signed payroll sheet is unreadable.
-     Headers may wrap, cells stay on one line. */
-  body:has(.payroll-run-sheet) table.table td,
-  body:has(.report-sheet) table.table td {
-    white-space: nowrap;
-  }
-  /* Twenty columns do not fit A4 landscape at 6pt, so the sheet is scaled
-     down as a whole. Chrome honours zoom in print and reflows with it. */
-  body:has(.payroll-run-sheet) table.table,
-  body:has(.report-sheet) table.table {
-    zoom: 0.82;
-  }
-  body:has(.payroll-run-sheet) table.table th,
-  body:has(.payroll-run-sheet) table.table td,
-  body:has(.report-sheet) table.table th,
-  body:has(.report-sheet) table.table td {
-    padding: 1.4px 2px !important;
-  }
   .print-sheet-head { margin-block-end: 6px; }
   .print-sheet-head .psh-title { font-size: 13pt; font-weight: 800; color: #0A1730; }
   .print-sheet-head .psh-meta { font-size: 8pt; color: #475569; margin-block-start: 2px; }
@@ -2396,19 +2331,10 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
     overflow: visible !important;
   }
   body:has(.report-sheet) .report-sheet table {
-    width: 100% !important;
-    table-layout: fixed;
-    font-size: 9px;
     page-break-inside: auto;
   }
   body:has(.report-sheet) .report-sheet thead {
     display: table-header-group;
-  }
-  body:has(.report-sheet) .report-sheet th,
-  body:has(.report-sheet) .report-sheet td {
-    padding: 2px 3px !important;
-    white-space: normal;
-    word-break: break-word;
   }
   .report-sheet .totals-row td {
     border-top: 2px solid #0A1730;
@@ -2451,13 +2377,16 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 .report-payroll tfoot td:nth-last-child(1),
 .report-payroll tfoot td:nth-last-child(2) {
   position: sticky;
-  left: 0;
+  inset-inline-end: 0;
   z-index: 2;
   background: var(--card);
 }
+/* The width of the last column, measured by the screen: a fixed one cut the digits
+   of the column beside it on a month with an advance. */
 .report-payroll th:nth-last-child(2),
-.report-payroll td:nth-last-child(2) {
-  left: 62px;
+.report-payroll td:nth-last-child(2),
+.report-payroll tfoot td:nth-last-child(2) {
+  inset-inline-end: var(--last-column, 62px);
 }
 .report-payroll th:nth-last-child(1),
 .report-payroll th:nth-last-child(2) {
@@ -2488,43 +2417,6 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
   body:has(.report-payroll) .report-sheet td:nth-last-child(2) {
     position: static;
   }
-}
-
-/* Report columns take the width their content needs. Equal columns with
-   unbreakable cells ran a long name over the department beside it. Words wrap,
-   numbers, codes and dates stay whole. */
-@media print {
-  body:has(.report-sheet) .report-sheet table.table {
-    table-layout: auto;
-    zoom: 1;
-    font-size: 7.6pt !important;
-  }
-  body:has(.report-sheet) .report-sheet table.table th {
-    position: static;
-    font-size: 7pt;
-    line-height: 1.3;
-    vertical-align: bottom;
-    white-space: normal;
-    word-break: normal;
-  }
-  body:has(.report-sheet) .report-sheet table.table td {
-    line-height: 1.35;
-    white-space: normal;
-    word-break: normal;
-    overflow-wrap: break-word;
-  }
-  body:has(.report-sheet) .report-sheet table.table td.num,
-  body:has(.report-sheet) .report-sheet table.table .nowrap { white-space: nowrap; }
-  body:has(.report-sheet) .report-sheet table.table :is(th, td) { padding: 2.5px 5px !important; }
-  body:has(.report-sheet) .report-sheet table.table .badge {
-    font-size: inherit;
-    padding: 0;
-    background: none;
-  }
-  /* The payroll sheet has the most columns, so it prints a size smaller. */
-  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table { font-size: 6.6pt !important; }
-  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table th { font-size: 6.2pt; }
-  body:has(.report-payroll, .report-payroll-cash) .report-sheet table.table :is(th, td) { padding: 2px 3px !important; }
 }
 
 /* The disbursement block: the one number the treasury acts on. */
@@ -2746,4 +2638,373 @@ table.table td.num, table.table th.num { text-align: end; font-variant-numeric: 
 .type-chip-note {
   font-size: 11px;
   color: var(--muted);
+}
+
+/* ---- requests, leave and permits ---- */
+
+/* The road of a request: the shared timeline, with a mark for each state. */
+.road { list-style: none; margin: 14px 0 0; padding-block: 0; }
+.road .timeline-item:last-child { padding-block-end: 0; }
+.road .t { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.road .d { margin-block-start: 2px; }
+.road .why {
+  margin-block-start: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  font-size: 13px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.road .timeline-item.is-approved::before { background: var(--success); border-color: var(--success); }
+.road .timeline-item.is-rejected::before { background: var(--danger); border-color: var(--danger); }
+.road .timeline-item.is-now::before { box-shadow: 0 0 0 4px var(--royal-50); }
+.road .timeline-item.is-later::before,
+.road .timeline-item.is-skipped::before,
+.road .timeline-item.is-dropped::before,
+.road .timeline-item.is-fixed::before { border-color: var(--border-strong); }
+.road .timeline-item.is-later .t > span:first-child,
+.road .timeline-item.is-dropped .t > span:first-child { color: var(--muted); }
+.road-title { font-weight: 600; }
+
+/* A second, quieter line inside a table cell. */
+.cell-sub { font-size: 12.5px; color: var(--muted); margin-block-start: 3px; }
+.nowrap-row { flex-wrap: nowrap; align-items: center; }
+.approval-item .meta.turn { color: var(--text-2); }
+.own-request .title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+
+/* What a leave costs, before it is sent. */
+.leave-count { padding: 12px 14px; margin-block-end: 15px; border-radius: 12px; background: var(--bg-soft); }
+.leave-count > :first-child { margin-block-start: 0; }
+.leave-count .chip-row { margin-block-start: 8px; }
+.leave-total { font-weight: 700; }
+.pick-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.stand-in-note { padding: 10px 14px; margin-block-end: 12px; border-radius: 12px; background: var(--warning-bg); color: var(--warning); font-size: 13.5px; font-weight: 600; }
+
+/* The chains: a number, who signs, and whether it may change. */
+.chain { list-style: none; margin: 0 0 12px; padding: 0; }
+.chain li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-block: 9px; border-block-end: 1px solid var(--border); }
+.chain .n { min-width: 18px; color: var(--muted); }
+.chain .who { flex: 1; min-width: 120px; font-weight: 600; }
+.section-note { margin-block: 22px 12px; }
+.section-note:first-of-type { margin-block-start: 0; }
+.section-note h2 { font-size: 17px; margin: 0; }
+.section-note p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+.rules { margin: 0; padding-inline-start: 20px; font-size: 14px; }
+.rules li + li { margin-block-start: 8px; }
+
+/* ---- pay, deductions and loans ---- */
+.rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 20px;
+  padding-block: 16px;
+  border-block-end: 1px solid var(--border);
+}
+.rule-row:first-child { padding-block-start: 0; }
+.rule-name { font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rule-problem { color: var(--danger); }
+.rule-stepper { display: flex; align-items: center; gap: 8px; }
+.rule-stepper .input { width: 84px; text-align: center; font-weight: 700; font-size: 17px; appearance: textfield; }
+.rule-stepper .input::-webkit-outer-spin-button,
+.rule-stepper .input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.rule-stepper .input[aria-invalid="true"] { border-color: var(--danger); }
+.rule-step { width: 44px; padding: 0; justify-content: center; font-size: 20px; line-height: 1; }
+.rule-unit { min-width: 48px; font-size: 13.5px; }
+.rule-save { padding-block-start: 16px; }
+.rule-change { display: block; font-weight: 600; color: var(--text); }
+/* The label on the dark net row took the table's own dark colour and vanished. */
+.ps-table .ps-net .ps-item, .ps-table .ps-net .ps-detail { color: #fff; }
+.ps-net .ps-amount { white-space: nowrap; }
+.turn-note { display: flex; align-items: flex-start; gap: 12px; margin-block-end: 16px; border-inline-start: 4px solid var(--muted-2); }
+.turn-note.mine { border-inline-start-color: var(--royal-600); }
+.turn-note.done { border-inline-start-color: var(--success); }
+.turn-note > svg { flex: none; margin-block-start: 2px; color: var(--muted); }
+.turn-note.mine > svg { color: var(--royal-600); }
+.turn-note.done > svg { color: var(--success); }
+.turn-note b { display: block; }
+.loan-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; margin: 0; }
+.loan-figures dt { font-size: 12px; color: var(--muted); }
+.loan-figures dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.loan-item + .loan-item { margin-block-start: 16px; padding-block-start: 16px; border-block-start: 1px solid var(--border); }
+.loan-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-block-end: 12px; }
+@media (max-width: 640px) {
+  .rule-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- people, positions and accounts ---- */
+.grid[hidden], .field[hidden] { display: none; }
+.field .type-chip { display: inline-flex; margin: 0; font-weight: 500; }
+.field .type-chip:has(input:checked) { font-weight: 700; }
+.field .scope-option, .field .tick-line { display: flex; margin: 0; }
+.people-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--info-bg);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.people-note svg { flex: none; margin-block-start: 2px; color: var(--info); }
+.people-note.warning { background: var(--warning-bg); }
+.people-note.warning svg { color: var(--warning); }
+.free-leave { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 18px; }
+/* who manages what: a department on each line, its ticks beside it */
+.seat-list { display: grid; gap: 10px; }
+.seat-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; }
+.seat-name { font-size: 13.5px; font-weight: 600; }
+.scope-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.scope-option, .tick-line { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.scope-option { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.scope-option:has(input:checked) { border-color: var(--royal-600); background: var(--royal-50); }
+.scope-option:has(input:disabled) { cursor: default; }
+.scope-option input, .tick-line input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; }
+.scope-option b, .tick-line b { display: block; font-size: 13.5px; }
+.scope-option small, .tick-line small { display: block; font-size: 12px; color: var(--muted); }
+.team-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13.5px; }
+.team-add { display: grid; grid-template-columns: minmax(0, 1fr) 150px auto; gap: 10px; align-items: end; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.shift-manager { display: grid; gap: 6px; align-content: start; }
+.gap-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 12px; background: var(--warning-bg); color: var(--warning); }
+.gap-line { font-size: 12px; font-weight: 600; color: var(--warning); }
+@media (max-width: 720px) {
+  .scope-list, .team-add, .shift-managers { grid-template-columns: minmax(0, 1fr); }
+  .seat-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}
+.perm-table { width: 100%; border-collapse: collapse; }
+.perm-table th { padding: 8px 6px; font-size: 13px; }
+.perm-table td { padding: 6px; border-block-start: 1px solid var(--border); }
+.perm-table .num { text-align: center; }
+.perm-table td .hint.num { text-align: start; }
+.perm-group td { padding-block-start: 16px; font-weight: 700; }
+
+/* ------------------------- photos with a request ------------------------- */
+.photo-list { display: flex; flex-wrap: wrap; gap: 10px; margin-block-end: 8px; }
+.photo-list:empty { display: none; }
+.photo-item { position: relative; display: block; width: 92px; height: 92px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--card-2); }
+.photo-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-item .icon-btn { position: absolute; inset-block-start: 4px; inset-inline-end: 4px; width: 28px; height: 28px; background: var(--card); }
+
+/* ------------------------------ loans part ------------------------------- */
+/* The table a change would make, before it is saved. */
+.loan-owes, .loan-plan, .loan-pay-all { margin-block-end: 15px; }
+.loan-plan { padding: 12px 14px; border-radius: var(--radius); background: var(--bg-soft); }
+.loan-plan[hidden] { display: none; }
+.loan-plan ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; max-height: 220px; overflow-y: auto; }
+.loan-plan li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; font-size: 13.5px; }
+.loan-plan li.is-off { color: var(--warning); }
+/* Money paid back by hand. A voided payment stays, crossed out, with its reason. */
+.loan-payment { display: grid; gap: 4px; padding-block: 12px; border-block-end: 1px solid var(--border); }
+.loan-payment:first-child { padding-block-start: 0; }
+.loan-payment:last-child { padding-block-end: 0; border-block-end: 0; }
+.loan-payment-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.loan-payment.is-void b { color: var(--muted); text-decoration: line-through; }
+.loan-payment .void-why { color: var(--danger); }
+/* Whose pay does not cover his instalment. */
+.loan-short { border-inline-start-color: var(--warning); }
+.loan-short > svg { color: var(--warning); }
+.loan-short ul { margin: 8px 0 0; padding-inline-start: 18px; }
+.approval-item .meta.owes { color: var(--warning); font-weight: 600; }
+/* Four things to ask for on the home page: two and two on a phone, one row on a computer. */
+.quick-row:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 640px) {
+  .quick-row:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.fund-give { margin-block-start: 14px; padding-block-start: 14px; border-block-start: 1px solid var(--border); }
+
+/* ------------------------------- pay part -------------------------------- */
+.month-picker { display: flex; flex-wrap: wrap; gap: 12px; margin-block-end: 16px; }
+.month-picker .field { margin: 0; min-width: 130px; }
+
+/* One person on a line: the name, his amount, and what can be done with it. */
+.give-list { max-height: 420px; overflow-y: auto; }
+.give-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px auto; align-items: center; gap: 8px 12px; padding-block: 10px; border-block-end: 1px solid var(--border); }
+.give-row:last-child { border-block-end: 0; }
+.give-row .title { font-weight: 600; overflow-wrap: anywhere; }
+.give-row .meta, .occasion .meta { font-size: 13px; color: var(--muted); }
+.give-row.given { grid-template-columns: minmax(0, 1fr) auto auto; }
+.work-row { grid-template-columns: minmax(0, 1fr) 150px 150px; }
+.work-share { display: grid; text-align: end; }
+.give-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.give-total { font-size: 17px; font-weight: 700; }
+.give-review { display: block; max-height: 260px; overflow-y: auto; margin-block-start: 12px; border-block-start: 1px solid var(--border); color: var(--text); }
+.give-review > span { display: flex; justify-content: space-between; gap: 12px; padding-block: 7px; border-block-end: 1px solid var(--border); }
+.occasion + .occasion { margin-block-start: 18px; padding-block-start: 18px; border-block-start: 1px solid var(--border); }
+.occasion-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+
+.cash-figures { padding: 18px 20px; }
+.cash-change { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.sign-here { display: block; min-width: 130px; height: 26px; border-block-end: 1px dashed var(--border-strong); }
+.empty-actions { justify-content: center; padding-block-end: 20px; }
+@media (max-width: 640px) {
+  .give-row { grid-template-columns: minmax(0, 1fr) 108px auto; }
+  .give-row.given { grid-template-columns: minmax(0, 1fr) auto; }
+  .give-row.given .btn-row { grid-column: 1 / -1; }
+  .work-row { grid-template-columns: minmax(0, 1fr) 130px; }
+  .work-share { grid-column: 1 / -1; display: flex; justify-content: space-between; }
+  .cash-change { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The payslip is white paper in the dark theme too, so its figures are always dark ink. */
+.payslip-sheet { color: #0A1730; }
+
+.turn-note.open-days { border-inline-start-color: var(--warning); }
+.turn-note.open-days > svg { color: var(--warning); }
+.turn-note.open-days .body { min-width: 0; flex: 1; }
+.open-day-list { margin: 8px 0; padding-inline-start: 18px; }
+.open-day-list li { overflow-wrap: anywhere; }
+.open-days .btn-row { align-items: center; }
+.open-day-status { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.open-sentence { display: block; margin-block-start: 10px; color: var(--text); }
+.open-days-ready { align-items: center; flex-wrap: wrap; margin-block-end: 14px; }
+.open-days-ready > div { flex: 1; min-width: 200px; }
+
+/* Ctrl+P on a wide sheet. «طباعة» opens the server's PDF; this is for whoever prints
+   the page itself, upright or on its side, from any browser. The type follows the
+   width of the paper and the number of columns (--cols, set by the screen), so the
+   table always fits: nothing here leans on zoom, or on a page that turns by itself. */
+@media print {
+  .payroll-run-sheet table.table,
+  .report-sheet table.table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: auto;
+    font-size: min(8.5pt, calc(100vw / var(--cols, 8) / 6)) !important;
+    letter-spacing: 0;
+  }
+  .payroll-run-sheet table.table :is(th, td),
+  .report-sheet table.table :is(th, td) {
+    position: static !important;
+    min-width: 0;
+    height: auto;
+    padding: 0.35em 0.3em !important;
+    font-size: inherit !important;
+    letter-spacing: 0;
+    line-height: 1.35;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+  .payroll-run-sheet table.table th,
+  .report-sheet table.table th { vertical-align: bottom; }
+  /* A number, a code and a date are read whole. */
+  .payroll-run-sheet table.table :is(td.num, .nowrap),
+  .report-sheet table.table :is(td.num, .nowrap) { white-space: nowrap; }
+  .report-sheet table.table .badge { font-size: inherit; padding: 0; background: none; }
+  .report-sheet table.table tfoot { display: table-footer-group; }
+  .cash-sheet .sign-here { min-width: 9em; height: 1.8em; }
+}
+
+/* ------------------------------ people part ------------------------------ */
+.weekly-off { display: grid; gap: 8px; }
+.weekly-off-now { font-size: 15px; font-weight: 700; }
+.weekly-off-now.none { font-weight: 500; color: var(--muted); }
+.people-note[hidden] { display: none; }
+.punch-note.day-off { margin-block: 14px 16px; font-size: 14px; }
+.own-card .card-body { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+.own-card .card-body > .btn { margin-block-start: auto; }
+.own-figure { display: grid; gap: 4px; }
+.own-figure b { font-size: 26px; line-height: 1.2; }
+.notif.own-news { width: 100%; text-align: start; font: inherit; color: inherit; border-width: 0 0 1px; }
+.notif.own-news:last-child { border-block-end: 0; }
+.notif.own-news:not(.unread):not(:hover) { background: none; }
+
+/* ----------------------------- calendar part ----------------------------- */
+.cal { --cal-all: #2563eb; --cal-muslim: #0f7a45; --cal-christian: #7445d6; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.cal > .page-head, .cal > .people-note { margin: 0; }
+.cal-note { align-items: center; flex-wrap: wrap; }
+.cal-note > span { flex: 1; min-width: 220px; }
+.cal-note > svg { margin-block-start: 0; }
+.cal-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; margin-block-end: 20px; }
+.cal-years { display: flex; align-items: center; gap: 10px; }
+.cal-years h2 { margin: 0; min-width: 76px; text-align: center; font-size: 26px; }
+.cal-keys { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13.5px; color: var(--text-2); }
+.cal-key { display: inline-flex; align-items: center; gap: 7px; }
+.cal-key .cal-day { flex: none; width: 20px; min-height: 20px; border-radius: 6px; }
+.cal-year { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 26px 30px; }
+.cal-month h3 { font-size: 16px; margin: 0 0 8px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.cal-weekday { text-align: center; font-size: 13.5px; font-weight: 600; color: var(--muted); padding-block-end: 2px; }
+.cal-day { display: grid; place-items: center; width: 100%; min-height: 34px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-2); font-size: 13.5px; }
+button.cal-day:hover { border-color: var(--border-strong); background-color: var(--card-2); }
+.cal-day.is-all { --cal-own: var(--cal-all); }
+.cal-day.is-muslim { --cal-own: var(--cal-muslim); }
+.cal-day.is-christian { --cal-own: var(--cal-christian); }
+.cal-day.holiday, button.cal-day.holiday:hover { background-color: var(--cal-own); color: #fff; font-weight: 700; }
+button.cal-day.holiday:hover { filter: brightness(1.12); }
+.cal-day.not-mine, button.cal-day.not-mine:hover { background-color: transparent; border-color: var(--cal-own); color: var(--text); font-weight: 500; }
+.cal-day.expected { outline: 2px dashed #fff; outline-offset: -5px; }
+.cal-day.expected.not-mine { outline: 0; border-style: dashed; }
+.cal-key .cal-day.expected { outline-width: 1.5px; outline-offset: -4px; }
+.cal-day.today { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--text); }
+button.cal-day:focus-visible { outline: 2px solid var(--royal-500); outline-offset: 2px; }
+.cal-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px; border-block-end: 1px solid var(--border); }
+.cal-row:last-child { border-block-end: 0; }
+.modal .cal-row { padding-inline: 0; }
+.cal-row.past .cal-date, .cal-row.past .cal-name > b { color: var(--muted); }
+.cal-date { width: 92px; font-size: 13px; color: var(--muted); }
+.cal-date b { display: block; font-size: 15px; color: var(--text); }
+.cal-name { flex: 1; min-width: 180px; display: grid; gap: 6px; }
+.cal-name .hint { margin: 0; }
+.cal-row > .select { width: 130px; }
+.cal-fill-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px 140px; gap: 10px; align-items: center; padding-block: 8px; border-block-end: 1px solid var(--border); }
+.cal-fill-row small { display: block; font-size: 12.5px; color: var(--muted); }
+@media (max-width: 720px) {
+  .cal-year { grid-template-columns: minmax(0, 1fr); }
+  .cal-day { min-height: 42px; }
+  .cal-key .cal-day { min-height: 20px; }
+  .cal-fill-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cal-fill-row .pick-row { grid-column: 1 / -1; }
+}
+@media print {
+  .cal-day { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+
+.cal-touch { margin-block-start: 14px; line-height: 1.7; }
+.cal-touch > svg { margin-block-start: 4px; }
+.cal-touch[hidden] { display: none; }
+
+/* The report of a leave, and a photo that opens when it is pressed. */
+.report-view p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.own-request .report-view { margin-block-start: 6px; }
+.report-view .photo-list { margin: 0; }
+a.photo-item:hover { border-color: var(--royal-500); }
+
+/* The list that opens under a field on a computer (select-list.js). */
+.select.list-open { border-color: var(--royal-500); box-shadow: 0 0 0 3px color-mix(in srgb, var(--royal-500) 18%, transparent); }
+.list-under {
+  position: fixed;
+  inset: auto;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 14px;
+  font-weight: 400;
+  text-align: start;
+}
+.list-under .input { flex: none; height: 40px; margin-block-end: 6px; border-radius: var(--radius-sm); }
+.list-options { position: relative; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+.list-options[hidden], .list-option[hidden], .list-none[hidden] { display: none; }
+.list-option { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 11px; border-radius: 9px; line-height: 1.45; cursor: pointer; }
+.list-option span { overflow-wrap: anywhere; }
+.list-option svg { flex: none; color: var(--royal-600); }
+.list-option[aria-selected="true"] { font-weight: 700; }
+.list-option.active { background: var(--royal-50); }
+.list-option[aria-disabled="true"] { color: var(--muted-2); cursor: default; }
+.list-none { padding: 12px; color: var(--muted); }
+@media (forced-colors: active) {
+  .list-option.active { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+@media print {
+  .list-under { display: none; }
 }

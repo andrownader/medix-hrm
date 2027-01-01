@@ -237,8 +237,19 @@ async function main() {
     await admin.patch(`/api/employees/${monthlyUnticked.id}`, { shift_rates: { [shift.id]: 900 } });
     await admin.patch(`/api/employees/${monthlyUnticked.id}`, { shift_ids: [others[0].id] });
     await days(monthlyUnticked.id, [`${YEAR}-11-03`]);
+    // Somebody with a salary has no shift price to type: a day of his is the salary
+    // over thirty, so an absent day costs him that and never holds the month back.
+    const salaried = await createEmployee('شهري براتب', 'block.salaried@smarthrm.local', { pay_basis: 'monthly', monthly_salary: 9000 });
+    const absent = await admin.post('/api/attendance/records', {
+      employee_id: salaried.id, work_date: `${YEAR}-11-04`, status: 'absent', shift_id: shift.id,
+    });
+    check('an absent day of a salaried employee is recorded', absent.status === 200, absent.body);
     const blockedMonth = await admin.post('/api/payroll/runs', { year: YEAR, month: 11 });
     const blockedGaps = (await admin.get(`/api/payroll/runs/${blockedMonth.body.run.id}`)).body.priceGaps;
+    const codeOf = (person) => person.code || person.employee_code;
+    const salariedLine = (await admin.get(`/api/payroll/runs/${blockedMonth.body.run.id}`)).body.lines.find((line) => line.employeeCode === codeOf(salaried));
+    check('a salary with no shift price does not block the month', !blockedGaps.lines.some((line) => line.employeeCode === codeOf(salaried)), blockedGaps.lines);
+    check('his absent day costs three days of salary over thirty', salariedLine?.ruleRows.absence[0]?.amount === 900, salariedLine?.ruleRows);
     const monthlyLine = (blockedGaps.lines || []).find(
       (line) => line.employeeCode === (monthlyUnticked.code || monthlyUnticked.employee_code),
     );

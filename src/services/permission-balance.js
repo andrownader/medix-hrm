@@ -40,18 +40,21 @@ export function permissionBalanceFor(db, employeeId, dateStr, { excludeRequestId
   const limitMinutes = Number(getSetting(db, 'permissions.monthly_minutes', 240));
   const rows = all(
     db,
-    `SELECT id, minutes, start_time, end_time FROM permission_requests
+    `SELECT id, minutes, covered_minutes, start_time, end_time FROM permission_requests
      WHERE employee_id = ? AND substr(request_date, 1, 7) = ? AND ${COUNTED}`,
     [Number(employeeId), month],
   );
-  const usedMinutes = rows
-    .filter((row) => !excludeRequestId || Number(row.id) !== Number(excludeRequestId))
-    .reduce((sum, row) => sum + requestMinutes(row), 0);
+  const others = rows.filter((row) => !excludeRequestId || Number(row.id) !== Number(excludeRequestId));
+  const usedMinutes = others.reduce((sum, row) => sum + requestMinutes(row), 0);
+  // What the others really cover: one that came after the allowance ran out took
+  // less than it asked for, and must not take the rest from the ones before it.
+  const coveredMinutes = others.reduce((sum, row) => sum + Number(row.covered_minutes ?? requestMinutes(row)), 0);
   return {
     month,
     limitMinutes,
     usedMinutes,
     remainingMinutes: Math.max(0, limitMinutes - usedMinutes),
+    coverLeft: Math.max(0, limitMinutes - coveredMinutes),
   };
 }
 

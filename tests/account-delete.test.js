@@ -121,12 +121,12 @@ async function main() {
       (await owner.post('/api/auth/login', { email: 'admin@smarthrm.local', password: 'Admin@12345' })).status === 200,
     );
 
+    const nobody = await owner.post('/api/users', { username: 'nobody.behind', password: 'Temp@12345', role: 'hr_manager' });
+    check('a manager account with no employee behind it is refused', nobody.status === 400, nobody.body);
     const made = await owner.post('/api/users', {
       username: 'temp.delete.me',
       password: 'Temp@12345',
-      role: 'hr_manager',
-      first_name_ar: 'تجربة',
-      last_name_ar: 'حذف',
+      role: 'owner',
     });
     check('a temporary account is created', made.status === 200, made.body);
     const userId = made.body.user.id;

@@ -1,10 +1,14 @@
 import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, emptyState, select, input, icon, toast, printLetterhead, printFootline, foldFilters, whole } from '../ui.js';
+import { pdfLink } from '../pdf-link.js';
+import { can } from '../app.js';
 
 const t = (key, fallback) => i18n.t(key, fallback);
 
-const TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll', 'payroll-cash'];
+const TYPES = ['daily', 'monthly', 'late', 'absence', 'leave-balance', 'department', 'branch', 'payroll', 'payroll-cash', 'loans', 'fellowship'];
+/** Money that is not pay: each report only for whoever may see it. */
+const MONEY_TYPES = { loans: 'loans.view_all', fellowship: 'fellowship.view_all' };
 
 // The preview pages the rows so a thousand-line report stays readable on screen;
 // the printout is never paged, it carries every row.
@@ -32,11 +36,19 @@ export async function renderReports(ctx) {
     employeeName: '',
   };
 
+  // The payroll sheets are on the page only for whoever may read them.
+  const seesPayroll = (ctx.user?.permissions || []).includes('payroll.view') || ctx.user?.role === 'super_admin';
+  const types = TYPES.filter((type) => (MONEY_TYPES[type] ? can(MONEY_TYPES[type]) : seesPayroll || !type.startsWith('payroll')));
+  // The newest month there is, not today's: on the first days of a month the sheet of this
+  // one does not exist, and an empty page reads as a report that is not there.
+  const newest = seesPayroll ? (await api.payrollRuns().catch(() => null))?.items?.[0] : null;
+  if (newest) Object.assign(state, { payrollYear: newest.periodYear, payrollMonth: newest.periodMonth });
   const container = h('div', {});
 
   // The printed footline's total is a live node: each tab has its own numbers,
   // and the first load runs before the page is assembled.
   let printTotalNode = null;
+  let printPeriodNode = null;
 
   async function load() {
     if (state.type === 'payroll' || state.type === 'payroll-cash') {
@@ -66,7 +78,7 @@ export async function renderReports(ctx) {
     const meta = data.meta || {};
     printPeriod = [
       meta.year ? `${meta.year}-${String(meta.month || '').padStart(2, '0')}` : '',
-      meta.from && meta.to ? `${meta.from} → ${meta.to}` : '',
+      !meta.year && meta.from && meta.to ? `${meta.from} — ${meta.to}` : '',
       state.employeeName || '',
       meta.departmentName || '',
     ].filter(Boolean).join(' · ');
@@ -94,11 +106,13 @@ export async function renderReports(ctx) {
     // A tab with no money total still says what the page contains.
     printTotal = summaryOf((data.totals || [])[0]) || `${i18n.fmtNumber(data.rows?.length ?? 0)} ${t('rep.rows')}`;
     if (printTotalNode) printTotalNode.textContent = printTotal;
+    if (printPeriodNode) printPeriodNode.textContent = printPeriod;
     // Declared before the table is built: the totals row is part of it.
     const note = i18n.lang === 'ar' ? data.meta?.noteAr : data.meta?.noteEn;
     const totals = data.totals || [];
 
     const columns = data.columns.map((column) => ({
+      key: column.key,
       label: i18n.lang === 'ar' ? column.labelAr : column.labelEn,
       align: column.type === 'number' ? 'end' : 'start',
       render: (row) => renderCell(row, column),
@@ -122,26 +136,27 @@ export async function renderReports(ctx) {
             { class: 'table' },
             h('thead', {}, h('tr', {}, columns.map((c) => h('th', { class: c.align === 'end' ? 'num' : '' }, c.label)))),
             h('tbody', {}, rowEls),
-          ),
-          totals.length
-            ? h(
-                'tfoot',
-                {},
-                totals.map((total) =>
-                  h(
-                    'tr',
-                    { class: 'totals-row' },
-                    columns.map((c) =>
-                      h(
-                        'td',
-                        { class: c.align === 'end' ? 'num' : '' },
-                        c.key === 'employee' ? total.label : (total.values?.[c.key] == null ? '' : i18n.fmtNumber(total.values[c.key])),
+            // Part of the table itself, so each total stands under its own column.
+            totals.length
+              ? h(
+                  'tfoot',
+                  {},
+                  totals.map((total) =>
+                    h(
+                      'tr',
+                      { class: 'totals-row' },
+                      columns.map((c) =>
+                        h(
+                          'td',
+                          { class: c.align === 'end' ? 'num' : '' },
+                          c.key === 'employee' ? (i18n.lang === 'en' ? total.labelEn || t('rep.totals') : total.label) : total.values?.[c.key] == null ? '' : i18n.fmtNumber(total.values[c.key], Number.isInteger(total.values[c.key]) ? 0 : 1),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              )
-            : '',
+                )
+              : null,
+          ),
         )
       : emptyState(note || t('common.noData'), '');
 
@@ -225,6 +240,8 @@ export async function renderReports(ctx) {
           { class: 'sub' },
           state.type === 'payroll' || state.type === 'payroll-cash'
             ? `${monthLabel(state.payrollMonth)} ${state.payrollYear} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}`
+            : state.type === 'loans'
+              ? `${t('rep.asOfToday')} ${i18n.fmtDate(data.meta.to)} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}${state.employeeName ? ` · ${state.employeeName}` : ''}`
             : `${t('rep.range')}: ${i18n.fmtDate(data.meta.from)} — ${i18n.fmtDate(data.meta.to)} · ${i18n.fmtNumber(data.rowCount)} ${t('rep.rows')}${state.employeeName ? ` · ${state.employeeName}` : ''}`,
         ),
       ),
@@ -234,8 +251,9 @@ export async function renderReports(ctx) {
         { class: 'btn-row no-print' },
         h('a', { class: 'btn sm ghost', href: csvUrl, download: '' }, icon('download', { size: 15 }), t('rep.exportCsv')),
         h('a', { class: 'btn sm ghost', href: xlsxUrl, download: '' }, icon('download', { size: 15 }), t('rep.exportXlsx')),
-        h('a', { class: 'btn sm ghost', href: pdfUrl, download: '' }, icon('printer', { size: 15 }), t('rep.exportPdf')),
-        h('button', { class: 'btn sm ghost', onclick: () => window.print() }, icon('printer', { size: 15 }), t('common.print')),
+        h('a', { class: 'btn sm ghost', href: pdfUrl, download: '' }, icon('download', { size: 15 }), t('rep.exportPdf')),
+        // Every tab is wider than an upright page, so the paper is made by the server.
+        pdfLink(pdfUrl, { className: 'btn sm ghost' }),
       ),
     );
 
@@ -251,7 +269,7 @@ export async function renderReports(ctx) {
           h(
             'div',
             { class: 'grand-total-main' },
-            h('div', { class: 'grand-total-label' }, grand.labelAr),
+            h('div', { class: 'grand-total-label' }, i18n.pick(grand, 'label')),
             h('div', { class: 'grand-total-value' }, `${i18n.fmtNumber(grand.net)} ${t('pay.currency', 'ج.م')}`),
             h('div', { class: 'grand-total-sub' }, `${i18n.fmtNumber(grand.employees)} ${t('rep.employees', 'موظف')}`),
           ),
@@ -262,7 +280,7 @@ export async function renderReports(ctx) {
               h(
                 'div',
                 { class: 'grand-total-part' },
-                h('span', { class: 'label' }, item.labelAr),
+                h('span', { class: 'label' }, i18n.pick(item, 'label')),
                 h('span', { class: 'value' }, i18n.fmtNumber(item.value)),
               ),
             ),
@@ -271,18 +289,25 @@ export async function renderReports(ctx) {
       : '';
     const wrap = h(
       'div',
-      { class: `card report-sheet report-${state.type}` },
+      { class: `card report-sheet report-${state.type}`, style: `--cols: ${columns.length}` },
       head,
       h('div', { class: 'card-body' }, noteBar, summary, filterBar, tableEl, pager, noMatch, grandBlock),
     );
     while (container.firstChild) container.firstChild.remove();
     container.append(wrap);
+    // The two money columns at the end stay in view side by side, never one over the other.
+    const pin = () => {
+      const last = wrap.querySelector('thead th:last-child');
+      if (last?.isConnected) wrap.style.setProperty('--last-column', `${last.getBoundingClientRect().width}px`);
+    };
+    requestAnimationFrame(pin);
+    setTimeout(pin, 120);
   }
 
   const tabs = h(
     'div',
     { class: 'tabs', style: { marginBlockEnd: '14px' } },
-    TYPES.map((type) =>
+    types.map((type) =>
       h(
         'button',
         {
@@ -300,6 +325,8 @@ export async function renderReports(ctx) {
               // would invite a choice that cannot change anything.
               payMethodBox.style.display = type === 'payroll-cash' ? 'none' : '';
             }
+            // Open loans are as they stand today: there is no period to pick.
+            dateInputs.forEach((box) => { box.hidden = type === 'loans'; });
             printTitleNode.textContent = t(`rep.${type}`, type);
             load();
           },
@@ -491,6 +518,8 @@ export async function renderReports(ctx) {
     shiftFilter,
   );
 
+  const dateInputs = filters.querySelectorAll('input[type=date]');
+
   await load();
 
   // The letterhead follows the tab, so a printed payroll sheet is not headed
@@ -504,10 +533,12 @@ export async function renderReports(ctx) {
   printTotalNode = h('span', {}, printTotal);
   const printHeader = printLetterhead({
     title: printTitleNode,
-    meta: [printPeriod, state.departmentName || ''],
+    meta: [printPeriod],
     user: ctx.user,
     company: ctx.meta?.company,
   });
+  // And so is its period: a payroll sheet was headed with the days of the first tab.
+  printPeriodNode = printHeader.querySelector('.plh-meta');
 
   return h(
     'div',
@@ -539,7 +570,7 @@ function renderCell(row, column) {
             : 'gray';
     return h('span', { class: `badge ${tone}` }, label);
   }
-  if (column.type === 'number') return i18n.fmtNumber(value, Number.isInteger(value) ? 0 : 1);
+  if (column.type === 'number') return value == null ? '—' : i18n.fmtNumber(value, Number.isInteger(value) ? 0 : column.digits ?? 1);
   if (/Date$/.test(column.key) && /^\d{4}-\d{2}-\d{2}$/.test(String(value))) return i18n.fmtDate(value);
   if (column.key === 'employee') {
     return i18n.lang === 'ar' ? row.employeeAr || value : row.employeeEn || value;
@@ -560,7 +591,9 @@ function renderCell(row, column) {
   if (column.key === 'weekday') {
     return i18n.lang === 'ar' ? row.weekdayAr || value : row.weekdayEn || value;
   }
-  return value ?? '—';
+  // A word the report carries in both languages.
+  const word = row[`${column.key}${i18n.lang === 'ar' ? 'Ar' : 'En'}`];
+  return word || (value || value === 0 ? value : '—');
 }
 
 export function monthStart() {

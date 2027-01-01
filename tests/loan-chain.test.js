@@ -169,15 +169,18 @@ async function main() {
       steps.map((step) => step.approverRole).join('>') === 'owner>finance_manager>accountant',
       steps.map((step) => step.approverRole));
 
-    // The owner cannot sign the money seats for their holders.
+    // This account is the system manager: he signs the owner's step, which nobody
+    // holds here, and may sign the others too, in their holders' place.
     const ownerFirst = await owner.post(`/api/approvals/${employeeLoan.body.approvalId}/decide`, { decision: 'approve', comment: 'موافق' });
     check('the owner signs his own step', ownerFirst.status === 200, ownerFirst.body);
-    const ownerJumps = await owner.post(`/api/approvals/${employeeLoan.body.approvalId}/decide`, { decision: 'approve', comment: 'وأنا كمان' });
-    check('and cannot then sign the finance seat himself', ownerJumps.status === 403, ownerJumps.body);
+    const waitsOnFinance = await owner.get('/api/approvals/inbox');
+    check('the finance step does not wait on him', !waitsOnFinance.body.items.some((item) => item.id === employeeLoan.body.approvalId));
     const financeDecides = await finance.post(`/api/approvals/${employeeLoan.body.approvalId}/decide`, { decision: 'approve', comment: 'تم' });
     check('the finance manager signs the second step', financeDecides.status === 200, financeDecides.body);
-    const ownerJumpsAgain = await owner.post(`/api/approvals/${employeeLoan.body.approvalId}/decide`, { decision: 'approve', comment: 'وأنا كمان' });
-    check('the owner cannot sign the accounts seat either', ownerJumpsAgain.status === 403, ownerJumpsAgain.body);
+    const mayStandIn = await owner.get(`/api/approvals/${employeeLoan.body.approvalId}`);
+    check('he may sign the accounts step only in its holder\'s place', mayStandIn.body.canDecide === true && mayStandIn.body.signsForOther === true, {
+      canDecide: mayStandIn.body.canDecide, signsForOther: mayStandIn.body.signsForOther,
+    });
     const accountantDecides = await accountant.post(`/api/approvals/${employeeLoan.body.approvalId}/decide`, { decision: 'approve', comment: 'تم الصرف' });
     check('the accounts manager signs the third step', accountantDecides.status === 200 && accountantDecides.body.status === 'approved', accountantDecides.body);
 

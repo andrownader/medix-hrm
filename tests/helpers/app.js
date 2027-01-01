@@ -2,6 +2,7 @@ import http from 'node:http';
 import { openDatabase } from '../../src/db.js';
 import { seedDatabase } from '../../src/seed.js';
 import { createApi } from '../../src/app.js';
+import { DEMO_LOGINS, fillDemo } from '../../src/demo.js';
 
 let passed = 0;
 let failed = 0;
@@ -29,10 +30,14 @@ export function busiestMonth(db) {
   return { year: Number(month.slice(0, 4)), month: Number(month.slice(5)), text: month };
 }
 
-/** The API over a demo database in memory, on a free port, with the database at hand. */
-export async function startApp() {
+/**
+ * The API over a demo database in memory, on a free port, with the database at hand.
+ * `lab: true` fills it with the made-up lab, and `as(name)` signs in one of its people.
+ */
+export async function startApp({ lab = false } = {}) {
   const db = openDatabase(':memory:');
-  seedDatabase(db);
+  if (lab) fillDemo(db);
+  else seedDatabase(db);
   const server = http.createServer(createApi(db));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -58,5 +63,11 @@ export async function startApp() {
 
   const owner = client();
   await owner.login('admin@smarthrm.local', 'Admin@12345');
-  return { db, base, client, owner, close: () => server.close() };
+  const as = async (name) => {
+    const login = DEMO_LOGINS.find((row) => row.username === name);
+    const person = client();
+    const answer = await person.login(login.email, login.password);
+    return { ...person, user: answer.body.user };
+  };
+  return { db, base, client, owner, as, close: () => server.close() };
 }

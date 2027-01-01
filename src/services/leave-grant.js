@@ -1,5 +1,6 @@
 import { all, get, run } from '../db.js';
 import { LEAVE_TYPES } from '../leave-types.js';
+import { notRepresentative } from './representatives.js';
 import { entitlementForShift } from './shift-balances.js';
 
 /**
@@ -30,7 +31,7 @@ function activeEmployeesWithShifts(db) {
     `SELECT DISTINCT e.id
      FROM employees e
      JOIN employee_shifts es ON es.employee_id = e.id
-     WHERE e.archived_at IS NULL AND e.employment_status <> 'terminated'`,
+     WHERE e.archived_at IS NULL AND e.employment_status <> 'terminated' AND ${notRepresentative()}`,
   );
 }
 

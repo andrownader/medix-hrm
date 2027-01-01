@@ -61,13 +61,15 @@ export const i18n = {
   fmtDateTime(iso) {
     if (!iso) return '—';
     const locale = this.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+    // The database writes its own times in UTC and does not say so.
+    const at = /^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?$/.test(iso) ? `${String(iso).replace(' ', 'T')}Z` : iso;
     return new Intl.DateTimeFormat(locale, {
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    }).format(new Date(iso));
+    }).format(new Date(at));
   },
 
   fmtTime(iso) {

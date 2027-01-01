@@ -65,17 +65,3 @@ export function isCappedType(key) {
 export function leaveTypeByKey(key) {
   return LEAVE_TYPES.find((type) => type.key === key) || null;
 }
-
-/**
- * Leave approval chain: the named substitute first, then the general manager of
- * the employee's shift, then the owner (صاحب المعمل), who approves through the
- * admin account. There is no unit-head level: units sit inside a shift, and the
- * shift's general manager is the approver for everyone on that shift.
- * The substitute is per request, so the chain stores a role and the request
- * supplies the person.
- */
-export const LEAVE_APPROVAL_CHAIN = [
-  { level: 1, role: 'substitute' },
-  { level: 2, role: 'shift_manager' },
-  { level: 3, role: 'owner' },
-];

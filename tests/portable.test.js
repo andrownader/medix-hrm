@@ -131,6 +131,16 @@ applySchema(source, adapterDb);
 importDatabase(adapterDb, dump);
 check('the same round trip works through the adapter', sameRows(source, adapterDb));
 
+// A request's photo deletes itself after a while, and a dump is built whole in memory.
+const person = get(source, 'SELECT id FROM employees LIMIT 1').id;
+run(source, "INSERT INTO request_photos (request_kind, request_id, employee_id, mime_type, byte_size, content) VALUES ('leave', 1, ?, 'image/jpeg', 200000, ?)", [person, Buffer.alloc(200000, 7)]);
+const withPhoto = exportDatabase(source);
+const photos = withPhoto.tables.request_photos;
+check('a dump lists the photos of requests and leaves their bytes out', photos.rows.length === 1 && photos.rows[0][photos.columns.indexOf('content')] === null && photos.rows[0][photos.columns.indexOf('byte_size')] === 200000);
+const withoutBytes = openDatabase(':memory:');
+importDatabase(withoutBytes, withPhoto);
+check('and it restores', get(withoutBytes, 'SELECT COUNT(*) AS n FROM request_photos').n === 1);
+
 console.log('');
 console.log(`Result: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

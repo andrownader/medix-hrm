@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase, all, get, run, setSetting, transaction, ROOT } from './db.js';
 import { hashPassword } from './auth.js';
 import { ensureReferenceData } from './install.js';
-import { LEAVE_APPROVAL_CHAIN, LEAVE_TYPES } from './leave-types.js';
+import { DEFAULT_APPROVAL_FLAGS, DEFAULT_CHAINS, chainJson } from './defaults.js';
+import { LEAVE_TYPES } from './leave-types.js';
 import { addDays, toDateString, weekdayOf, zonedToUtc, isoNow } from './time.js';
 import { computeMetrics, isWorkingDay } from './services/attendance.js';
 import { openApproval } from './services/approvals.js';
@@ -172,7 +173,7 @@ export function seedDatabase(db, { force = false } = {}) {
     /* ---------------- settings + approval policies ---------------- */
     const settings = {
       'attendance.approval_mode': 'exceptions',
-      'attendance.approval_flags': ['late', 'early_departure', 'out_of_geofence', 'overtime'],
+      'attendance.approval_flags': DEFAULT_APPROVAL_FLAGS,
       'attendance.methods': ['gps', 'qr', 'wifi', 'web', 'fingerprint'],
       'attendance.gps_required': false,
       'attendance.geofence_enforcement': 'flag',
@@ -194,18 +195,14 @@ export function seedDatabase(db, { force = false } = {}) {
     };
     for (const [key, value] of Object.entries(settings)) setSetting(db, key, value);
 
-    const policies = [
-      ['attendance', [{ level: 1, role: 'department_manager' }]],
-      ['leave', LEAVE_APPROVAL_CHAIN],
-      ['permission', [{ level: 1, role: 'department_manager' }, { level: 2, role: 'hr_manager' }]],
-    ];
-    for (const [type, levels] of policies) {
+    for (const [type, roles] of Object.entries(DEFAULT_CHAINS)) {
       run(
         db,
         'INSERT INTO approval_policies (company_id, request_type, levels_json) VALUES (1, ?, ?)',
-        [type, JSON.stringify(levels)],
+        [type, chainJson(roles)],
       );
     }
+    run(db, "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('update.2026-12-30', ?)", [isoNow()]);
 
     /* ---------------- employees ---------------- */
     // Explicit head-office people first so the demo accounts land on known records.
@@ -335,7 +332,7 @@ export function seedDatabase(db, { force = false } = {}) {
       const managerId = emp.manager ? empByCode[emp.manager].id : (emp.code === headCode ? null : empByCode[headCode].id);
       run(db, 'UPDATE employees SET manager_id = ? WHERE id = ?', [managerId, row.id]);
       if (emp.code === headCode) {
-        run(db, 'UPDATE departments SET manager_employee_id = ? WHERE id = ?', [row.id, deptRow.id]);
+        run(db, "UPDATE departments SET manager_employee_id = ?, manager_scope = 'department' WHERE id = ?", [row.id, deptRow.id]);
       }
     }
 

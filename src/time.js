@@ -106,9 +106,9 @@ export function isRealDate(value) {
 
 /** Why a from/to or start/end pair cannot be used, or null when it can. */
 export function rangeProblem(from, to) {
-  if (!isRealDate(from) || !isRealDate(to)) return 'Dates must be real calendar dates in YYYY-MM-DD';
-  if (from > to) return 'The start date must be on or before the end date';
-  if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) return 'A date range cannot be longer than 366 days';
+  if (!isRealDate(from) || !isRealDate(to)) return 'اكتب تاريخ صحيح: يوم وشهر وسنة';
+  if (from > to) return 'تاريخ البداية لازم يكون قبل تاريخ النهاية أو نفس اليوم';
+  if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) return 'أطول مدة مسموحة 366 يوم';
   return null;
 }
 

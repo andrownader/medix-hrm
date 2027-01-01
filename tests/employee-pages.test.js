@@ -18,7 +18,7 @@ const PORT = Number(process.env.TEST_PORT_EMPPAGES || 4253);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DB_FILE = process.env.TEST_DB_EMPPAGES || path.join(ROOT, 'data', 'test-employee-pages.sqlite');
 
-const FIVE = ['attendance-me', 'leaves', 'permits', 'loans', 'my-payslips'];
+const OWN = ['attendance-me', 'leaves', 'permits', 'loans', 'fellowship', 'holidays', 'my-payslips'];
 
 let passed = 0;
 let failed = 0;
@@ -121,8 +121,8 @@ async function main() {
     const employeeRole = (users.body.roles || []).find((role) => role.key === 'employee');
     check('the employee role carries a preset of its own', Boolean(employeeRole), employeeRole?.key);
     check(
-      'the preset is exactly the five screens the owner named',
-      JSON.stringify([...employeeRole.pages].sort()) === JSON.stringify([...FIVE].sort()),
+      'the preset is exactly the screens the owner named',
+      JSON.stringify([...employeeRole.pages].sort()) === JSON.stringify([...OWN].sort()),
       employeeRole?.pages,
     );
     const adminRole = (users.body.roles || []).find((role) => role.key === 'super_admin');
@@ -133,23 +133,29 @@ async function main() {
     );
 
     // A brand-new account, created the way the accounts page creates one.
-    const created = await owner.post('/api/users', { username: 'new.employee', role: 'employee' });
+    const alone = await owner.post('/api/users', { username: 'new.employee', role: 'employee' });
+    check('an employee account needs an employee', alone.status === 400, alone.body);
+    const file = await owner.post('/api/employees', {
+      first_name_ar: 'حساب', last_name_ar: 'جديد', first_name_en: 'New', last_name_en: 'Account',
+      department_id: 1, branch_id: 1, hire_date: '2026-12-01', create_user: false,
+    });
+    const created = await owner.post('/api/users', { username: 'new.employee', role: 'employee', employee_id: file.body.id });
     check('a new employee account is created', created.status === 200, created.body);
     check(
-      'and it starts with the five pages',
-      JSON.stringify([...created.body.user.pages].sort()) === JSON.stringify([...FIVE].sort()),
+      'and it starts with those pages',
+      JSON.stringify([...created.body.user.pages].sort()) === JSON.stringify([...OWN].sort()),
       created.body.user.pages,
     );
     check('with no dashboard page of its own', !created.body.user.pages.includes('dashboard'));
 
-    // Signing in as that account: the pages the server reports are the five.
+    // Signing in as that account: the pages the server reports are those.
     const person = new Client();
     const password = created.body.password;
     const signIn = await person.login('new.employee', password);
     check('the new account signs in', signIn.status === 200, signIn.body);
     check(
-      'the session carries the same five pages',
-      JSON.stringify([...(signIn.body.user.pages || [])].sort()) === JSON.stringify([...FIVE].sort()),
+      'the session carries the same pages',
+      JSON.stringify([...(signIn.body.user.pages || [])].sort()) === JSON.stringify([...OWN].sort()),
       signIn.body.user.pages,
     );
 

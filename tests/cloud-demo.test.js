@@ -1,16 +1,14 @@
 /**
- * A branch's own copy fills itself with made-up people. The live object never
- * does, whatever the demo flag says.
+ * A branch's own copy fills itself with the made-up lab, and every person on its
+ * sign-in page gets in. The live object never does, whatever the demo flag says.
  *
  * Run with: node tests/cloud-demo.test.js
  */
 import { startCloud } from './helpers/wrangler.js';
 import { check, finish } from './helpers/app.js';
-import { DEMO_ACCOUNTS } from '../src/seed.js';
+import { DEMO_LOGINS, mayFillDemo } from '../src/demo.js';
 
 const PORT = 4321;
-const password = Object.fromEntries(DEMO_ACCOUNTS.map((account) => [account.email, account.password]));
-const staff = password['employee@smarthrm.local'];
 
 async function signIn(base, email, secret) {
   const response = await fetch(`${base}/api/auth/login`, {
@@ -23,28 +21,31 @@ async function signIn(base, email, secret) {
 
 const status = async (base) => (await fetch(`${base}/api/setup/status`)).json();
 
+check('only a copy that says so may fill itself', mayFillDemo({ HRM_DEMO: '1', HRM_OBJECT_NAME: 'branch' })
+  && ![{ HRM_DEMO: '1', HRM_OBJECT_NAME: 'main' }, { HRM_DEMO: '1' }, { HRM_DEMO: '0', HRM_OBJECT_NAME: 'branch' }].some(mayFillDemo));
+
 let cloud = await startCloud({ port: PORT, vars: { HRM_DEMO: '1', HRM_OBJECT_NAME: 'branch' } });
 try {
-  check('a branch copy offers its six demo accounts', (await status(cloud.base)).demoAccounts?.length === 6);
-  for (const [email, secret, role] of [
-    ['admin@smarthrm.local', password['admin@smarthrm.local'], 'super_admin'],
-    ['hr@smarthrm.local', password['hr@smarthrm.local'], 'hr_manager'],
-    ['fin@smarthrm.local', staff, 'finance_manager'],
-    ['acc@smarthrm.local', staff, 'accountant'],
-    ['manager@smarthrm.local', password['manager@smarthrm.local'], 'department_manager'],
-    ['employee@smarthrm.local', staff, 'employee'],
-  ]) {
-    const answer = await signIn(cloud.base, email, secret);
-    check(`a branch copy lets the demo ${role} in`, answer.body.user?.role === role, answer);
+  const offered = (await status(cloud.base)).demoAccounts || [];
+  check('a branch copy offers everybody in the lab, each with a label', offered.length === DEMO_LOGINS.length && offered.every((row) => row.labelAr && row.labelEn && row.password));
+  const wrong = [];
+  const codes = [];
+  for (const row of offered) {
+    const answer = await signIn(cloud.base, row.email, row.password);
+    if (answer.body.user?.role !== row.role) wrong.push([row.email, answer.status, answer.body.user?.role]);
+    codes.push([row.username, row.employeeCode, answer.body.user?.employee?.code]);
   }
+  check('and every one of them signs in with the role on the label', wrong.length === 0, wrong);
+  check('the employee code beside a name is that person\'s own', codes.length > 20 && codes.every(([, listed, own]) => (listed || null) === (own || null)), codes);
 } finally {
   await cloud.stop();
 }
 
 cloud = await startCloud({ port: PORT, vars: { HRM_DEMO: '1', HRM_OBJECT_NAME: 'main' } });
 try {
-  const answer = await signIn(cloud.base, 'admin@smarthrm.local', password['admin@smarthrm.local']);
-  check('the live object stays empty even with the demo flag on', answer.status === 401, answer);
+  const refused = [];
+  for (const row of DEMO_LOGINS) refused.push((await signIn(cloud.base, row.email, row.password)).status);
+  check('the live object never fills itself with made-up people', refused.every((code) => code >= 400), refused);
 } finally {
   await cloud.stop();
 }

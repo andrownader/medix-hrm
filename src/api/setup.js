@@ -3,7 +3,7 @@ import { get, getSetting } from '../db.js';
 import { badRequest, conflict, sendJson, sessionCookie } from '../http.js';
 import { createSession } from '../auth.js';
 import { createInitialInstall, isDemoInstall, needsSetup, validateEmail, validatePassword } from '../install.js';
-import { DEMO_LOGINS } from '../demo.js';
+import { demoLogins } from '../demo.js';
 import { publicUser } from './core.js';
 
 /**
@@ -15,13 +15,13 @@ export function registerSetupRoutes(router) {
     required: needsSetup(ctx.db),
     demoInstall: isDemoInstall(ctx.db),
     demoEnabled: config.demo,
-    ...(config.demo || isDemoInstall(ctx.db) ? { demoAccounts: DEMO_LOGINS } : {}),
+    ...(config.demo || isDemoInstall(ctx.db) ? { demoAccounts: demoLogins(ctx.db) } : {}),
     env: config.env,
     company: get(ctx.db, 'SELECT name_ar, name_en FROM companies ORDER BY id LIMIT 1'),
   }));
 
   router.post('/api/setup', async (ctx) => {
-    if (!needsSetup(ctx.db)) throw conflict('This installation is already set up');
+    if (!needsSetup(ctx.db)) throw conflict('النظام متجهز خلاص');
     const body = await ctx.body();
     const passwordError = validatePassword(body.password);
     if (passwordError) throw badRequest(passwordError);
@@ -45,7 +45,7 @@ export function registerSetupRoutes(router) {
         timezone: body.timezone || 'Africa/Cairo',
       });
     } catch (error) {
-      if (error.message === 'already_installed') throw conflict('This installation is already set up');
+      if (error.message === 'already_installed') throw conflict('النظام متجهز خلاص');
       throw badRequest(error.message);
     }
 

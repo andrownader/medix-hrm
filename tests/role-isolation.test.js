@@ -1,8 +1,10 @@
 /**
  * Every role against every list: who appears in what each one is sent.
  *
- * All six roles sign in on the same made-up company, where every employee has a
- * recognisable salary, bank account, national ID and pending request.
+ * The roles sign in on the same made-up company, where every employee has a
+ * recognisable salary, bank account, national ID and pending request. Pay is seen by
+ * the owner, the system manager and the finance manager; a national ID by HR, the
+ * owner and the system manager.
  *
  * Run with: node tests/role-isolation.test.js
  */
@@ -125,8 +127,13 @@ const RULES = {
   department_manager: { sees: (self, p) => p.department === self.department },
   // Finance and accounts pick people for loans and payroll, so they get names and nothing private.
   accountant: { sees: (self, p) => p.id === self.id, directory: ['/api/employees?pageSize=200'] },
-  finance_manager: { sees: (self, p) => p.id === self.id, directory: ['/api/employees?pageSize=200', `/api/payroll/runs/${runId}`, `/api/payroll/runs/${runId}/bank-file`] },
+  // Finance reads and writes pay, so it is the one role here that is sent bank accounts.
+  finance_manager: { pay: true, sees: (self, p) => p.id === self.id, directory: ['/api/employees?pageSize=200', `/api/payroll/runs/${runId}`, `/api/payroll/runs/${runId}/bank-file`] },
 };
+// Finance and accounts hold «عرض كل التقارير», and an attendance report has no money in it.
+for (const role of ['accountant', 'finance_manager']) RULES[role].directory.push(...LISTS.filter((path) => path.startsWith('/api/reports/')));
+// Finance makes a deduction on anybody, so its form offers everybody's name.
+RULES.finance_manager.directory.push('/api/deductions');
 for (const [role, rule] of Object.entries(RULES)) {
   const { call, self } = roles[role];
   const strangers = {};
@@ -139,10 +146,10 @@ for (const [role, rule] of Object.entries(RULES)) {
       const extra = named(answer.text).filter((person) => !rule.sees(self, person)).length;
       if (extra) strangers[path] = extra;
     }
-    if (!path.includes('bank-file') && (others(answer.text, '9988', self) || others(answer.text, '2990', self))) secrets[path] = true;
+    if (!path.includes('bank-file') && ((!rule.pay && others(answer.text, '9988', self)) || others(answer.text, '2990', self))) secrets[path] = true;
   }
   check(`${role}: no list shows anybody outside the role's reach`, Object.keys(strangers).length === 0, strangers);
-  check(`${role}: nobody else's bank account or national ID`, Object.keys(secrets).length === 0, secrets);
+  check(`${role}: nobody else's ${rule.pay ? '' : 'bank account or '}national ID`, Object.keys(secrets).length === 0, secrets);
 }
 
 for (const role of ['employee', 'department_manager', 'accountant', 'finance_manager', 'hr_manager']) {
@@ -151,12 +158,14 @@ for (const role of ['employee', 'department_manager', 'accountant', 'finance_man
   const mate = people.find((person) => person.department === self.department && person.id !== self.id);
   const slips = [];
   for (const person of [other, mate]) slips.push((await call('GET', `/api/payslips/${lineOf(person.id)}/pdf`)).status);
-  check(`${role}: other people's payslips are refused`, slips.every((status) => status === 403), slips);
+  const prints = role === 'finance_manager';
+  check(`${role}: other people's payslips ${prints ? 'print' : 'are refused'}`, slips.every((status) => status === (prints ? 200 : 403)), slips);
   check(`${role}: his own payslip opens`, (await call('GET', `/api/payslips/${lineOf(self.id)}/pdf`)).status === 200);
-  if (role !== 'hr_manager') {
-    const file = await call('GET', `/api/employees/${other.id}`);
-    check(`${role}: no salary, bank account or national ID in another person's file`, file.status === 403 || !/7777|9988\d{8}|2990\d{10}/.test(file.text), file.status);
-  }
+  const file = await call('GET', `/api/employees/${other.id}`);
+  const hidden = { hr_manager: /7777|9988\d{8}/, finance_manager: /2990\d{10}/ }[role] || /7777|9988\d{8}|2990\d{10}/;
+  check(`${role}: nothing in another person's file that is not his to see`, file.status === 403 || !hidden.test(file.text), file.status);
+  if (role === 'finance_manager') check('finance_manager: the pay is there', /7777/.test(file.text) && /9988\d{8}/.test(file.text));
+  if (role === 'hr_manager') check('hr_manager: the national ID is there', /2990\d{10}/.test(file.text));
 }
 const manager = roles.department_manager;
 for (const type of ['department', 'branch']) {

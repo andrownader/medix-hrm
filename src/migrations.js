@@ -8,7 +8,9 @@
  * This module talks to the raw node:sqlite handle and imports nothing from
  * db.js, which keeps db.js free to import it without a cycle.
  */
-import { LEAVE_APPROVAL_CHAIN, LEAVE_TYPES, LEAVE_TYPE_KEYS } from './leave-types.js';
+import { DEFAULT_APPROVAL_FLAGS, DEFAULT_CHAINS, LAB_DEPARTMENTS, chainJson } from './defaults.js';
+import { nationalDays } from './holiday-calendar.js';
+import { LEAVE_TYPES, LEAVE_TYPE_KEYS } from './leave-types.js';
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS } from './permissions.js';
 import { defaultPagesForRole, pagesForPermissions } from './pages.js';
 import fs from 'node:fs';
@@ -130,7 +132,7 @@ function normalizeLeaveTypes(db) {
 function normalizeLeavePolicy(db) {
   if (!hasTable(db, 'approval_policies')) return 0;
   const companies = db.prepare('SELECT id FROM companies').all();
-  const wanted = JSON.stringify(LEAVE_APPROVAL_CHAIN);
+  const wanted = chainJson(DEFAULT_CHAINS.leave);
   let changed = 0;
   for (const { id: companyId } of companies) {
     const row = db
@@ -141,7 +143,7 @@ function normalizeLeavePolicy(db) {
         "INSERT INTO approval_policies (company_id, request_type, levels_json, is_active) VALUES (?, 'leave', ?, 1)",
       ).run(companyId, wanted);
       changed += 1;
-    } else if (row.levels_json !== wanted) {
+    } else if (row.levels_json !== wanted && !getMeta(db, 'update.2026-12-30')) {
       db.prepare(
         "UPDATE approval_policies SET levels_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?",
       ).run(wanted, row.id);
@@ -163,7 +165,11 @@ export function backfillLeaveBalances(db, year = new Date().getFullYear()) {
       return fallback;
     }
   };
-  const employees = db.prepare('SELECT id FROM employees').all();
+  // A representative has no leave (`services/representatives.js`), so this never opens any for him.
+  const staff = hasTable(db, 'users') && hasTable(db, 'roles')
+    ? "WHERE NOT EXISTS (SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id WHERE u.employee_id = e.id AND r.key = 'representative')"
+    : '';
+  const employees = db.prepare(`SELECT e.id FROM employees e ${staff}`).all();
   const types = db.prepare('SELECT * FROM leave_types WHERE is_active = 1').all();
   let added = 0;
   for (const employee of employees) {
@@ -849,7 +855,7 @@ function fixCompanyName(db) {
  *
  * The tables are new, `approval_requests` needs its request_type CHECK widened to
  * accept 'loan', payroll lines need a loan column, and accounts need a username
- * so a manager can sign in as "mr.taha" rather than an email address.
+ * so a manager can sign in as "lab.manager" rather than an email address.
  */
 function ensureLoanModule(db) {
   let changed = 0;
@@ -913,7 +919,12 @@ function ensureRolesAndPermissions(db) {
   if (!hasTable(db, 'roles') || !hasTable(db, 'permissions') || !hasTable(db, 'role_permissions')) return 0;
   let changed = 0;
   const insertRole = db.prepare('INSERT OR IGNORE INTO roles (key, name_ar, name_en, rank) VALUES (?, ?, ?, ?)');
-  for (const [key, ar, en, rank] of ROLES) changed += insertRole.run(key, ar, en, rank).changes;
+  const newRoles = new Set();
+  for (const [key, ar, en, rank] of ROLES) {
+    const added = Number(insertRole.run(key, ar, en, rank).changes);
+    if (added) newRoles.add(key);
+    changed += added;
+  }
   const insertPerm = db.prepare('INSERT OR IGNORE INTO permissions (key, name_ar, name_en) VALUES (?, ?, ?)');
   for (const [key, ar, en] of PERMISSIONS) changed += insertPerm.run(key, ar, en).changes;
 
@@ -925,13 +936,13 @@ function ensureRolesAndPermissions(db) {
   // The matrix is editable from the owner's screen, so a restart must not put
   // back a permission he took away. A permission nobody holds at all is a new
   // one: it gets its default grants. A permission somebody holds is left exactly
-  // as the owner set it.
+  // as the owner set it. A role that was not there before has nothing to keep.
   const held = new Set(db.prepare('SELECT DISTINCT permission_id FROM role_permissions').all().map((row) => row.permission_id));
   for (const [roleKey, list] of Object.entries(ROLE_PERMISSIONS)) {
     if (!roles[roleKey]) continue;
     for (const permission of list) {
       if (!perms[permission]) continue;
-      if (held.has(perms[permission])) continue;
+      if (held.has(perms[permission]) && !newRoles.has(roleKey)) continue;
       changed += link.run(roles[roleKey], perms[permission]).changes;
     }
   }
@@ -1452,36 +1463,36 @@ export function ensureDepartmentShifts(db) {
 /**
  * Every live database gets the fixed-date national holidays of the current year
  * and the next one, so the calendar is never empty and a public holiday never
- * lands in payroll as an absence. Religious holidays are left to the owner,
- * because their dates follow the moon and a guess would move money.
+ * lands in payroll as an absence. The rest of a year is filled from the calendar
+ * page, where a person looks at the dates first.
+ *
+ * A year is filled once. This runs at every start, and a day that was moved to the
+ * end of the week, or deleted, must not come back on its old date as a second paid day.
  */
 export function ensureHolidayCalendar(db, years) {
   if (!hasTable(db, 'holidays')) return 0;
-  const fixed = [
-    ['01-07', 'عيد الميلاد المجيد', 'Coptic Christmas'],
-    ['01-25', 'عيد الشرطة', 'Police Day'],
-    ['04-25', 'عيد تحرير سيناء', 'Sinai Liberation Day'],
-    ['05-01', 'عيد العمال', 'Labour Day'],
-    ['06-30', 'ثورة ٣٠ يونيو', 'June 30 Revolution'],
-    ['07-23', 'ثورة ٢٣ يوليو', 'July 23 Revolution'],
-    ['10-06', 'عيد القوات المسلحة', 'Armed Forces Day'],
-  ];
   const company = db.prepare('SELECT id FROM companies ORDER BY id LIMIT 1').get();
   if (!company) return 0;
   const exists = db.prepare('SELECT id FROM holidays WHERE holiday_date = ?');
+  // A database from before the mark: its own yearly rows say the year was filled.
+  const filledBefore = db.prepare('SELECT id FROM holidays WHERE is_recurring = 1 AND holiday_date LIKE ? LIMIT 1');
   const insert = db.prepare(
-    'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring) VALUES (?, ?, ?, ?, 1)',
+    'INSERT INTO holidays (company_id, name_ar, name_en, holiday_date, is_recurring, is_expected) VALUES (?, ?, ?, ?, 1, ?)',
   );
   const thisYear = new Date().getFullYear();
   const targetYears = years ?? [thisYear, thisYear + 1];
   let added = 0;
   for (const year of targetYears) {
-    for (const [suffix, nameAr, nameEn] of fixed) {
-      const date = `${year}-${suffix}`;
-      if (exists.get(date)) continue;
-      insert.run(company.id, nameAr, nameEn, date);
-      added += 1;
+    const mark = `holidays.filled.${year}`;
+    if (getMeta(db, mark)) continue;
+    if (!filledBefore.get(`${year}-%`)) {
+      for (const { date, nameAr, nameEn, expected } of nationalDays(year)) {
+        if (exists.get(date)) continue;
+        insert.run(company.id, nameAr, nameEn, date, expected ? 1 : 0);
+        added += 1;
+      }
     }
+    setMeta(db, mark, new Date().toISOString());
   }
   return added;
 }
@@ -1762,6 +1773,228 @@ export function applyUpdate20261229(db) {
   return changes;
 }
 
+/**
+ * The customer's structure of 30 December 2026: the owner and the administrative
+ * manager as roles of their own, how each department is managed, rules that change
+ * on a screen, and leave days with and without a deduction.
+ */
+export function applyUpdate20261230(db) {
+  const changes = {};
+  if (!hasTable(db, 'departments') || !hasTable(db, 'employees') || !hasTable(db, 'users')) return changes;
+
+  // Several managers for one department: PCR, where each stands in for the others.
+  db.exec(`CREATE TABLE IF NOT EXISTS department_managers (
+    id            INTEGER PRIMARY KEY,
+    department_id INTEGER NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    shift_id      INTEGER REFERENCES shifts(id) ON DELETE CASCADE,
+    employee_id   INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (department_id, shift_id, employee_id)
+  )`);
+  // A rule is never rewritten: a new row counts from its own day.
+  db.exec(`CREATE TABLE IF NOT EXISTS pay_rules (
+    id                 INTEGER PRIMARY KEY,
+    key                TEXT NOT NULL CHECK (key IN ('late','early','overtime','absence')),
+    value              REAL NOT NULL CHECK (value >= 0),
+    effective_from     TEXT NOT NULL,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  // One row for each day of an approved leave: payroll reads the days charged to pay.
+  db.exec(`CREATE TABLE IF NOT EXISTS leave_request_days (
+    id               INTEGER PRIMARY KEY,
+    leave_request_id INTEGER NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+    employee_id      INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    shift_id         INTEGER REFERENCES shifts(id),
+    work_date        TEXT NOT NULL,
+    charge           TEXT NOT NULL CHECK (charge IN ('free','balance','pay')),
+    UNIQUE (leave_request_id, shift_id, work_date)
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leave_days_person ON leave_request_days(employee_id, work_date)');
+
+  changes.isChemists = ensureColumn(db, 'departments', 'is_chemists', 'INTEGER NOT NULL DEFAULT 0');
+  changes.freeLeaveDays = ensureColumn(db, 'employees', 'free_leave_days', 'REAL');
+  // A step signed by the system manager for somebody who was away says so.
+  changes.stepStandIn = ensureColumn(db, 'approval_steps', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+
+  // A month finance has sent to the owner, and who signed in whose place.
+  changes.runSubmitted = ensureColumn(db, 'payroll_runs', 'submitted_at', 'TEXT');
+  changes.runStandIn = ensureColumn(db, 'payroll_runs', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+  changes.deductionStandIn = ensureColumn(db, 'deduction_requests', 'stand_in', 'INTEGER NOT NULL DEFAULT 0');
+  // The most a penalty may take, kept with the request: it is held to when it is decided.
+  changes.deductionMax = ensureColumn(db, 'deduction_requests', 'max_amount', 'REAL');
+
+  // Roles and permissions this version adds. Grants the owner changed stay as they are.
+  changes.newRoles = ensureRolesAndPermissions(db);
+
+  // Once, on an installation that already has people: who may do what, and which
+  // requests wait for whom, are what the customer signed. The screens decide after that.
+  const people = Number(db.prepare('SELECT COUNT(*) AS c FROM users').get().c);
+  if (people && hasTable(db, 'app_meta') && !getMeta(db, 'update.2026-12-30')) {
+    changes.signedStructure = applySignedStructure(db);
+    setMeta(db, 'update.2026-12-30', new Date().toISOString());
+  }
+  return changes;
+}
+
+/**
+ * The customer's notes of 30 December 2026, after trying the copy: the fellowship
+ * fund, a loan that waits for the one before it, postponing and part payments, a
+ * representative, a fixed weekly day off, bonuses from the owner, and photos that
+ * delete themselves.
+ */
+export function applyUpdate20270102(db) {
+  const changes = {};
+  if (!hasTable(db, 'employees') || !hasTable(db, 'users') || !hasTable(db, 'loans')) return changes;
+  changes.fellowshipApprovals = widenApprovalTypes(db);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS fellowship_requests (
+    id                  INTEGER PRIMARY KEY,
+    company_id          INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    employee_id         INTEGER NOT NULL REFERENCES employees(id),
+    approval_request_id INTEGER,
+    reason              TEXT NOT NULL CHECK (reason IN ('marriage','engagement','newborn','death')),
+    amount              REAL NOT NULL,
+    approved_amount     REAL,
+    note                TEXT,
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending','approved','rejected','cancelled')),
+    decision_note       TEXT,
+    requested_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at          TEXT,
+    paid_on             TEXT,
+    paid_by_user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_fellowship_employee ON fellowship_requests(employee_id, status)');
+
+  // A month of a loan that finance set apart from the plan: another amount, or nothing (postponed).
+  db.exec(`CREATE TABLE IF NOT EXISTS loan_month_changes (
+    id                 INTEGER PRIMARY KEY,
+    loan_id            INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    period             TEXT NOT NULL,
+    amount             REAL NOT NULL CHECK (amount >= 0),
+    reason             TEXT,
+    changed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (loan_id, period)
+  )`);
+  // Money the employee paid back by hand, outside his salary. A mistake is voided, never erased.
+  db.exec(`CREATE TABLE IF NOT EXISTS loan_payments (
+    id                  INTEGER PRIMARY KEY,
+    loan_id             INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    amount              REAL NOT NULL CHECK (amount > 0),
+    paid_on             TEXT NOT NULL,
+    note                TEXT,
+    recorded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    voided_at           TEXT,
+    voided_by_user_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    void_reason         TEXT
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_loan_payments_loan ON loan_payments(loan_id)');
+
+  // Days of the week he never works, as [5]. Null follows the shift and the company.
+  changes.weeklyOff = ensureColumn(db, 'employees', 'weekly_off_days', 'TEXT');
+  // Paid a share of his own work. `pay_basis` has a CHECK that cannot be widened on the
+  // live database, so the share is a mark beside it.
+  changes.payByPercent = ensureColumn(db, 'employees', 'pay_by_percent', 'INTEGER NOT NULL DEFAULT 0');
+  changes.workPercent = ensureColumn(db, 'employees', 'work_percent', 'REAL');
+  db.exec(`CREATE TABLE IF NOT EXISTS employee_month_work (
+    id                 INTEGER PRIMARY KEY,
+    employee_id        INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    period_year        INTEGER NOT NULL,
+    period_month       INTEGER NOT NULL CHECK (period_month BETWEEN 1 AND 12),
+    work_amount        REAL NOT NULL CHECK (work_amount >= 0),
+    note               TEXT,
+    entered_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (employee_id, period_year, period_month)
+  )`);
+  changes.lineWork = ensureColumn(db, 'payroll_lines', 'work_amount', 'REAL');
+  changes.linePercent = ensureColumn(db, 'payroll_lines', 'work_percent', 'REAL');
+  changes.lineBonus = ensureColumn(db, 'payroll_lines', 'bonus_amount', 'REAL');
+
+  // Made by finance itself: it counts at once and waits for nobody.
+  changes.directDeduction = ensureColumn(db, 'deduction_requests', 'direct', 'INTEGER NOT NULL DEFAULT 0');
+  // A date that follows the moon, until somebody confirms it.
+  changes.expectedHoliday = ensureColumn(db, 'holidays', 'is_expected', 'INTEGER NOT NULL DEFAULT 0');
+
+  // A small photo with a request. The bytes go after a while; the row stays and says so.
+  db.exec(`CREATE TABLE IF NOT EXISTS request_photos (
+    id                  INTEGER PRIMARY KEY,
+    request_kind        TEXT NOT NULL CHECK (request_kind IN ('leave','fellowship')),
+    request_id          INTEGER NOT NULL,
+    employee_id         INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    mime_type           TEXT NOT NULL,
+    byte_size           INTEGER NOT NULL,
+    content             BLOB,
+    uploaded_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    uploaded_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    deleted_at          TEXT
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_request_photos_request ON request_photos(request_kind, request_id)');
+
+  changes.representative = ensureRolesAndPermissions(db);
+  return changes;
+}
+
+/**
+ * `approval_requests.request_type` is a CHECK, and the live database keeps foreign keys
+ * on: dropping the table there would take every signature with it. So both tables are
+ * copied, the signatures first to go, and renaming the copies points one at the other.
+ */
+function widenApprovalTypes(db) {
+  const sqlOf = (name) => db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql || '';
+  if (!hasTable(db, 'approval_requests') || /'fellowship'/.test(sqlOf('approval_requests'))) return 0;
+  const copy = (name, change) => {
+    const sql = change(sqlOf(name)).replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?["']?\w+["']?/i, `CREATE TABLE ${name}_2027`);
+    const columns = tableColumns(db, name).join(', ');
+    db.exec(sql);
+    db.exec(`INSERT INTO ${name}_2027 (${columns}) SELECT ${columns} FROM ${name}`);
+  };
+  copy('approval_requests', (sql) => sql.replace(/CHECK\s*\(\s*request_type\s+IN\s*\([^)]*\)\s*\)/i, "CHECK (request_type IN ('leave','permission','attendance','loan','fellowship'))"));
+  copy('approval_steps', (sql) => sql.replace(/REFERENCES\s+["']?approval_requests["']?/i, 'REFERENCES approval_requests_2027'));
+  db.exec('DROP TABLE approval_steps');
+  db.exec('DROP TABLE approval_requests');
+  db.exec('ALTER TABLE approval_requests_2027 RENAME TO approval_requests');
+  db.exec('ALTER TABLE approval_steps_2027 RENAME TO approval_steps');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, request_type)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created ON approval_requests(status, created_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_steps_request ON approval_steps(approval_request_id)');
+  return 1;
+}
+
+function applySignedStructure(db) {
+  const roleId = Object.fromEntries(db.prepare('SELECT id, key FROM roles').all().map((row) => [row.key, row.id]));
+  const permissionId = Object.fromEntries(db.prepare('SELECT id, key FROM permissions').all().map((row) => [row.key, row.id]));
+  const rename = db.prepare('UPDATE permissions SET name_ar = ?, name_en = ? WHERE key = ?');
+  for (const [key, ar, en] of PERMISSIONS) rename.run(ar, en, key);
+  const grant = db.prepare('INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)');
+  db.prepare('DELETE FROM role_permissions').run();
+  for (const [role, keys] of Object.entries(ROLE_PERMISSIONS)) for (const key of keys) grant.run(roleId[role], permissionId[key]);
+  // The role brings its pages again; ticks for one account are set from the accounts page.
+  if (hasTable(db, 'user_pages')) db.prepare('DELETE FROM user_pages').run();
+
+  for (const { id } of db.prepare('SELECT id FROM companies').all()) {
+    for (const [type, roles] of Object.entries(DEFAULT_CHAINS)) {
+      const row = db.prepare('SELECT id FROM approval_policies WHERE company_id = ? AND request_type = ?').get(id, type);
+      if (row) {
+        db.prepare("UPDATE approval_policies SET levels_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?").run(chainJson(roles), row.id);
+      } else {
+        db.prepare('INSERT INTO approval_policies (company_id, request_type, levels_json) VALUES (?, ?, ?)').run(id, type, chainJson(roles));
+      }
+    }
+  }
+  db.prepare("UPDATE settings SET value_json = ? WHERE key = 'attendance.approval_flags'").run(JSON.stringify(DEFAULT_APPROVAL_FLAGS));
+
+  // How each department of a lab is managed. A department the list does not know
+  // keeps what it has.
+  const set = db.prepare('UPDATE departments SET manager_scope = ?, is_chemists = ? WHERE lower(name_en) = ?');
+  for (const [name, scope, chemists] of LAB_DEPARTMENTS) set.run(scope, chemists, name);
+  return 1;
+}
+
 export function applyMigrations(db) {
   const summary = { version: SCHEMA_VERSION, changes: {} };
 
@@ -1820,7 +2053,6 @@ export function applyMigrations(db) {
   summary.changes.deductionKind = ensureColumn(db, 'deduction_requests', 'kind', "TEXT NOT NULL DEFAULT 'fixed'");
   summary.changes.deductionShift = ensureColumn(db, 'deduction_requests', 'shift_id', 'INTEGER REFERENCES shifts(id)');
   summary.changes.demoScenario = ensureDemoScenario(db);
-  summary.changes.holidayCalendar = ensureHolidayCalendar(db);
   summary.changes.bankAndPenalties = ensureBankAndPenalties(db);
   summary.changes.announcementPages = ensureAnnouncementsPage(db);
   summary.changes.hourlyBasis = ensureHourlyBasis(db);
@@ -1859,6 +2091,11 @@ export function applyMigrations(db) {
   summary.changes.userPages = ensureUserPages(db);
   summary.changes.documentContent = ensureDocumentContent(db);
   summary.changes.payrollReadIndexes = ensurePayrollReadIndexes(db);
+
+  Object.assign(summary.changes, applyUpdate20261230(db));
+  Object.assign(summary.changes, applyUpdate20270102(db));
+  // After the update, which adds the mark of an expected date.
+  summary.changes.holidayCalendar = ensureHolidayCalendar(db);
 
   const current = Number(getMeta(db, 'schema_version') || 1);
   if (current < SCHEMA_VERSION) {

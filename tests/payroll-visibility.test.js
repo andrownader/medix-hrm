@@ -1,9 +1,9 @@
 /**
  * Who can touch payroll.
  *
- * The owner's rule: payroll is Androw, رامي and طه. HR runs attendance, not
- * money, so an HR account must be refused — clearly, on every payroll surface —
- * while the employee card keeps the pay fields HR needs to do its own job.
+ * Payroll is for the owner, the system manager and the finance manager. HR runs
+ * people, not money, so an HR account must be refused — clearly, on every payroll
+ * surface. Each step is a permission the owner can give or take back.
  *
  * Run with: node tests/payroll-visibility.test.js
  */
@@ -144,16 +144,14 @@ async function main() {
     const hrNav = await hr.get('/api/auth/me');
     check('and payroll is not in HR\'s permissions', !(hrNav.body.user.permissions || []).includes('payroll.view'), hrNav.body.user.permissions);
 
-    // HR still does its own job: the employee card keeps the pay fields it needs
-    // to onboard someone and price their shifts.
+    // HR still does its own job on the employee card, with no money on it.
     const employeeId = hrRow.employeeId;
     const card = await hr.get(`/api/employees/${employeeId}`);
     check('HR still reads the employee card', card.status === 200, card.body);
-    check('including the pay fields the card needs', card.body.employee?.shiftRates !== undefined, Object.keys(card.body.employee || {}));
+    check('with no pay on it at all', !Object.keys(card.body.employee || {}).some((key) => /rate|salary|bank|payBasis|payMethod/i.test(key)), Object.keys(card.body.employee || {}));
 
-    // The finance manager sees payroll, but does not prepare or approve a run.
-    // طه's seat: the finance manager. The seed has none, so create one on an
-    // employee who has no account yet.
+    // The finance manager prepares a run and does not approve it. The seed has none,
+    // so create one on an employee who has no account yet.
     let financeRow = users.body.items.find((user) => user.role === 'finance_manager');
     if (!financeRow) {
       const withAccount = new Set(users.body.items.map((user) => Number(user.employeeId)).filter(Boolean));
@@ -181,42 +179,32 @@ async function main() {
       check('the finance manager signs in', financeLogin.status === 200, financeLogin.body);
       check('the finance manager lists the runs', (await finance.get('/api/payroll/runs')).status === 200);
       check('and opens one', (await finance.get(`/api/payroll/runs/${runId}`)).status === 200);
-      check('but does not prepare a run', (await finance.post('/api/payroll/runs', { year: 2026, month: 10 })).status === 403);
-      check('and does not approve one', (await finance.post(`/api/payroll/runs/${runId}/approve`, {})).status === 403);
+      check('and prepares a run', (await finance.post('/api/payroll/runs', { year: 2026, month: 10 })).status === 200);
+      check('but does not approve one', (await finance.post(`/api/payroll/runs/${runId}/approve`, {})).status === 403);
     }
 
-    // Approving a run is its own permission, not a role name: the owner grants
-    // it to the finance manager from the access screen and it starts working,
-    // and taking it back stops it again.
+    // Preparing a run is its own permission, not a role name: taking it back on the
+    // access screen stops it, and giving it again starts it.
     if (financeRow) {
       const access = await owner.get('/api/access/matrix');
       const financeRole = (access.body?.roles || []).find((row) => row.key === 'finance_manager');
       const base = financeRole?.permissions || [];
-      check('the finance manager role does not hold payroll.manage yet', !base.includes('payroll.manage'), base);
-      const granted = await owner.put('/api/access/roles/finance_manager', {
-        permissions: [...base, 'payroll.manage'],
-      });
-      check('the owner can grant payroll.manage from the access screen', granted.status === 200, granted.body);
-      const finance2 = new Client();
-      await finance2.post('/api/auth/login', {
-        email: financeRow.email || 'fin.manager@smarthrm.local',
-        username: financeRow.username || 'fin.manager',
-        password: 'FinUser@12345',
-      });
-      const nowAllowed = await finance2.post('/api/payroll/runs', { year: 2026, month: 10 });
-      check('with the permission the finance manager prepares a run', nowAllowed.status === 200, nowAllowed.body);
+      check('the finance manager role holds payroll.manage', base.includes('payroll.manage'), base);
+      const signIn = async () => {
+        const client = new Client();
+        await client.post('/api/auth/login', {
+          email: financeRow.email || 'fin.manager@smarthrm.local',
+          username: financeRow.username || 'fin.manager',
+          password: 'FinUser@12345',
+        });
+        return client;
+      };
+      const taken = await owner.put('/api/access/roles/finance_manager', { permissions: base.filter((key) => key !== 'payroll.manage') });
+      check('it can be taken back from the access screen', taken.status === 200, taken.body);
+      check('and then he prepares nothing', (await (await signIn()).post('/api/payroll/runs', { year: 2026, month: 9 })).status === 403);
       const restored = await owner.put('/api/access/roles/finance_manager', { permissions: base });
-      check('the grant can be taken back', restored.status === 200, restored.body);
-      const finance3 = new Client();
-      await finance3.post('/api/auth/login', {
-        email: financeRow.email || 'fin.manager@smarthrm.local',
-        username: financeRow.username || 'fin.manager',
-        password: 'FinUser@12345',
-      });
-      check(
-        'and taking it back stops it again',
-        (await finance3.post('/api/payroll/runs', { year: 2026, month: 9 })).status === 403,
-      );
+      check('it can be given again', restored.status === 200, restored.body);
+      check('and it works again', (await (await signIn()).post('/api/payroll/runs', { year: 2026, month: 9 })).status === 200);
     }
 
     // The owner keeps everything.

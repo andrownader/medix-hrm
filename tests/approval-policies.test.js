@@ -161,7 +161,12 @@ async function main() {
     const leave = types.find((type) => type.key === 'leave');
     check('each chain ends with the owner step', leave.levels[leave.levels.length - 1].role === 'owner', leave.levels);
     check('the seats are named in Arabic', (read.body.roles || []).every((role) => Boolean(role.nameAr) && Boolean(role.nameEn)));
-    check('the saved chain is the one the install ships', leave.isCustom === true && leave.levels.map((lvl) => lvl.role).join('>') === 'substitute>shift_manager>owner', leave.levels);
+    const roles = (type) => type.levels.map((lvl) => lvl.role).join('>');
+    check('the chain is the one the customer signed', leave.isCustom === false && roles(leave) === 'substitute>department_manager>owner', leave.levels);
+    check('and every seat of it is marked fixed', leave.levels.every((lvl) => lvl.fixed === true), leave.levels);
+    check('a permit and an attendance day are the manager alone', ['permission', 'attendance'].every((key) => roles(types.find((type) => type.key === key)) === 'department_manager'));
+    check("the managers' own chains are shown beside them", read.body.managers.map((row) => `${row.who}:${row.leave.map((step) => step.role).join('>')}`).join(' ') ===
+      'manager:admin_manager>owner team_manager:substitute>admin_manager>owner admin_manager:owner owner:super_admin', read.body.managers);
 
     // Nobody but the owner writes it.
     const users = await owner.get('/api/users');
@@ -183,22 +188,20 @@ async function main() {
 
     // The owner step is not removable and not movable.
     const noOwner = await owner.put('/api/approval-policies/leave', { levels: [{ role: 'substitute' }] });
-    check('a chain saved without the owner gets the owner step back', noOwner.status === 200 && noOwner.body.levels[noOwner.body.levels.length - 1].role === 'owner', noOwner.body);
-    check('and it says so plainly', noOwner.body.ownerStepEnforced === true, noOwner.body);
+    check('a chain saved without the manager and the owner keeps both', noOwner.status === 200 && roles(noOwner.body) === 'substitute>department_manager>owner', noOwner.body);
     const movedOwner = await owner.put('/api/approval-policies/leave', {
       levels: [{ role: 'substitute' }, { role: 'owner' }, { role: 'hr_manager' }],
     });
     check('a chain that moves the owner out of last place is refused', movedOwner.status === 400, movedOwner.body);
     const empty = await owner.put('/api/approval-policies/leave', { levels: [] });
-    check('an empty chain still ends with the owner', empty.status === 200 && empty.body.levels.length === 1 && empty.body.levels[0].role === 'owner', empty.body);
+    check('an empty chain is still the signed one', empty.status === 200 && roles(empty.body) === 'substitute>department_manager>owner', empty.body);
     const unknownSeat = await owner.put('/api/approval-policies/leave', { levels: [{ role: 'the_king' }, { role: 'owner' }] });
     check('an unknown seat is refused', unknownSeat.status === 400, unknownSeat.body);
 
-    // Put a multi-step chain back before the request that must survive a change.
-    const restored = await owner.put('/api/approval-policies/leave', {
+    const oldName = await owner.put('/api/approval-policies/leave', {
       levels: [{ role: 'substitute' }, { role: 'shift_manager' }, { role: 'owner' }],
     });
-    check('the install chain can be restored', restored.status === 200 && restored.body.levels.length === 3, restored.body);
+    check("the manager's old name is the same seat", oldName.status === 200 && roles(oldName.body) === 'substitute>department_manager>owner', oldName.body);
 
     // A real leave request, before the chain changes.
     const me = await owner.get('/api/auth/me');
@@ -233,9 +236,10 @@ async function main() {
     check('the request was born with more than one step', beforeSteps.length >= 2, beforeSteps);
     check('and its last step is the owner', beforeSteps[beforeSteps.length - 1]?.role === 'owner', beforeSteps);
 
-    // Change the chain: the owner only, no substitute, no manager.
-    const changed = await owner.put('/api/approval-policies/leave', { levels: [{ role: 'owner' }] });
-    check('the owner saves a one-step chain', changed.status === 200 && changed.body.levels.length === 1, changed.body);
+    // Change the chain: HR signs too, between the manager and the owner.
+    const changed = await owner.put('/api/approval-policies/leave', { levels: [{ role: 'hr_manager' }, { role: 'owner' }] });
+    check('a signature is added between the manager and the owner', changed.status === 200 && roles(changed.body) === 'substitute>department_manager>hr_manager>owner', changed.body);
+    check('it is the only one that is not fixed', changed.body.levels.filter((lvl) => !lvl.fixed).map((lvl) => lvl.role).join() === 'hr_manager', changed.body.levels);
 
     const sameApproval = await owner.get(`/api/approvals/${firstLeave.body.approvalRequestId}`);
     const afterSteps = (sameApproval.body.approval?.steps || sameApproval.body.steps || []).map((step) => ({
@@ -246,7 +250,7 @@ async function main() {
     check('the in-flight approval keeps every step it was born with',
       JSON.stringify(afterSteps) === JSON.stringify(beforeSteps), { beforeSteps, afterSteps });
 
-    // A new request follows the new chain: owner only.
+    // A new request follows the new chain.
     const secondLeave = await employee.post('/api/leaves', {
       leave_type_id: typeId.regular,
       start_date: leaveRange(holidays, 2, 12).start,
@@ -260,19 +264,11 @@ async function main() {
       role: step.approverRole ?? step.approver_role ?? step.role,
       approver: step.approver_employee_id ?? step.approverEmployeeId ?? null,
     }));
-    check('the new request follows the new chain', newSteps.length === 1 && newSteps[0].role === 'owner', newSteps);
-    const pinnedOwner = await owner.get('/api/auth/me');
-    check('and the owner step is the pinned owner', Number(newSteps[0].approver) === Number(pinnedOwner.body.user.employeeId), {
-      step: newSteps[0].approver,
-      owner: pinnedOwner.body.user.employeeId,
-    });
-
-    // A shift-manager seat still expands per shift when it is put back.
-    const withManager = await owner.put('/api/approval-policies/leave', {
-      levels: [{ role: 'shift_manager' }, { role: 'owner' }],
-    });
-    check('the manager seat can be put back', withManager.status === 200 && withManager.body.levels[0].role === 'shift_manager', withManager.body);
-    check('and the chain still ends with the owner', withManager.body.levels[withManager.body.levels.length - 1].role === 'owner');
+    check('the new request follows the new chain', newSteps.map((step) => step.role).join('>') === 'substitute>department_manager>hr_manager>owner', newSteps);
+    const backAgain = await owner.put('/api/approval-policies/leave', { levels: [{ role: 'owner' }] });
+    check('and the added signature can be taken away again', backAgain.body.isCustom === false && roles(backAgain.body) === 'substitute>department_manager>owner', backAgain.body);
+    const permitOwner = await owner.put('/api/approval-policies/permission', { levels: [{ role: 'department_manager' }, { role: 'owner' }] });
+    check('a permit may be given a second signature', permitOwner.status === 200 && roles(permitOwner.body) === 'department_manager>owner', permitOwner.body);
   } finally {
     server.kill();
     await new Promise((resolve) => server.once('exit', resolve));

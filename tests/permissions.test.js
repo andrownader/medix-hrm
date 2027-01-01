@@ -216,7 +216,7 @@ async function main() {
     const latenessBefore = Number(lineBefore?.breakdown?.latenessDeduction || 0);
     const absentBefore = Number(lineBefore?.absentShifts || 0);
 
-    // Approve the permission HR raised: the chain is the unit manager, then HR.
+    // Approve the permission HR raised: one signature, the unit manager's.
     const managerInbox = await manager.get('/api/approvals/inbox');
     const managerStep = (managerInbox.body.items || []).find((item) => item.id === onBehalf.body.approvalRequestId);
     check('the manager sees the permission waiting', Boolean(managerStep), managerInbox.body.count);
@@ -225,27 +225,18 @@ async function main() {
         decision: 'approve',
         comment: 'ماشي',
       });
-      check('the manager approves the first step', decision.status === 200, decision.body);
+      check('the manager approves it and the permission settles', decision.status === 200 && decision.body.status === 'approved', decision.body);
     }
     const hrInbox = await hr.get('/api/approvals/inbox');
-    const hrStep = (hrInbox.body.items || []).find((item) => item.id === onBehalf.body.approvalRequestId);
-    if (hrStep) {
-      const decision = await hr.post(`/api/approvals/${onBehalf.body.approvalRequestId}/decide`, {
-        decision: 'approve',
-        comment: 'تم',
-      });
-      check('HR approves the second step and the permission settles', decision.status === 200 && decision.body.status === 'approved', decision.body);
-    } else {
-      check('HR holds the second step', false, hrInbox.body.count);
-    }
+    check('HR is not asked to sign it', !(hrInbox.body.items || []).some((item) => item.id === onBehalf.body.approvalRequestId), hrInbox.body.count);
 
     const after = await owner.get(`/api/payroll/runs/${runId}`);
     const lineAfter = (after.body.lines || []).find((line) => line.employeeCode === employeeCode);
     check('the prepared month was rebuilt, not left stale', after.body.run?.status === 'draft', after.body.run?.status);
     // The cover is the permission's own minutes, priced like any other lateness
-    // minute: hourly rate x 2. The rest of the month stays deducted.
+    // minute: hourly rate x 3. The rest of the month stays deducted.
     const hourly = Number(lineBefore?.breakdown?.hourlyRate || 0);
-    const expectedCut = Math.round(((Number(lateDay.lateMinutes) / 60) * hourly * 2) * 100) / 100;
+    const expectedCut = Math.round(((Number(lateDay.lateMinutes) / 60) * hourly * 3) * 100) / 100;
     const latenessAfter = Number(lineAfter?.breakdown?.latenessDeduction || 0);
     check(
       'the deduction for that day came off the payslip line',

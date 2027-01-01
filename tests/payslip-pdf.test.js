@@ -4,8 +4,8 @@
  * What this proves, end to end against a running server:
  *   * the whole month prints as one file, an employee per page;
  *   * one employee's sheet prints on its own;
- *   * the owner's rule holds on the server: the employee whose sheet it is, and
- *     the three accounts he named, and nobody else — HR is refused on both;
+ *   * the rule holds on the server: the employee whose sheet it is, and whoever may
+ *     print payroll, and nobody else — HR is refused on both;
  *   * a draft run is refused until it is approved;
  *   * every print is written to the audit log.
  *
@@ -170,20 +170,19 @@ async function main() {
     const free = employees.filter((row) => !taken.has(Number(row.id)));
     check('there are employees without accounts to seat the test people', free.length >= 2, free.length);
 
-    // The three accounts the owner named, by the names he used.
     const printer = await owner.post('/api/users', {
-      username: 'mr.taha',
-      password: 'Taha@12345',
+      username: 'fin.printer',
+      password: 'Printer@12345',
       role: 'finance_manager',
       employee_id: free[0].id,
-      first_name_ar: 'طه',
+      first_name_ar: 'مالية',
       last_name_ar: 'اختبار',
     });
-    check('the named account is created', printer.status === 200, printer.body);
+    check('a finance manager account is created', printer.status === 200, printer.body);
     const printerClient = new Client();
     check(
       'and signs in',
-      (await printerClient.post('/api/auth/login', { email: 'mr.taha', password: 'Taha@12345' })).status === 200,
+      (await printerClient.post('/api/auth/login', { email: 'fin.printer', password: 'Printer@12345' })).status === 200,
     );
 
     const hrUser = await owner.post('/api/users', {
@@ -212,7 +211,7 @@ async function main() {
     /* --------------------------- the whole month --------------------------- */
 
     const month = await printerClient.file(`/api/payslips/run/${runId}/pdf`);
-    check('the named account gets the month file', month.status === 200, month.status);
+    check('the finance manager gets the month file', month.status === 200, month.status);
     check('it is a PDF', month.buffer.subarray(0, 5).toString('latin1') === '%PDF-', month.buffer.subarray(0, 8).toString('latin1'));
     check('it is a real file, not a stub', month.buffer.length > 20000, month.buffer.length);
     check('the name says which month', /payslips-2026-12\.pdf/.test(month.headers.get('content-disposition') || ''), month.headers.get('content-disposition'));
@@ -228,7 +227,7 @@ async function main() {
     /* -------------------------- one employee's sheet ------------------------ */
 
     const single = await printerClient.file(`/api/payslips/${otherLine.id}/pdf`);
-    check('the named account gets one employee sheet', single.status === 200, single.status);
+    check('the finance manager gets one employee sheet', single.status === 200, single.status);
     check('one page, not the month', pageCount(single.buffer) === 1, pageCount(single.buffer));
     check(
       'the name carries the employee code and month',
@@ -295,10 +294,11 @@ async function main() {
       const earnings =
         Number(payslip.grossAmount || 0) +
         Number(payslip.incentiveAmount || 0) +
+        Number(payslip.bonusAmount || 0) +
         (payslip.payBasis === 'hourly' ? 0 : Number(payslip.overtimeAmount || 0));
       const deductions = (payslip.deductions || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       const expected = Math.round((earnings - deductions) * 100) / 100;
-      const printed = Math.round((Number(payslip.netAmount || 0) + Number(payslip.writtenOffAmount || 0)) * 100) / 100;
+      const printed = Math.round((Number(payslip.netAmount || 0) - Number(payslip.writtenOffAmount || 0)) * 100) / 100;
       return { code: payslip.employeeCode, earnings, deductions, expected, printed, ok: Math.abs(expected - printed) < 0.02 };
     });
     db.close();

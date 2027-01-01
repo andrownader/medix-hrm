@@ -2,6 +2,9 @@ import { api } from '../api.js';
 import i18n from '../i18n.js';
 import { h, card, pageHead, avatar, statusBadge, table, emptyState, field, input, toast } from '../ui.js';
 
+import { freeDaysText } from './free-leave.js';
+import { weeklyOffText } from './weekly-off.js';
+
 const t = (key, fallback) => i18n.t(key, fallback);
 
 export async function renderProfile(ctx) {
@@ -15,6 +18,7 @@ export async function renderProfile(ctx) {
   }
   const data = await api.employee(ctx.user.employeeId);
   const employee = data.employee;
+  const outside = employee.isRepresentative;
 
   const currentPassword = input({ type: 'password' });
   const newPassword = input({ type: 'password' });
@@ -77,16 +81,18 @@ export async function renderProfile(ctx) {
             [t('emp.code', 'كود الموظف'), employee.code || '—'],
             [t('common.phone'), employee.phone || '—'],
             [t('emp.hireDate'), i18n.fmtDate(employee.hireDate)],
-            [t('common.shift'), i18n.pick(employee, 'shift') || '—'],
-            [t('emp.manager'), employee.managerAr || employee.managerEn || '—'],
+            !outside && [t('common.shift'), employee.shifts.map((shift) => i18n.pick(shift, 'name')).join(' · ') || i18n.pick(employee, 'shift') || '—'],
+            [t('emp.manager'), i18n.pick(employee, 'manager') || '—'],
+            !outside && [t('weeklyOff.title'), weeklyOffText(employee.weeklyOffDays)],
+            !outside && [t('freeLeave.title'), freeDaysText(employee.freeLeave.days, employee.freeLeave.period)],
             [t('common.department'), i18n.pick(employee, 'department')],
             [t('common.branch'), i18n.pick(employee, 'branch')],
-          ].flatMap(([key, value]) => [h('span', { class: 'k' }, key), h('span', { class: 'v' }, value)]),
+          ].filter(Boolean).flatMap(([key, value]) => [h('span', { class: 'k' }, key), h('span', { class: 'v' }, value)]),
         ),
       }),
       passwordCard,
     ),
-    h(
+    outside ? null : h(
       'div',
       { style: { marginBlockStart: '16px' } },
       card({

@@ -28,7 +28,8 @@ export function setSetupRequiredHandler(fn) {
 const QUIET = ['/api/auth/preferences', '/api/auth/logout', '/api/notifications?limit=1'];
 
 async function request(method, path, body, settings = {}) {
-  const write = method !== 'GET';
+  // `asks`: sent like a change because it carries a form, and changes nothing.
+  const write = method !== 'GET' && !settings.asks;
   const done = QUIET.includes(path) ? () => {} : trackRequest({ write });
   let ok = false;
   try {
@@ -129,10 +130,9 @@ export const api = {
 
   setupStatus: () => request('GET', '/api/setup/status'),
   setup: (payload) => request('POST', '/api/setup', payload),
-  login: (email, password) =>
-    request('POST', '/api/auth/login', { email, password }, { keepOnUnauthorized: true }),
-  loginWithCode: (employeeCode, pin) =>
-    request('POST', '/api/auth/login', { employee_code: employeeCode, pin }, { keepOnUnauthorized: true }),
+  // A code or a username, with a PIN or a password: the server tells them apart.
+  login: (name, secret) =>
+    request('POST', '/api/auth/login', { employee_code: name, pin: secret }, { keepOnUnauthorized: true }),
   changePassword: (currentPassword, newPassword) =>
     request('POST', '/api/auth/change-password', { currentPassword, newPassword }),
   changePin: (currentPin, newPin) =>
@@ -175,6 +175,8 @@ export const api = {
   requestLoan: (payload) => request('POST', '/api/loans', payload),
   adjustLoan: (id, payload) => request('POST', `/api/loans/${id}/adjust`, payload),
   cancelLoan: (id) => request('POST', `/api/loans/${id}/cancel`, {}),
+  /** Any file the server makes, such as a receipt: refused with its reason instead of a page of JSON. */
+  file: (path) => download(path),
 
   users: () => request('GET', '/api/users'),
   audit: (limit = 100) => request('GET', `/api/audit?limit=${limit}`),
@@ -187,7 +189,6 @@ export const api = {
   inbox: () => request('GET', '/api/approvals/inbox'),
   approval: (id) => request('GET', `/api/approvals/${id}`),
   decide: (id, payload) => request('POST', `/api/approvals/${id}/decide`, payload),
-  moveApprovalStep: (id, payload = {}) => request('POST', `/api/approvals/${id}/skip-step`, payload),
 
   employees: (params) => request('GET', `/api/employees?${new URLSearchParams(params)}`),
   employee: (id) => request('GET', `/api/employees/${id}`),
@@ -285,7 +286,8 @@ export const api = {
   createHoliday: (payload) => request('POST', '/api/holidays', payload),
   updateHoliday: (id, payload) => request('PATCH', `/api/holidays/${id}`, payload),
   deleteHoliday: (id) => request('DELETE', `/api/holidays/${id}`),
-  seedHolidayYear: (year) => request('POST', '/api/holidays/seed-year', { year }),
+  /** Whom a change of a holiday would touch. Nothing is saved. */
+  previewHoliday: (payload) => request('POST', '/api/holidays/preview', payload, { asks: true }),
 
   // Manager deductions: raised by a manager, decided by the owner, taken in payroll.
   deductions: (year, month) => request('GET', `/api/deductions?year=${year}&month=${month}`),

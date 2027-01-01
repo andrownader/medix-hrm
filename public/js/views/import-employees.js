@@ -9,7 +9,8 @@ const t = (key, fallback) => i18n.t(key, fallback);
  * row by row, then commit the records. Logins are a separate, explicit second
  * step so a data load never creates 130 accounts by accident.
  */
-export async function renderImportEmployees() {
+export async function renderImportEmployees(ctx) {
+  const writesPay = (ctx.user?.permissions || []).includes('employees.pay_manage');
   const container = h('div', {});
   let preview = null;
   let decisions = {};
@@ -88,6 +89,7 @@ export async function renderImportEmployees() {
         ' · ',
         codesLink,
       ),
+      h('div', { class: 'people-note', style: { marginBlockEnd: '14px' } }, icon('wallet', { size: 18 }), h('span', {}, t(writesPay ? 'impPay.optional' : 'impPay.none'))),
       h('div', { class: 'toolbar' }, fileInput, pickBtn, fileName, previewBtn),
       results,
     ),
@@ -276,6 +278,7 @@ export async function renderImportEmployees() {
           { class: 'hint' },
           `${t('imp.created', 'اتضاف')}: ${created.length} · ${t('imp.skipped', 'اتخطى')}: ${skipped.length} · ${t('imp.failed', 'فشل')}: ${failed.length}`,
         ),
+        created.some((row) => !row.updated) ? h('div', { class: 'people-note', style: { marginBlockStart: '12px' } }, icon('check', { size: 18 }), h('span', {}, t('impPay.told'))) : null,
         failed.length
           ? h('ul', { class: 'hint' }, ...failed.map((row) => h('li', {}, `${row.code}: ${(row.errors || []).join(' · ')}`)))
           : null,

@@ -15,11 +15,15 @@ const t = (key, fallback) => i18n.t(key, fallback);
 
 const GROUPS = [
   { key: 'employees', nameAr: 'الموظفون', nameEn: 'Employees' },
+  { key: 'positions', nameAr: 'المناصب', nameEn: 'Positions' },
   { key: 'attendance', nameAr: 'الحضور', nameEn: 'Attendance' },
   { key: 'leaves', nameAr: 'الإجازات', nameEn: 'Leaves' },
+  { key: 'leave_days', nameAr: 'أيام الإجازة من غير خصم', nameEn: 'Leave days without a deduction' },
   { key: 'permissions', nameAr: 'الأذونات', nameEn: 'Permissions' },
   { key: 'reports', nameAr: 'التقارير', nameEn: 'Reports' },
   { key: 'payroll', nameAr: 'الرواتب', nameEn: 'Payroll' },
+  { key: 'rules', nameAr: 'أرقام الخصم والإضافي', nameEn: 'Deduction and overtime numbers' },
+  { key: 'deductions', nameAr: 'الخصومات', nameEn: 'Deductions' },
   { key: 'loans', nameAr: 'السلف', nameEn: 'Loans' },
   { key: 'settings', nameAr: 'الإعدادات', nameEn: 'Settings' },
   { key: 'users', nameAr: 'المستخدمون', nameEn: 'Users' },
@@ -48,7 +52,6 @@ export async function renderPermissions() {
   const permissions = data.permissions || [];
   // A working copy: the screen edits this, the server is told on save.
   const state = new Map(roles.map((role) => [role.key, new Set(role.permissions)]));
-  const ownerRole = roles.find((role) => role.key === 'super_admin');
   const body = h('div', {});
 
   function draw() {
@@ -105,7 +108,7 @@ export async function renderPermissions() {
           'div',
           { class: 'card-body' },
           h('div', { class: 'hint', style: { marginBlockEnd: '12px' } },
-            t('perm.hint', 'الشيخ هنا هو اللي بيقرر مين يشوف إيه. صاحب العمل دايمًا معاه كل حاجة.')),
+            t('rolePages.hint')),
           h('div', { class: 'table-wrap' }, tableEl),
         ),
       ),
@@ -144,13 +147,7 @@ export async function renderPermissions() {
                 ),
               ),
           ),
-          ownerRole
-            ? h(
-                'div',
-                { class: 'hint', style: { marginBlockStart: '10px' } },
-                t('perm.ownerLocked', 'صلاحيات صاحب العمل ثابتة ومش بتتغير من هنا.'),
-              )
-            : null,
+          h('div', { class: 'hint', style: { marginBlockStart: '10px' } }, t('rolePages.locked')),
         ),
       ),
     );
@@ -161,7 +158,7 @@ export async function renderPermissions() {
     'div',
     {},
     pageHead({
-      title: t('nav.permissions', 'الصلاحيات'),
+      title: t('nav.rolePermissions'),
       sub: t('perm.sub', 'مين يقدر يعمل إيه في النظام، لكل دور على حدة'),
     }),
     body,
@@ -170,162 +167,104 @@ export async function renderPermissions() {
 
 /* --------------------------- approval chains ---------------------------- */
 
+/**
+ * Who approves what. The chains of the managers are fixed; an employee's chain keeps
+ * its signed seats and may be given more signatures between the manager and the end.
+ * The server holds the same rule, so the screen cannot save what would not run.
+ */
 export async function renderApprovalChains() {
   const data = await api.get('/api/approval-policies');
-  const roles = data.roles || [];
-  const state = new Map(
-    (data.requestTypes || []).map((type) => [type.key, type.levels.map((level) => level.role)]),
-  );
-  const body = h('div', {});
-  // A chain the install shipped may not end with the owner's step yet. The
-  // screen says so, and the first save from here adds it.
-  const endsWithOwner = new Map((data.requestTypes || []).map((type) => [type.key, type.endsWithOwner]));
+  const seat = (step) => i18n.pick(step, 'name');
+  const box = h('div', { class: 'grid cols-2' });
 
-  const roleOptions = () =>
-    roles.map((role) => ({ value: role.key, label: roleLabel(role) }));
-
-  function draw() {
-    const types = data.requestTypes || [];
-    clear(body).append(
-      h(
-        'div',
-        { class: 'grid', style: { gap: '14px' } },
-        ...types.map((type) => {
-          const chain = state.get(type.key);
-          const preOwner = chain.filter((role) => role !== 'owner');
-          const rows = preOwner.map((role, index) =>
-            h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBlockEnd: '8px' } },
-              h('span', { class: 'bar-label', style: { width: '18px' } }, `${index + 1}.`),
-              h('div', { style: { flex: '0 1 320px', minWidth: '180px' } }, select({
-                value: role,
-                options: roleOptions().filter((option) => option.value !== 'owner'),
-                onChange: (value) => {
-                  const next = state.get(type.key).filter((r) => r !== 'owner');
-                  next[index] = value;
-                  state.set(type.key, [...next, 'owner']);
-                  draw();
-                },
-              })),
-              h(
-                'button',
-                {
-                  class: 'btn ghost sm',
-                  title: t('common.delete', 'حذف'),
-                  onclick: () => {
-                    const next = state.get(type.key).filter((r) => r !== 'owner');
-                    next.splice(index, 1);
-                    state.set(type.key, [...next, 'owner']);
-                    draw();
-                  },
-                },
-                '✕',
-              ),
-              h(
-                'button',
-                {
-                  class: 'btn ghost sm',
-                  title: t('perm.moveUp', 'اطلع لفوق'),
-                  disabled: index === 0,
-                  onclick: () => {
-                    const next = state.get(type.key).filter((r) => r !== 'owner');
-                    [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                    state.set(type.key, [...next, 'owner']);
-                    draw();
-                  },
-                },
-                '↑',
-              ),
-            ),
-          );
-
-          return card({
-            title: i18n.lang === 'ar' ? type.nameAr : type.nameEn,
-            sub: type.isCustom
-              ? t('perm.custom', 'سلسلة مخصصة')
-              : t('perm.default', 'السلسلة الافتراضية'),
-            actions: h(
-              'button',
-              {
-                class: 'btn ghost sm',
-                onclick: () => {
-                  const next = state.get(type.key).filter((r) => r !== 'owner');
-                  state.set(type.key, [...next, 'hr_manager', 'owner']);
-                  draw();
-                },
-              },
-              t('perm.addStep', '+ خطوة'),
-            ),
-            body: h(
-              'div',
-              {},
-              ...rows,
-              // The fixed last step: shown, never editable, never removable.
-              endsWithOwner.get(type.key)
-                ? h(
-                    'div',
-                    {
-                      style: { display: 'flex', alignItems: 'center', gap: '8px', marginBlockStart: '6px' },
-                    },
-                    h('span', { class: 'bar-label' }, `${preOwner.length + 1}.`),
-                    h(
-                      'span',
-                      { class: 'pill', title: t('perm.ownerFixed', 'صاحب العمل هو المعتمد الأخير دايمًا') },
-                      `${t('perm.owner', 'صاحب العمل')} · ${t('perm.fixed', 'ثابت')}`,
-                    ),
-                    h('span', { class: 'hint' }, t('perm.ownerNote', 'المعتمد الأخير، مش بيتشال ولا بيتحرك')),
-                  )
-                : type.key === 'permission'
-                  ? h(
-                      'div',
-                      { class: 'hint', style: { marginBlockStart: '6px' } },
-                      t('perm.permissionNoOwner', 'الأذونات بيقررها مدير الشفت لوحده، من غير خطوة صاحب العمل.'),
-                    )
-                  : h(
-                      'div',
-                      { class: 'hint', style: { marginBlockStart: '6px' } },
-                      t('perm.ownerMissing', 'السلسلة الحالية من غير خطوة صاحب العمل. أول ما تحفظ من هنا، خطوة صاحب العمل بتتضاف في الآخر ومش بتتشال تاني.'),
-                    ),
-              h(
-                'div',
-                { style: { marginBlockStart: '12px' } },
-                h(
-                  'button',
-                  {
-                    class: 'btn primary sm',
-                    onclick: async () => {
-                      try {
-                        const result = await api.put(`/api/approval-policies/${type.key}`, {
-                          levels: state.get(type.key).map((role) => ({ role })),
-                        });
-                        state.set(type.key, result.levels.map((level) => level.role));
-                        endsWithOwner.set(type.key, result.levels[result.levels.length - 1]?.role === 'owner');
-                        toast(t('perm.chainSaved', 'السلسلة اتحفظت'), 'success');
-                        draw();
-                      } catch (error) {
-                        toast(error.message, 'error');
-                      }
-                    },
-                  },
-                  t('common.save', 'حفظ'),
-                ),
-              ),
-            ),
-          });
-        }),
-      ),
-    );
+  async function save(type, roles) {
+    try {
+      const answer = await api.put(`/api/approval-policies/${type.key}`, { levels: roles.map((role) => ({ role })) });
+      Object.assign(type, answer);
+      toast(t('chains.saved'), 'success', 5000);
+      draw();
+    } catch (error) {
+      toast(error.message, 'error', 5000);
+    }
   }
 
+  function chainCard(type) {
+    const roles = type.levels.map((level) => level.role);
+    const free = type.extras.filter((extra) => !roles.includes(extra.key));
+    // Between the manager and the end is the only place a signature is added.
+    const last = type.levels.at(-1);
+    const at = last.fixed && last.role === 'owner' ? roles.length - 1 : roles.length;
+    const adder = free.length
+      ? select({
+          value: '',
+          'aria-label': t('chains.add'),
+          options: [{ value: '', label: `${t('chains.add')}…` }, ...free.map((extra) => ({ value: extra.key, label: i18n.pick(extra, 'name') }))],
+          onChange: (role) => role && save(type, [...roles.slice(0, at), role, ...roles.slice(at)]),
+        })
+      : null;
+    return card({
+      title: i18n.pick(type, 'name'),
+      sub: t(type.isCustom ? 'chains.custom' : 'chains.signed'),
+      body: [
+        h(
+          'ol',
+          { class: 'chain' },
+          type.levels.map((level, i) =>
+            h(
+              'li',
+              {},
+              h('span', { class: 'n num' }, i18n.fmtNumber(i + 1)),
+              h('span', { class: 'who' }, seat(level)),
+              level.fixed
+                ? h('span', { class: 'badge plain gray' }, t('chains.fixed'))
+                : h(
+                    'span',
+                    { class: 'btn-row nowrap-row' },
+                    type.levels[i - 1]?.fixed
+                      ? null
+                      : h(
+                          'button',
+                          {
+                            class: 'btn sm ghost',
+                            onclick: () => save(type, roles.map((role, n) => (n === i - 1 ? roles[i] : n === i ? roles[i - 1] : role))),
+                          },
+                          t('chains.up'),
+                        ),
+                    h('button', { class: 'btn sm ghost', onclick: () => save(type, roles.filter((role) => role !== level.role)) }, t('chains.remove')),
+                  ),
+            ),
+          ),
+        ),
+        adder,
+      ],
+    });
+  }
+
+  function draw() {
+    clear(box).append(...data.requestTypes.map(chainCard));
+  }
   draw();
+
+  const road = (steps) => steps.map((step) => (step.role === 'substitute' ? t('chains.mate') : seat(step))).join(i18n.lang === 'ar' ? '، وبعده ' : ', then ');
   return h(
     'div',
     {},
-    pageHead({
-      title: t('nav.approvalChains', 'سلاسل الموافقات'),
-      sub: t('perm.chainSub', 'مين يوافق على إيه، وبأي ترتيب. صاحب العمل هو المعتمد الأخير دايمًا'),
+    pageHead({ title: t('nav.approvalChains'), sub: t('chains.sub') }),
+    h('div', { class: 'section-note' }, h('h2', {}, t('chains.employee')), h('p', {}, t('chains.employeeSub'))),
+    box,
+    h('div', { class: 'section-note' }, h('h2', {}, t('chains.managers')), h('p', {}, t('chains.managersSub'))),
+    card({
+      flush: true,
+      body: table({
+        columns: [
+          { label: t('chains.whoAsks'), render: (row) => t(`chains.who.${row.who}`), strong: true },
+          { label: t('chains.leave'), render: (row) => road(row.leave) },
+          { label: t('chains.permit'), render: (row) => road(row.permission) },
+        ],
+        rows: data.managers,
+      }),
     }),
-    body,
+    h('div', { class: 'section-note' }, h('h2', {}, t('chains.always'))),
+    card({ body: h('ul', { class: 'rules' }, ['own', 'away', 'pcr', 'sub', 'hr'].map((key) => h('li', {}, t(`chains.rule.${key}`)))) }),
   );
 }

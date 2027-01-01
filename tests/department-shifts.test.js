@@ -117,18 +117,18 @@ async function main() {
     const everyDepartmentHasThree = departments.every((row) => (row.shiftRows || []).length >= 3);
     check('every department carries all its shifts', everyDepartmentHasThree, departments.map((row) => (row.shiftRows || []).length));
 
-    // The manager a department reads today was carried onto its own shift's row.
-    const withShift = departments.find(
-      (row) => row.shiftId && (row.shiftRows || []).some((shiftRow) => Number(shiftRow.shiftId) === Number(row.shiftId) && shiftRow.manager),
+    // A department with one manager shows no manager on a shift: one answer only.
+    check(
+      'a department with one manager shows him once, and nobody on its shifts',
+      departments.every((row) => row.managerScope === 'department' && row.manager && row.shiftRows.every((shiftRow) => !shiftRow.manager)),
+      departments.slice(0, 2),
     );
-    check('the existing manager is carried onto that department\'s shift row', Boolean(withShift), departments.slice(0, 3));
 
     // A fresh department starts with three open shifts.
     const created = await admin.post('/api/departments', {
       name_ar: 'قسم اختبار الشفتات',
       name_en: 'Shift test unit',
       branch_id: 1,
-      shift_id: shifts[0].id,
       manager_scope: 'shift',
     });
     check('a department can be created', created.status === 200, created.body);
@@ -199,9 +199,21 @@ async function main() {
     });
     check('an open shift accepts the record again', accepted.status === 200, accepted.body);
 
+    // A chemists' department takes its manager from the shift, and shows him.
+    const chemists = (await admin.get('/api/departments')).body.items.find((row) => Number(row.id) === Number(departmentId));
+    const shiftsNow = (await admin.get('/api/shifts')).body.items;
+    check(
+      'a department managed by shift shows the shift\'s own manager on each shift',
+      chemists.shiftRows.every((row) => (row.manager?.id ?? null) === (shiftsNow.find((shift) => shift.id === row.shiftId)?.managerEmployeeId ?? null)),
+      chemists.shiftRows,
+    );
+    const second = await admin.patch(`/api/departments/${departmentId}`, { shifts: [{ shift_id: shifts[1].id, manager_employee_id: 2 }] });
+    check('and refuses a second answer of its own', second.status === 400, second.body);
+
     // A manager can be set per department per shift, without touching the shift.
     const managerEmployee = (await admin.get('/api/employees?limit=5')).body.items[0];
     const setManager = await admin.patch(`/api/departments/${departmentId}`, {
+      manager_scope: 'department_shift',
       shifts: [{ shift_id: shifts[1].id, manager_employee_id: managerEmployee.id }],
     });
     check('a shift manager can be set on the department', setManager.status === 200, setManager.body);
