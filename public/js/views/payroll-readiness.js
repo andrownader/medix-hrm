@@ -257,7 +257,7 @@ export async function renderPayrollReadiness(ctx) {
             h('div', {}, t('openDays.ready').replace('{n}', i18n.fmtNumber(data.openDays.days)).replace('{p}', i18n.fmtNumber(data.openDays.people)), ' '),
             completeDays(ctx, { canComplete: data.openDays.canComplete }),
           )
-        : null,
+        : '',
       withPrice
         ? h(
             'div',

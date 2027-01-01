@@ -9,7 +9,7 @@ One sign-in page for everybody: an employee types his code or his sign-in name, 
 
 | Role | Key | What he does |
 | --- | --- | --- |
-| صاحب العمل | `owner` | Last signature on leave and loans, approves the month's payroll and managers' deductions, adds bonuses and holiday gifts, chooses who manages what |
+| صاحب العمل | `owner` | Last signature on leave, first signature on loans, approves the month's payroll and managers' deductions, adds bonuses and holiday gifts, chooses who manages what |
 | مدير النظام | `super_admin` | Sees and does everything, and signs for somebody who is away, under his own name |
 | المدير الإداري | `admin_manager` | Over all the managers in all the branches: signs their leave and permits, asks for deductions on them |
 | الموارد البشرية | `hr_manager` | People, attendance, leave rules, official holidays. Never sees any money |

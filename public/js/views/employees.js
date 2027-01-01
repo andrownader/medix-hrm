@@ -665,7 +665,7 @@ export async function renderEmployeeProfile(ctx) {
               },
               account.isActive ? t('emp.account.disable') : t('emp.account.enable'),
             )
-          : null,
+          : '',
       );
 
       box.replaceChildren(
